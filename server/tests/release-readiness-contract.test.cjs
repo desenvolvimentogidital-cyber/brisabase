@@ -34,7 +34,11 @@ assert.equal(pkg.scripts['release:package'], 'node scripts/package-release-artif
 assert.match(pkg.scripts.build, /check-bundle-budget\.cjs/, 'Production build must enforce the initial JavaScript budget.');
 
 const productionGate = read('.github/workflows/brisabase-production-gate.yml');
-assert.match(productionGate, /push:\s*\n\s+branches: \[main\]/, 'Production gate must run for every main SHA.');
+const pushBranches = productionGate.match(/^  push:\s*\n    branches:\s*\[([^\]\n]+)\]/m);
+assert.ok(pushBranches, 'Production gate must define push branches explicitly.');
+const branches = pushBranches[1].split(',').map((branch) => branch.trim());
+assert.ok(branches.includes('main'), 'Production gate must run for every main SHA.');
+assert.doesNotMatch(productionGate, /^    (?:paths|paths-ignore|branches-ignore):/m, 'Production gate must not filter out main commits.');
 assert.match(productionGate, /npm run release:manifest:verify/, 'Production gate must verify source integrity.');
 assert.match(productionGate, /npm run release:validate:docker/, 'Production gate must run Docker release certification.');
 assert.match(productionGate, /if: always\(\)/, 'Production gate must retain evidence after failures.');

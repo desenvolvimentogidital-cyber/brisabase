@@ -30,7 +30,11 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 - [x] Manifesto validado e CodeQL aprovado no SHA a056b5d3c83f0089208268c452bbb08d4f6f9f62; [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52320973764), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52320973793).
 - [x] CI anterior: testes, build, TypeScript, Docker Hobby/Enterprise e manifesto passaram; auditoria das versões antigas falhou (1 crítica, 6 altas, 4 moderadas). [Execução e auditoria do candidato](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52322027636).
 - [x] Aplicar patch do candidato aprovado (Nodemailer 10.6.11, Sharp 0.35.6 e atualizações transitivas), conferindo cada hunk, lockfile e manifesto; remover job temporário de diagnóstico do candidato.
-- [ ] Confirmar auditoria de dependências, instalação, compatibilidade e todos os testes no novo SHA.
+- [x] SHA f2ef89df: instalação, auditoria de produção (limiar high), Docker, TypeScript, manifesto e CodeQL aprovados. [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326318743), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326318804).
+- [x] Diagnóstico da falha do CI: teste exigia lista de branches exatamente [main], rejeitando a adição da branch de homologação. Ajustar contrato para exigir main e impedir filtros de commits, sem dispensar a certificação.
+- [x] Diagnóstico do [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326310531): auditoria integral com limiar low detectou tar (alto), qs e express (moderados). A auditoria de produção com limiar high não basta.
+- [ ] Homologar e aplicar candidato de atualização Express 4 / Tailwind 4 e dependências transitivas, com auditoria integral e de produção no limiar low. Não usar --force nem reduzir limiar.
+- [ ] Confirmar auditoria, compatibilidade, testes e build no SHA resultante.
 - [x] Habilitar execução do Production Gate isolado também na branch da fase 01, sem publicação ou deploy.
 - [ ] Confirmar Production Gate do novo SHA e arquivar evidências.
 - [ ] Revisar e atualizar dependências (PRs abertas), sem promover atualizações incompatíveis.

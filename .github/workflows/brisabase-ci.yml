@@ -70,3 +70,52 @@ jobs:
           path: SOURCE_SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
+
+  full-dependency-remediation-candidate:
+    # Isolated resolver, no writes or deployments. Candidate must pass the same
+    # strict audit threshold as both platform release gate scripts.
+    if: github.event_name == 'pull_request' && github.head_ref == 'hardening/brisabase-cloud-phase-01'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - name: Resolve updated Express 4 and Tailwind 4 dependencies
+        id: resolve
+        shell: bash
+        run: |
+          npm install --package-lock-only --ignore-scripts --save-exact express@4
+          npm install --package-lock-only --ignore-scripts --save-dev --save-exact @tailwindcss/vite@4 tailwindcss@4
+          npm audit fix --package-lock-only --ignore-scripts || true
+          npm run release:manifest:generate
+          npm run release:manifest:verify
+          git diff -- package.json package-lock.json > /tmp/dependency-security.patch
+          git diff --stat -- package.json package-lock.json
+          cat /tmp/dependency-security.patch
+      - name: Audit all candidate dependencies
+        run: npm audit --audit-level=low
+      - name: Audit candidate production dependencies
+        run: npm audit --omit=dev --audit-level=low
+      - name: Upload reviewable dependency update
+        if: always() && steps.resolve.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: brisabase-full-dependency-remediation-candidate
+          path: |
+            package.json
+            package-lock.json
+            SOURCE_SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install candidate without altering the lockfile
+        run: npm ci
+      - name: Validate release contract, typecheck, tests and build
+        run: |
+          node server/tests/release-readiness-contract.test.cjs
+          npm run typecheck
+          npm test
+          npm run build
