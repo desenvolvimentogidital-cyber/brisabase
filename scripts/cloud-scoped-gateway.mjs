@@ -4,7 +4,7 @@
 import {createServer,request} from 'node:http';
 import {request as httpsRequest} from 'node:https';
 import {checkServerIdentity} from 'node:tls';
-import {X509Certificate,createHash} from 'node:crypto';
+import {X509Certificate,createHash,createPrivateKey} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {isIPv4} from 'node:net';
 import {Transform,pipeline} from 'node:stream';
@@ -36,7 +36,16 @@ function tlsPolicy(value){
   new X509Certificate(value.ca);
   return Object.freeze({...value});
 }
-export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false}){
+function clientPolicy(value){
+  if(!value||Object.keys(value).sort().join(',')!=='cert,key'||typeof value.cert!=='string'||typeof value.key!=='string'||value.cert.length>16384||value.key.length>16384)throw new Error('Invalid gateway client identity');
+  const cert=new X509Certificate(value.cert),key=createPrivateKey(value.key);
+  if(!cert.checkPrivateKey(key)||Date.parse(cert.validFrom)>Date.now()||Date.parse(cert.validTo)<=Date.now())throw new Error('Invalid gateway client certificate or key');
+  return Object.freeze({cert:value.cert,key:value.key});
+}
+export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false,requireMtls=false,clientIdentity=null}){
+  if(requireMtls&&(!requireTls||!clientIdentity))throw new Error('Mutual TLS requires authenticated TLS and gateway identity');
+  const client=clientIdentity?clientPolicy(clientIdentity):null;
+  if(client&&!requireTls)throw new Error('Gateway identity requires authenticated TLS');
   if(requireTls&&!requireLease)throw new Error('TLS qualification requires expiring routes');
   if(!releases||typeof releases!=='object'||Array.isArray(releases))throw new Error('Invalid operator release map');
   const targets=new Map();
@@ -65,7 +74,7 @@ export function createScopedGateway({releases,stateFile,requireLease=false,requi
     delete headers.host;
     const transport=target.tls?httpsRequest:request;
     const tlsOptions=target.tls?{
-      ca:target.tls.ca,servername:target.tls.servername,rejectUnauthorized:true,minVersion:'TLSv1.2',
+      ca:target.tls.ca,servername:target.tls.servername,rejectUnauthorized:true,minVersion:'TLSv1.2',...(client||{}),
       checkServerIdentity:(_hostname,certificate)=>{
         const mismatch=checkServerIdentity(target.tls.servername,certificate);
         if(mismatch)return mismatch;
