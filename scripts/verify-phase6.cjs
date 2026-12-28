@@ -44,6 +44,21 @@ for (const token of ['BRISABASE_PRODUCTION_TIER=single-host', 'BACKUP_ENABLED=tr
 const prodRelease = /^BRISABASE_RELEASE=(\d+)\.(\d+)\.(\d+)$/m.exec(prodEnv); if (!prodRelease || Number(prodRelease[1]) < 0 || (Number(prodRelease[1]) === 0 && Number(prodRelease[2]) < 8)) throw new Error('Production env must declare BRISABASE_RELEASE 0.8.0 or newer');
 const compose = read('docker-compose.production.yml');
 for (const token of ['BACKUP_ENABLED: "true"', 'BACKUP_STORAGE_BUCKET:', 'BRISABASE_OPERATIONS_TOKEN:', 'HOSTING_CADDY_ASK_TOKEN:', 'BRISABASE_PRODUCTION_TIER:', 'reverse-proxy:']) if (!compose.includes(token)) throw new Error(`Production Compose missing: ${token}`);
-must('deploy/minio-init.sh', ['BACKUP_STORAGE_BUCKET', 'mc mb --ignore-existing "brisabase-minio/$BACKUP_STORAGE_BUCKET"']);
+// The S3 backend changed to RustFS, but both private buckets and the
+// dedicated application identity remain mandatory.
+must('deploy/minio-init.sh', [
+  'for bucket in "$S3_BUCKET" "$BACKUP_STORAGE_BUCKET"; do',
+  'rc ls "brisabase-minio/$bucket"',
+  'rc mb "brisabase-minio/$bucket"',
+  'rc admin policy create',
+  'rc admin user add',
+  'rc admin policy attach',
+  '[ "$MINIO_ROOT_USER" != "$S3_ACCESS_KEY" ]',
+  '[ "$MINIO_ROOT_PASSWORD" != "$S3_SECRET_KEY" ]',
+  'arn:aws:s3:::$BACKUP_STORAGE_BUCKET',
+  'arn:aws:s3:::$BACKUP_STORAGE_BUCKET/*',
+]);
+const storageInit = read('deploy/minio-init.sh');
+if (/admin:\*|consoleAdmin/.test(storageInit)) throw new Error('Storage application policy must not grant administrative access.');
 
 console.log('Phase 6 verification: PASS');

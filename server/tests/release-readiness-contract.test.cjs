@@ -33,8 +33,26 @@ assert.equal(pkg.scripts['release:evidence'], 'node scripts/generate-release-evi
 assert.equal(pkg.scripts['release:package'], 'node scripts/package-release-artifacts.cjs');
 assert.match(pkg.scripts.build, /check-bundle-budget\.cjs/, 'Production build must enforce the initial JavaScript budget.');
 
+// Certified RustFS digest is shared by the server and its rc initializer.
+const storageImage = 'rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c';
+for (const file of ['docker-compose.local.yml', 'scripts/lock-container-images.cjs', '.env.production.example']) {
+  const content = read(file);
+  assert.ok(content.includes(storageImage), file + ' must retain the qualified storage image.');
+  assert.doesNotMatch(content, /(?:quay\.io\/)?minio\/(?:minio|mc):/, file + ' must not reference the unavailable legacy registry.');
+}
+for (const file of ['docker-compose.local.yml', 'docker-compose.production.yml']) {
+  const content = read(file);
+  assert.match(content, /rustfs_data:\/data/);
+  assert.doesNotMatch(content, /minio_data:\/data/, 'Legacy MinIO data must not be mounted into RustFS.');
+  assert.match(content, /rustfs-permissions:[\s\S]*?service_completed_successfully/);
+}
+
 const productionGate = read('.github/workflows/brisabase-production-gate.yml');
-assert.match(productionGate, /push:\s*\n\s+branches: \[main\]/, 'Production gate must run for every main SHA.');
+const pushBranches = productionGate.match(/^  push:\s*\n    branches:\s*\[([^\]\n]+)\]/m);
+assert.ok(pushBranches, 'Production gate must define push branches explicitly.');
+const branches = pushBranches[1].split(',').map((branch) => branch.trim());
+assert.ok(branches.includes('main'), 'Production gate must run for every main SHA.');
+assert.doesNotMatch(productionGate, /^    (?:paths|paths-ignore|branches-ignore):/m, 'Production gate must not filter out main commits.');
 assert.match(productionGate, /npm run release:manifest:verify/, 'Production gate must verify source integrity.');
 assert.match(productionGate, /npm run release:validate:docker/, 'Production gate must run Docker release certification.');
 assert.match(productionGate, /if: always\(\)/, 'Production gate must retain evidence after failures.');

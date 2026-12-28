@@ -1,7 +1,7 @@
 name: BrisaBase Production Gate
 on:
   push:
-    branches: [main]
+    branches: [main, hardening/brisabase-cloud-phase-01]
   workflow_dispatch:
 
 concurrency:
