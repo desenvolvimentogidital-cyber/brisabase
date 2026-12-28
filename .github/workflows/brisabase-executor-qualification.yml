@@ -21,3 +21,5 @@ jobs:
         env:
           BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
         run: node scripts/test-cloud-executor-qualification.mjs
+      - name: Qualify local HTTP release promotion and recovery
+        run: node scripts/test-cloud-local-release-router.mjs
