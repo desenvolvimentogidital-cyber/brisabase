@@ -13,6 +13,13 @@ const managedLabel='io.brisabase.executor.qualification';
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:30000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']}).trim();
 const inspect=id=>JSON.parse(docker(['inspect','--type','container',id]))[0];
 function checkedInteger(value,min,max){if(!Number.isInteger(value)||value<min||value>max)throw new Error('Invalid resource limit.');return value;}
+// Validate actual kernel limits, not the daemon's optional capability flags.
+export function assertEffectiveCgroups(values,spec){
+  const cpu=checkedInteger(spec.cpuMillis,100,1000),mem=checkedInteger(spec.memoryMiB,128,1024);
+  const parts=typeof values?.['cpu.max']==='string'?values['cpu.max'].split(/\s+/):[];
+  const [quota,period]=parts.map(Number);
+  if(parts.length!==2||!Number.isSafeInteger(quota)||quota<=0||!Number.isSafeInteger(period)||period<=0||quota*1000!==period*cpu||values['memory.max']!==String(mem*1048576)||values['memory.swap.max']!=='0'||values['pids.max']!=='64')throw new Error('Effective cgroup limits do not match the requested policy.');
+}
 export function candidateArgs(spec,approved,group,network='none'){
   if(!spec||Object.keys(spec).some(k=>!['image','cpuMillis','memoryMiB'].includes(k)))throw new Error('Unsupported specification.');
   if(typeof spec.image!=='string'||!immutable.test(spec.image)||!approved.has(spec.image))throw new Error('Image not approved.');
@@ -52,7 +59,9 @@ export class QualificationHost {
       assertDiskReserve(this.#disk.path,this.#disk.minFreeMiB);
     }
     const info=JSON.parse(docker(['info','--format','{{json .}}']));
-    if(this.#identity&&(String(info.CgroupVersion)!=='2'||info.MemoryLimit!==true||info.CPUCfsQuota!==true||info.PidsLimit!==true))throw new Error('Integrated release requires enforceable cgroup v2 CPU, memory and PID limits.');
+    // CgroupVersion is mandatory. Optional Docker info capability flags are
+    // not proof of enforcement and their field spelling varies by API.
+    if(this.#identity&&String(info.CgroupVersion)!=='2')throw new Error('Integrated release requires cgroup v2.');
     this.#capacity=hostCapacity(info,policy);
   }
   #all(){
@@ -124,7 +133,16 @@ export class QualificationHost {
       docker(['start',id]);
       for(let i=0;i<20;i++){
         const state=inspect(id).State;
-        if(state.Health?.Status==='healthy'&&state.Running)return id;
+        if(state.Health?.Status==='healthy'&&state.Running){
+          if(this.#identity&&this.#identity.group===group){
+            // The integrated fixture images are explicitly approved Node images.
+            // No tenant-controlled command or path; unreadable limits fail closed.
+            const values=JSON.parse(docker(['exec',id,'node','-e',"const fs=require('fs');console.log(JSON.stringify(Object.fromEntries(['cpu.max','memory.max','memory.swap.max','pids.max'].map(n=>[n,fs.readFileSync('/sys/fs/cgroup/'+n,'utf8').trim()]))))"]));
+            assertEffectiveCgroups(values,spec);
+            console.log('Integrated candidate effective cgroup limits: PASS');
+          }
+          return id;
+        }
         if(!state.Running||state.Health?.Status==='unhealthy')throw new Error('Candidate failed health check.');
         await delay(1000);
       }

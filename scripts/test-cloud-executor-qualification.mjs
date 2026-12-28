@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { QualificationHost, candidateArgs } from './cloud-executor-qualification.mjs';
+import { QualificationHost, candidateArgs, assertEffectiveCgroups } from './cloud-executor-qualification.mjs';
 import { hostCapacity, classifyInventory, assertDiskReserve } from './cloud-host-policy.mjs';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI runner only.');
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024}).trim();
@@ -59,6 +59,11 @@ try{
   const [quota,period]=cgroups['cpu.max'].split(' ').map(Number);
   assert.ok(Number.isFinite(quota)&&Number.isFinite(period)&&period>0&&quota/period===0.25);
   assert.equal(cgroups['memory.max'],'134217728');assert.equal(cgroups['memory.swap.max'],'0');assert.equal(cgroups['pids.max'],'64');
+  assertEffectiveCgroups(cgroups,spec);
+  for(const [key,value] of [['cpu.max','max 100000'],['memory.max','max'],['memory.swap.max','max'],['pids.max','max']]){
+    assert.throws(()=>assertEffectiveCgroups({...cgroups,[key]:value},spec),/Effective cgroup limits/);
+  }
+  assert.throws(()=>assertEffectiveCgroups(null,spec),/Effective cgroup limits/);
   console.log('Linux cgroup v2 actual CPU, memory, swap and PID limits: PASS');
   console.log('Non-root, resource limits, read-only root, no published ports or host binds: PASS');
   await assert.rejects(()=>executor.start({...spec,image:ids[1]}),/health check/);

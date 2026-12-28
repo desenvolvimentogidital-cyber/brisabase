@@ -133,3 +133,9 @@ Não usar quantidade de commits ou testes verdes como percentual de conclusão. 
 | Encerramento | Certificar o SHA final e revisar PRs/proteção da main | CI, CodeQL, RustFS, executor e Production Gate verdes no mesmo SHA; documentação e aceite explícito de limites |
 
 HTTPS de ingresso público, WebSocket, DNS e implantação real continuam no escopo das fases 06/10, sem contratar recursos agora. Não marcar a fase 02 concluída enquanto o fluxo operacional integrado não estiver qualificado.
+
+### Correção da homologação do pacote de recuperação
+
+- [x] SHA 7e26ef14: CI, CodeQL, RustFS e executor aprovados. [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52406379489) falhou no preflight de capacidades de cgroup do Docker; o [executor isolado](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52406379615) comprovou os limites efetivos de CPU, memória, swap e PID. O log do Gate confirma emissão de matrícula de 15 minutos, rejeição de fixture vencida, rotação e fencing aprovados; teste SIGKILL ainda não atingido.
+- [x] Corrigir preflight: preservar exigência cgroup v2 e validar diretamente os quatro limites do kernel dentro de cada container integrado, antes de devolvê-lo como candidato saudável. Falha de leitura ou limite divergente aborta e remove o candidato. Testes negativos de valores ilimitados. Nenhum gate desabilitado.
+- [ ] Homologar SHA corrigido e verificar recuperação SIGKILL, sem considerar a fase 02 encerrada.
