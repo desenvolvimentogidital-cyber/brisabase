@@ -1,15 +1,33 @@
 #!/usr/bin/env node
 // Protocol probe; local Docker qualification is explicitly restricted to disposable CI.
-import { readFileSync, writeFileSync, statSync } from 'node:fs';
+import { openSync, closeSync, fstatSync, lstatSync, readSync, writeFileSync, fsyncSync, unlinkSync, constants } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { QualificationHost } from './cloud-executor-qualification.mjs';
 const [command, origin, credentialPath, outputPath]=process.argv.slice(2);
 const endpoint=new URL(origin);
 if(endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=='/'||!(endpoint.protocol==='https:'||(endpoint.protocol==='http:'&&endpoint.hostname==='127.0.0.1')))throw new Error('Use an HTTPS origin (HTTP loopback only for local tests).');
+const secretPattern=/^[A-Za-z0-9_-]{43}$/;
+const uuidPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function privateDirectory(file){
+  // Operator-owned parent; do not accept a writable shared directory or a
+  // symbolic link as the immediate parent of a credential.
+  const parent=lstatSync(dirname(file));
+  if(!parent.isDirectory()||(process.platform!=='win32'&&(parent.uid!==process.getuid()||(parent.mode&0o077)!==0)))throw new Error('Credential directory must be private (0700).');
+}
 function readPrivate(path){
   const full=resolve(path);
-  if(process.platform!=='win32'&&(statSync(full).mode&0o077)!==0)throw new Error('Credential file must be private (0600).');
-  return JSON.parse(readFileSync(full,'utf8'));
+  privateDirectory(full);
+  let fd;
+  try{
+    fd=openSync(full,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+    const info=fstatSync(fd);
+    if(!info.isFile()||info.size<1||info.size>65536||(process.platform!=='win32'&&(info.uid!==process.getuid()||(info.mode&0o077)!==0)))throw new Error('Unsafe credential file.');
+    const buffer=Buffer.alloc(65537);let length=0;
+    while(length<buffer.length){const count=readSync(fd,buffer,length,buffer.length-length,null);if(!count)break;length+=count;}
+    if(length>65536)throw new Error('Credential file exceeds limit.');
+    try{return JSON.parse(buffer.subarray(0,length).toString('utf8'));}catch{throw new Error('Invalid private JSON.');}
+    finally{buffer.fill(0);}
+  }finally{if(fd!==undefined)closeSync(fd);}
 }
 async function call(path,body={},workerToken){
   const res=await fetch(new URL('/internal/cloud-workers/'+path,endpoint),{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json',...(workerToken?{Authorization:'Bearer '+workerToken}:{})},body:JSON.stringify(body)});
@@ -19,8 +37,26 @@ async function call(path,body={},workerToken){
 if(command==='enroll'){
   if(!outputPath)throw new Error('Provide a new private worker credential output file.');
   const input=readPrivate(credentialPath);
-  const result=await call('enroll',{id:input.id,enrollmentToken:input.enrollmentToken});
-  writeFileSync(resolve(outputPath),JSON.stringify(result)+'\n',{mode:0o600,flag:'wx'});
+  if(!input||!uuidPattern.test(input.id||'')||!secretPattern.test(input.enrollmentToken||''))throw new Error('Invalid enrollment credentials.');
+  const output=resolve(outputPath);
+  privateDirectory(output);
+  // Reserve the output exclusively BEFORE consuming the one-time token.
+  const fd=openSync(output,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|(constants.O_NOFOLLOW||0),0o600);
+  const identity=fstatSync(fd);let saved=false;
+  try{
+    const result=await call('enroll',{id:input.id,enrollmentToken:input.enrollmentToken});
+    if(!result||result.id!==input.id||!secretPattern.test(result.workerToken||''))throw new Error('Invalid enrollment response.');
+    writeFileSync(fd,JSON.stringify({id:result.id,workerToken:result.workerToken})+'\n');
+    fsyncSync(fd);saved=true;
+  }catch{
+    throw new Error('Enrollment was not saved. If the server consumed the token, an administrator must rotate it before retrying.');
+  }finally{
+    closeSync(fd);
+    if(!saved){
+      // Never delete a replacement created at the same path.
+      try{const current=lstatSync(output);if(current.dev===identity.dev&&current.ino===identity.ino)unlinkSync(output);}catch(e){if(e.code!=='ENOENT')throw e;}
+    }
+  }
   console.log('Worker enrolled. Remove the used enrollment file securely.');
 }else if(command==='qualify'||command==='qualify-local'){
   const local=command==='qualify-local';
@@ -28,6 +64,7 @@ if(command==='enroll'){
   const operator=local?readPrivate(outputPath):null;
   if(local&&(!operator||!Array.isArray(operator.approved)||!operator.approved.length||operator.approved.some(x=>typeof x!=='string'||!/^sha256:[a-f0-9]{64}$/.test(x))))throw new Error('Explicit local image allowlist required.');
   const {workerToken}=readPrivate(credentialPath);
+  if(typeof workerToken!=='string'||!secretPattern.test(workerToken))throw new Error('Invalid worker credential.');
   const heartbeat=await call('heartbeat',{},workerToken);
   if(heartbeat.executionEnabled!==false)throw new Error('Unexpected execution mode.');
   const claim=await call('claim',{},workerToken);

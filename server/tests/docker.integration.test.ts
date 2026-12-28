@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /*
@@ -174,8 +174,22 @@ async function run(): Promise<void> {
     const invoke=(command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,origin.origin,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
     try{
       writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600});
+      const occupied=join(dir,'occupied.json'),linked=join(dir,'linked.json'),unsafe=join(dir,'unsafe.json'),replay=join(dir,'replay.json');
+      writeFileSync(occupied,'preserve me',{mode:0o600});
+      symlinkSync(cliEnrollment,linked);
+      writeFileSync(unsafe,readFileSync(cliEnrollment),{mode:0o600});
+      chmodSync(unsafe,0o644);
+      await assert.rejects(()=>invoke('enroll',cliEnrollment,occupied));
+      assert.equal(readFileSync(occupied,'utf8'),'preserve me');
+      await assert.rejects(()=>invoke('enroll',linked,cliCredential));
+      await assert.rejects(()=>invoke('enroll',unsafe,cliCredential));
+      assert.equal(existsSync(cliCredential),false);
+      // All local failures occurred before the one-time token was consumed.
       await invoke('enroll',cliEnrollment,cliCredential);
-      await assert.rejects(()=>invoke('enroll',cliEnrollment,join(dir,'replay.json')));
+      assert.equal(statSync(cliCredential).mode&0o777,0o600);
+      await assert.rejects(()=>invoke('enroll',cliEnrollment,replay));
+      assert.equal(existsSync(replay),false);
+      console.log('Worker enrollment output reservation, symlink/permission denial, token preservation and failed enrollment cleanup: PASS');
       // Pin the same immutable fixture base previously qualified by the executor.
       const base='node@sha256:752ea8a2f758c34002a0461bd9f1cee4f9a3c36d48494586f60ffce1fc708e0e';
       await run('docker',['pull',base],{timeout:120000});
