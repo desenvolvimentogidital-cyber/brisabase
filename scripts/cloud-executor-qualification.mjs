@@ -12,13 +12,14 @@ const managedLabel='io.brisabase.executor.qualification';
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:30000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']}).trim();
 const inspect=id=>JSON.parse(docker(['inspect','--type','container',id]))[0];
 function checkedInteger(value,min,max){if(!Number.isInteger(value)||value<min||value>max)throw new Error('Invalid resource limit.');return value;}
-export function candidateArgs(spec,approved,group){
+export function candidateArgs(spec,approved,group,network='none'){
   if(!spec||Object.keys(spec).some(k=>!['image','cpuMillis','memoryMiB'].includes(k)))throw new Error('Unsupported specification.');
   if(typeof spec.image!=='string'||!immutable.test(spec.image)||!approved.has(spec.image))throw new Error('Image not approved.');
   if(!/^[a-f0-9-]{36}$/.test(group))throw new Error('Invalid qualification group.');
+  if(network!=='none'&&!containerId.test(network))throw new Error('Invalid qualification network.');
   const cpu=checkedInteger(spec.cpuMillis,100,1000),mem=checkedInteger(spec.memoryMiB,128,1024);
   return ['create','--name','bb-qual-'+randomUUID(),'--label',managedLabel+'='+group,
-    '--pull','never','--network','none','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=16m',
+    '--pull','never','--network',network,'--read-only','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=16m',
     '--user','10001:10001','--cap-drop','ALL','--security-opt','no-new-privileges:true',
     '--cpus',String(cpu/1000),'--memory',mem+'m','--memory-swap',mem+'m','--pids-limit','64',
     '--log-driver','local','--log-opt','max-size=5m','--log-opt','max-file=2','--restart','no',spec.image];
@@ -27,8 +28,11 @@ export function candidateArgs(spec,approved,group){
 // accounts for ALL containers with the qualification label, including stopped
 // ones, not arbitrary system workloads. Production host reserve is separate.
 export class QualificationHost {
-  #approved; #lockPath; #capacity;
-  constructor({approved,lockPath,policy}){
+  #approved; #lockPath; #capacity; #networks;
+  constructor({approved,lockPath,policy,networks={}}){
+    // Network selection is an operator-owned CI fixture, never a job field.
+    this.#networks=new Map(Object.entries(networks));
+    if(this.#networks.size&&(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'))throw new Error('Network qualification requires disposable CI.');
     this.#approved=new Set(approved);
     this.#lockPath=lockPath;
     this.#capacity=hostCapacity(JSON.parse(docker(['info','--format','{{json .}}'])),policy);
@@ -72,7 +76,13 @@ export class QualificationHost {
     this.#lock();
     let id;
     try{
-      const args=candidateArgs(spec,this.#approved,group);
+      const network=this.#networks.get(group)||'none';
+      if(network!=='none'){
+        if(!containerId.test(network))throw new Error('Invalid qualification network.');
+        const n=JSON.parse(docker(['network','inspect',network]))[0];
+        if(n.Id!==network||n.Driver!=='bridge'||n.Internal!==true||n.Labels?.[managedLabel]!==group)throw new Error('Network is not an internal scoped qualification bridge.');
+      }
+      const args=candidateArgs(spec,this.#approved,group,network);
       const image=JSON.parse(docker(['image','inspect',spec.image]))[0];
       if(Object.keys(image.Config?.Volumes||{}).length)throw new Error('Image declares writable volumes.');
       if(!image.Config?.Healthcheck?.Test?.length||image.Config.Healthcheck.Test[0]==='NONE')throw new Error('Image has no health check.');
