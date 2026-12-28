@@ -10,3 +10,5 @@ assert.throws(()=>assertQuota({workloads:1,cpuMillis:0,memoryMiB:1800},spec),Cen
 for(const role of ['developer','viewer','billing','service',undefined]) assert.equal(mayManage(role),false);
 assert.equal(mayManage('owner'),true);assert.equal(mayManage('admin'),true);
 console.log('Cloud central policy: PASS');
+
+assert.equal(validateWorkload({...spec,image:'sha256:'+'b'.repeat(64)}).image,'sha256:'+'b'.repeat(64));

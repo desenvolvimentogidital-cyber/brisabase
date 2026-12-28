@@ -1,4 +1,9 @@
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /*
  * Integration proof for docker-compose.local.yml.
  *
@@ -154,6 +159,53 @@ async function run(): Promise<void> {
   const cancelled=await jsonRequest(centralPath+'/workloads/'+reservation.id+'/cancel','POST',{},controlHeaders);
   assert.equal(cancelled.status,'cancelled');
   assert.equal((await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'released reservation')).usage.workloads,0);
+
+  // Run the real agent CLI against the real API, on a disposable CI Docker host.
+  // No Docker socket in the API. The agent alone receives an operator allowlist.
+  if(process.env.GITHUB_ACTIONS==='true'){
+    const run=promisify(execFile);
+    const dir=mkdtempSync(join(tmpdir(),'bb-worker-e2e-'));
+    const tag='bb-worker-e2e:'+crypto.randomUUID();
+    const origin=new URL(apiUrl);
+    if(origin.hostname==='localhost')origin.hostname='127.0.0.1';
+    assert.equal(origin.hostname,'127.0.0.1');
+    const cliEnrollment=join(dir,'enrollment.json'),cliCredential=join(dir,'worker.json'),cliPolicy=join(dir,'policy.json');
+    const cliWorker=await jsonRequest(workerPath,'POST',{name:'cli-proof-worker'},controlHeaders,201);
+    const invoke=(command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,origin.origin,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
+    try{
+      writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600});
+      await invoke('enroll',cliEnrollment,cliCredential);
+      await assert.rejects(()=>invoke('enroll',cliEnrollment,join(dir,'replay.json')));
+      // Pin the same immutable fixture base previously qualified by the executor.
+      const base='node@sha256:752ea8a2f758c34002a0461bd9f1cee4f9a3c36d48494586f60ffce1fc708e0e';
+      await run('docker',['pull',base],{timeout:120000});
+      writeFileSync(join(dir,'Dockerfile'),['FROM '+base,'HEALTHCHECK --interval=1s --timeout=2s --retries=2 CMD ["node","-e","process.exit(0)"]','CMD ["node","-e","setInterval(()=>{},1000)"]',''].join('\n'));
+      writeFileSync(join(dir,'.dockerignore'),'**\n!Dockerfile\n!.dockerignore\n');
+      await run('docker',['build','--network','none','--tag',tag,dir],{timeout:120000});
+      const image=(await run('docker',['image','inspect','--format','{{.Id}}',tag])).stdout.trim();
+      assert.match(image,/^sha256:[a-f0-9]{64}$/);
+      // Ensure credential files are excluded from the build context.
+      writeFileSync(cliPolicy,JSON.stringify({approved:[image],policy:{count:2,cpuMillis:1000,memoryMiB:1024,reserveCpuMillis:500,reserveMemoryMiB:512}}),{mode:0o600});
+      const localSpec={...workload,requestKey:runId+'_local_fixture',image,cpuMillis:250,memoryMiB:128};
+      const localReservation=await jsonRequest(centralPath+'/workloads','POST',localSpec,controlHeaders,201);
+      await invoke('qualify-local',cliCredential,cliPolicy);
+      const qualified=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'CLI Docker qualification result');
+      assert.equal(qualified.workloads.find((w:any)=>w.id===localReservation.id)?.qualification_status,'qualified');
+      const remaining=await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+localReservation.id]);
+      assert.equal(remaining.stdout.trim(),'');
+      await jsonRequest(centralPath+'/workloads/'+localReservation.id+'/cancel','POST',{},controlHeaders);
+      const denied=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_unapproved',image:'sha256:'+'f'.repeat(64)},controlHeaders,201);
+      await invoke('qualify-local',cliCredential,cliPolicy);
+      const rejected=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'CLI allowlist rejection');
+      assert.equal(rejected.workloads.find((w:any)=>w.id===denied.id)?.qualification_status,'rejected');
+      await jsonRequest(centralPath+'/workloads/'+denied.id+'/cancel','POST',{},controlHeaders);
+      console.log('Real worker CLI, local allowlist, Docker healthcheck, cleanup and API result: PASS');
+    }finally{
+      await jsonRequest(workerPath+'/'+cliWorker.id+'/revoke','POST',{},controlHeaders);
+      await run('docker',['image','rm',tag]).catch(()=>undefined);
+      rmSync(dir,{recursive:true,force:true});
+    }
+  }
 
   // AUTH: signup, login/JWT, get user, refresh rotation and logout use
   // PostgreSQL session/token records and Redis-backed rate limiting.
