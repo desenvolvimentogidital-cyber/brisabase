@@ -93,7 +93,7 @@ cloudWorkerProtocolRouter.post('/internal/cloud-workers/claim',async(req,res)=>{
     const job=await withWorker(req,async(client,w)=>{
       const ids=[w.organization_id,w.project_id,w.environment_id];
       // One active lease per worker. Expired work may be retried at most 3 times.
-      await client.query("UPDATE cloud_workload_requests SET qualification_status='exhausted',qualification_lease_until=NULL,qualification_lease_id=NULL WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND qualification_status='leased' AND qualification_lease_until<=now() AND qualification_attempts>=3",ids);
+      await client.query("UPDATE cloud_workload_requests SET qualification_status='exhausted',qualification_worker_id=NULL,qualification_lease_until=NULL,qualification_lease_id=NULL WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND status='pending_worker' AND qualification_status='leased' AND qualification_lease_until<=now() AND qualification_attempts>=3",ids);
       const active=(await client.query("SELECT id FROM cloud_workload_requests WHERE qualification_worker_id=$1 AND qualification_status='leased' AND qualification_lease_until>now() AND status='pending_worker'",[w.id])).rows[0];
       if(active)return null;
       const lease=crypto.randomUUID();

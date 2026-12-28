@@ -160,6 +160,77 @@ async function run(): Promise<void> {
   assert.equal(cancelled.status,'cancelled');
   assert.equal((await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'released reservation')).usage.workloads,0);
 
+  // Test actual server-clock lease expiry, cross-worker fencing and environment
+  // isolation through HTTP only. No clock override, SQL mutation or short TTL.
+  if(process.env.GITHUB_ACTIONS==='true'){
+    const otherEnv=await jsonRequest('/api/projects/'+projectId+'/environments','POST',{name:'Worker isolation '+runId,type:'staging'},controlHeaders,201);
+    assert.notEqual(otherEnv.id,environmentId);
+    const otherHeaders={...controlHeaders,'x-environment-id':otherEnv.id};
+    const registrations:Array<{id:string;headers:Record<string,string>}>=[]; 
+    const reservations:Array<{id:string;headers:Record<string,string>}>=[]; 
+    const register=async(name:string,headers:Record<string,string>)=>{
+      const reg=await jsonRequest(workerPath,'POST',{name},headers,201);
+      registrations.push({id:reg.id,headers});
+      const cred=await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:reg.enrollmentToken},workerProtocolHeaders);
+      return {id:reg.id,headers:{...workerProtocolHeaders,authorization:'Bearer '+cred.workerToken}};
+    };
+    const reserve=async(suffix:string,headers:Record<string,string>)=>{
+      const row=await jsonRequest(centralPath+'/workloads','POST',{...workload,requestKey:runId+suffix,cpuMillis:250,memoryMiB:128},headers,201);
+      reservations.push({id:row.id,headers});return row;
+    };
+    const claim=async(headers:Record<string,string>)=>(await jsonRequest(protocol+'/claim','POST',{},headers)).job;
+    const result=(j:any)=>({id:j.id,leaseId:j.qualification_lease_id,accepted:true});
+    try{
+      const a=await register('lease-worker-a',controlHeaders),b=await register('lease-worker-b',controlHeaders),foreign=await register('lease-worker-foreign',otherHeaders);
+      const local=await reserve('_lease_retry',controlHeaders),remote=await reserve('_lease_foreign',otherHeaders);
+      const localOverview=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'local environment inventory');
+      assert.ok(localOverview.workloads.some((w:any)=>w.id===local.id));
+      assert.ok(!localOverview.workloads.some((w:any)=>w.id===remote.id));
+      const foreignOverview=await expectStatus(await request(centralPath,{headers:otherHeaders}),200,'foreign environment inventory');
+      assert.ok(foreignOverview.workloads.some((w:any)=>w.id===remote.id));
+      assert.ok(!foreignOverview.workloads.some((w:any)=>w.id===local.id));
+      await jsonRequest(workerPath+'/'+a.id+'/rotate','POST',{},otherHeaders,404);
+      await jsonRequest(centralPath+'/workloads/'+local.id+'/cancel','POST',{},otherHeaders,404);
+      const first=await claim(a.headers);assert.equal(first.id,local.id);
+      assert.equal(await claim(b.headers),null,'Live lease must not be stolen');
+      // Even spoofed scope headers cannot change a worker's enrolled scope.
+      const foreignJob=await claim({...foreign.headers,'x-project-id':projectId,'x-environment-id':environmentId});
+      assert.equal(foreignJob.id,remote.id);
+      await jsonRequest(protocol+'/result','POST',result(first),b.headers,409);
+      await jsonRequest(protocol+'/result','POST',result(first),foreign.headers,409);
+      await jsonRequest(protocol+'/result','POST',result(foreignJob),a.headers,409);
+      await jsonRequest(protocol+'/result','POST',result(foreignJob),foreign.headers);
+      assert.equal(await claim(foreign.headers),null);
+      // Wait for the actual two-minute lease, then fence the expired worker.
+      const expires=Date.parse(first.qualification_lease_until);
+      assert.ok(Number.isFinite(expires)&&expires-Date.now()>90000&&expires-Date.now()<=125000);
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+1500)));
+      await jsonRequest(protocol+'/result','POST',result(first),a.headers,409);
+      const second=await claim(b.headers);assert.equal(second.id,local.id);
+      assert.notEqual(second.qualification_lease_id,first.qualification_lease_id);
+      await jsonRequest(protocol+'/result','POST',result(first),a.headers,409);
+      // Administrative rotation interrupts a live lease; a third worker claim
+      // uses a fresh fence. Revocation on attempt 3 exhausts the retry budget.
+      const rotated=await jsonRequest(workerPath+'/'+b.id+'/rotate','POST',{},controlHeaders);
+      await jsonRequest(protocol+'/result','POST',result(second),b.headers,401);
+      const replacement=await jsonRequest(protocol+'/enroll','POST',{id:b.id,enrollmentToken:rotated.enrollmentToken},workerProtocolHeaders);
+      const replacementHeaders={...workerProtocolHeaders,authorization:'Bearer '+replacement.workerToken};
+      const third=await claim(a.headers);assert.equal(third.id,local.id);
+      assert.notEqual(third.qualification_lease_id,second.qualification_lease_id);
+      await jsonRequest(protocol+'/result','POST',result(second),replacementHeaders,409);
+      await jsonRequest(workerPath+'/'+a.id+'/revoke','POST',{},controlHeaders);
+      await jsonRequest(protocol+'/result','POST',result(third),a.headers,401);
+      assert.equal(await claim(replacementHeaders),null);
+      const exhausted=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'exhausted qualification');
+      const row=exhausted.workloads.find((w:any)=>w.id===local.id);
+      assert.equal(row.qualification_status,'exhausted');assert.equal(row.qualification_attempts,3);
+      console.log('Real two-minute lease expiry, fresh fencing, cross-worker/environment denial, rotation and three-attempt exhaustion: PASS');
+    }finally{
+      for(const row of reservations)await jsonRequest(centralPath+'/workloads/'+row.id+'/cancel','POST',{},row.headers);
+      for(const worker of registrations)await jsonRequest(workerPath+'/'+worker.id+'/revoke','POST',{},worker.headers);
+    }
+  }
+
   // Run the real agent CLI against the real API, on a disposable CI Docker host.
   // No Docker socket in the API. The agent alone receives an operator allowlist.
   if(process.env.GITHUB_ACTIONS==='true'){
