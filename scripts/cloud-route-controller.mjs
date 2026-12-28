@@ -12,14 +12,16 @@ function atomic(file,state){
   finally{if(fd!==undefined)closeSync(fd);try{unlinkSync(tmp);}catch(e){if(e.code!=='ENOENT')throw e;}}
 }
 export class QualificationRouteController{
-  #file;#lock;#audit;#targets;#group;#network;#timer;#closed=false;#ttl;
-  constructor({stateFile,auditFile,group,networkId,releases,ttlMs=6000}){
+  #file;#lock;#audit;#targets;#group;#network;#timer;#closed=false;#ttl;#probe;
+  constructor({stateFile,auditFile,group,networkId,releases,ttlMs=6000,authenticatedProbe=null}){
     if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI only.');
     if(!/^[a-f0-9-]{36}$/.test(group)||!id.test(networkId)||!Number.isInteger(ttlMs)||ttlMs<2000||ttlMs>15000)throw new Error('Invalid controller policy.');
     this.#group=group;this.#network=networkId;this.#ttl=ttlMs;
+    if(authenticatedProbe!==null&&typeof authenticatedProbe!=='function')throw new Error('Invalid authenticated probe.');
+    this.#probe=authenticatedProbe;
     this.#targets=new Map();
     for(const [key,t] of Object.entries(releases||{})){
-      if(!name.test(key)||!t||!id.test(t.containerId)||!/^sha256:[a-f0-9]{64}$/.test(t.image)||!isIPv4(t.host)||t.port!==8080)throw new Error('Invalid operator release identity.');
+      if(!name.test(key)||!t||!id.test(t.containerId)||!/^sha256:[a-f0-9]{64}$/.test(t.image)||!isIPv4(t.host)||t.port!==(this.#probe?8443:8080))throw new Error('Invalid operator release identity.');
       this.#targets.set(key,Object.freeze({...t}));
     }
     if(!this.#targets.size||this.#targets.size>16)throw new Error('Invalid operator release count.');
@@ -41,7 +43,8 @@ export class QualificationRouteController{
     try{
       const inspect=JSON.parse(execFileSync('docker',['inspect','--type','container',t.containerId],{encoding:'utf8',timeout:1500,maxBuffer:1024*1024,stdio:['ignore','pipe','ignore']}))[0];
       const networks=Object.values(inspect.NetworkSettings?.Networks||{});
-      return inspect.Id===t.containerId&&inspect.Image===t.image&&inspect.Config.Labels?.[label]===this.#group&&inspect.State.Running===true&&inspect.State.Health?.Status==='healthy'&&networks.length===1&&networks[0].NetworkID===this.#network&&networks[0].IPAddress===t.host;
+      const matched=inspect.Id===t.containerId&&inspect.Image===t.image&&inspect.Config.Labels?.[label]===this.#group&&inspect.State.Running===true&&inspect.State.Health?.Status==='healthy'&&networks.length===1&&networks[0].NetworkID===this.#network&&networks[0].IPAddress===t.host;
+      return matched&&(!this.#probe||this.#probe(key,t)===true);
     }catch{return false;}
   }
   #publish(s,active,previous,reason){
