@@ -397,7 +397,9 @@ async function run(): Promise<void> {
             await new Promise(resolve=>setTimeout(resolve,500));
           }
           assert.equal(state.state,'running');
+          assert.match(state.service_fingerprint,/^[a-f0-9]{64}$/);assert.match(state.gateway_fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(state.service_fingerprint,state.gateway_fingerprint);
           const firstRenewal=Date.parse(state.last_renewed_at);
+          await assert.rejects(()=>invoke('recover-session-local',cliCredential,cliPolicy,session.id));
           await new Promise(resolve=>setTimeout(resolve,12000));
           state=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'renewed lifecycle state');
           assert.equal(state.state,'running');
@@ -417,6 +419,46 @@ async function run(): Promise<void> {
           await live.catch(()=>undefined);
         }
       }finally{await jsonRequest(centralPath+'/workloads/'+integrated.id+'/cancel','POST',{},controlHeaders);}
+      // Exercise crash recovery for a persistent session rather than only a
+      // specification lease. The database expiration is the recovery fence.
+      const crashSessionWork=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_session_recovery',image:releaseImage,port:8443},controlHeaders,201);
+      const crashPath=centralPath+'/workloads/'+crashSessionWork.id;
+      try{
+        await invoke('qualify-release-local',cliCredential,cliPolicy);
+        const session=await jsonRequest(crashPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        // Obtain a running session, then kill the actual child process.
+        const child=execFile(process.execPath,['scripts/cloud-worker.mjs','serve-release-local',origin.origin,cliCredential,cliPolicy,session.id],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
+        const ended=new Promise<void>((resolve)=>child.once('close',()=>resolve()));
+        try{
+          let state:any;
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'crash session readiness');
+            if(state.state==='running')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'running');
+          child.kill('SIGKILL');await ended;
+          await jsonRequest(crashPath+'/cancel','POST',{},controlHeaders);
+          const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'cancelled session still reserved');
+          assert.ok(held.usage.workloads>=1);
+          await assert.rejects(()=>invoke('recover-session-local',cliCredential,cliPolicy,session.id));
+          // Natural expiration of the 20-second renewal lease.
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'expired session');
+            if(state.state==='recovery_required')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'recovery_required');
+          const recovered=await invoke('recover-session-local',cliCredential,cliPolicy,session.id);
+          assert.match(recovered.stdout,/Expired session fenced, recovered and durably stopped: PASS/);
+          const stopped=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'recovered session');
+          assert.equal(stopped.state,'stopped');assert.ok(stopped.recovered_at);
+          assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+crashSessionWork.id])).stdout.trim(),'');
+          const released=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'recovered quota released');
+          assert.equal(released.usage.workloads,held.usage.workloads-1);
+          console.log('Persistent session SIGKILL, held quota, natural expiry, server-authorized recovery, durable identities and quota release: PASS');
+        }finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');await ended;}
+      }finally{await jsonRequest(crashPath+'/cancel','POST',{},controlHeaders);}
       // Actual process death after authenticated promotion, followed by an
       // explicit recovery. Cancel in the real API first to fence the lease.
       const interrupted=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_interrupted_release',image:releaseImage,port:8443},controlHeaders,201);

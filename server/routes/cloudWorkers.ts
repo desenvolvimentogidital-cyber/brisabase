@@ -59,6 +59,7 @@ for(const operation of ['rotate','revoke'] as const){
           await client.query("UPDATE cloud_workers SET token_hash=NULL,enrolled_at=NULL,last_seen_at=NULL,enrollment_hash=$2,enrollment_expires_at=now()+interval '15 minutes' WHERE id=$1",[id,digest(enrollmentToken!)]);
         }
         await client.query("UPDATE cloud_workload_requests SET qualification_status=CASE WHEN qualification_attempts>=3 THEN 'exhausted' ELSE 'pending' END,qualification_worker_id=NULL,qualification_lease_id=NULL,qualification_lease_until=NULL WHERE qualification_worker_id=$1 AND qualification_status='leased' AND status='pending_worker'",[id]);
+        await client.query("UPDATE cloud_release_sessions SET state=CASE WHEN state='authorized' THEN 'stopped' ELSE 'stopping' END,stopped_at=CASE WHEN state='authorized' THEN now() ELSE stopped_at END WHERE worker_id=$1 AND state<>'stopped'",[id]);
         await audit(client,ctx.ids,ctx.userId,'cloud.worker.'+operation,id);
       });
       noCache(res);return res.json(operation==='rotate'?{id,enrollmentToken,expiresInSeconds:900}:{id,revoked:true});
@@ -149,9 +150,9 @@ cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-claim',async(req
 cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-renew',async(req,res)=>{
   try{
     integrationSessionOnly();
-    const {id,leaseId}=req.body||{};if(typeof id!=='string'||!uuid.test(id)||typeof leaseId!=='string'||!uuid.test(leaseId))throw new CentralError(400,'Invalid session lease.');
+    const {id,leaseId,serviceFingerprint,gatewayFingerprint}=req.body||{};if(typeof id!=='string'||!uuid.test(id)||typeof leaseId!=='string'||!uuid.test(leaseId)||typeof serviceFingerprint!=='string'||! /^[a-f0-9]{64}$/.test(serviceFingerprint)||typeof gatewayFingerprint!=='string'||! /^[a-f0-9]{64}$/.test(gatewayFingerprint)||serviceFingerprint===gatewayFingerprint)throw new CentralError(400,'Invalid session lease or identity.');
     const result=await withWorker(req,async(client,w)=>{
-      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='running',started_at=COALESCE(s.started_at,now()),last_renewed_at=now(),lease_until=now()+interval '20 seconds' FROM cloud_workload_requests r WHERE s.id=$1 AND s.lease_id=$2 AND s.worker_id=$3 AND s.workload_id=r.id AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND r.status='pending_worker' AND s.state IN ('starting','running') AND s.lease_until>now() RETURNING s.lease_until",[id,leaseId,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET service_fingerprint=COALESCE(s.service_fingerprint,$7),gateway_fingerprint=COALESCE(s.gateway_fingerprint,$8),state='running',started_at=COALESCE(s.started_at,now()),last_renewed_at=now(),lease_until=now()+interval '20 seconds' FROM cloud_workload_requests r WHERE s.id=$1 AND s.lease_id=$2 AND s.worker_id=$3 AND s.workload_id=r.id AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND r.status='pending_worker' AND s.state IN ('starting','running') AND s.lease_until>now() AND (s.service_fingerprint IS NULL OR s.service_fingerprint=$7) AND (s.gateway_fingerprint IS NULL OR s.gateway_fingerprint=$8) RETURNING s.lease_until",[id,leaseId,w.id,w.organization_id,w.project_id,w.environment_id,serviceFingerprint,gatewayFingerprint])).rows;
       if(!rows.length)throw new CentralError(409,'Session stopped, expired or unauthorized.');
       return rows[0];
     });
@@ -165,8 +166,23 @@ cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-finish',async(re
     const result=await withWorker(req,async(client,w)=>{
       // Only the assigned authenticated agent can attest cleanup. This is
       // idempotent, but not proof against a compromised operator host.
-      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='stopped',stopped_at=COALESCE(s.stopped_at,now()) FROM cloud_workload_requests r WHERE s.id=$1 AND s.lease_id=$2 AND s.worker_id=$3 AND s.workload_id=r.id AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND s.state IN ('starting','running','stopping','stopped') RETURNING s.id,s.state,s.stopped_at",[id,leaseId,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='stopped',stopped_at=COALESCE(s.stopped_at,now()),recovered_at=CASE WHEN s.recovery_requested_at IS NOT NULL THEN COALESCE(s.recovered_at,now()) ELSE s.recovered_at END FROM cloud_workload_requests r WHERE s.id=$1 AND s.lease_id=$2 AND s.worker_id=$3 AND s.workload_id=r.id AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND s.state IN ('starting','running','stopping','stopped') RETURNING s.id,s.state,s.stopped_at",[id,leaseId,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
       if(!rows.length)throw new CentralError(409,'Session cleanup not authorized.');
+      return rows[0];
+    });
+    noCache(res);return res.json(result);
+  }catch(e){return fail(res,e);}
+});
+
+cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-recovery',async(req,res)=>{
+  try{
+    integrationSessionOnly();const id=req.body?.id;
+    if(typeof id!=='string'||!uuid.test(id))throw new CentralError(400,'Invalid session.');
+    const result=await withWorker(req,async(client,w)=>{
+      // A database fence must precede local removal. No new execution lease
+      // may be granted for this session, and no other worker may adopt it.
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='stopping',recovery_requested_at=COALESCE(s.recovery_requested_at,now()) FROM cloud_workload_requests r WHERE s.id=$1 AND s.worker_id=$2 AND s.workload_id=r.id AND r.organization_id=$3 AND r.project_id=$4 AND r.environment_id=$5 AND s.state IN ('starting','running','stopping') AND s.lease_until<=now() AND s.lease_id IS NOT NULL RETURNING s.workload_id,s.lease_id",[id,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
+      if(!rows.length)throw new CentralError(409,'Session not eligible for recovery.');
       return rows[0];
     });
     noCache(res);return res.json(result);

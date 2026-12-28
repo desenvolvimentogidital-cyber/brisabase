@@ -74,7 +74,7 @@ export async function qualifyRelease(job,operator,lockPath,lifecycle=null){
       const end=Date.now()+60000; // bounded disposable CI session
       while(Date.now()<end){
         let renewal;
-        try{renewal=await lifecycle.renew();}catch{break;}
+        try{renewal=await lifecycle.renew({serviceFingerprint:s.fingerprint,gatewayFingerprint:c.fingerprint});}catch{break;}
         deadline=Date.parse(renewal.lease_until);
         if(!Number.isFinite(deadline)||deadline-Date.now()<12000)break;
         if(controller.reconcile().active!=='release'||call().status!==200)break;

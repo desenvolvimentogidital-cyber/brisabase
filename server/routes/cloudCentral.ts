@@ -16,7 +16,7 @@ function fail(res: Response, error: unknown) {
   return res.status(error instanceof CentralError ? error.status : 500).json({ error:{ code:'CLOUD_CENTRAL_ERROR', message:error instanceof CentralError ? error.message : 'Infrastructure request failed.' } });
 }
 const fields = 'id,name,image,cpu_millis,memory_mib,port,status,created_at,cancelled_at,qualification_status,qualification_attempts,qualified_at';
-const usageSql = "SELECT count(*)::int AS workloads, COALESCE(sum(cpu_millis),0)::int AS \"cpuMillis\", COALESCE(sum(memory_mib),0)::int AS \"memoryMiB\" FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND status='pending_worker'";
+const usageSql = "SELECT count(*)::int AS workloads, COALESCE(sum(cpu_millis),0)::int AS \"cpuMillis\", COALESCE(sum(memory_mib),0)::int AS \"memoryMiB\" FROM cloud_workload_requests r WHERE organization_id=$1 AND project_id=$2 AND (status='pending_worker' OR EXISTS (SELECT 1 FROM cloud_release_sessions s WHERE s.workload_id=r.id AND s.state IN ('starting','running','stopping')))";
 cloudCentralRouter.get('/api/infrastructure/central', async(req,res)=>{
   try {
     const ctx=scope(req as AuthenticatedRequest);
@@ -59,6 +59,7 @@ cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/cancel',async
       if(!current) throw new CentralError(404,'Workload not found.');
       if(current.status==='cancelled') return current;
       const updated=(await client.query("UPDATE cloud_workload_requests SET status='cancelled',cancelled_at=now(),qualification_lease_id=NULL,qualification_lease_until=NULL WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4 RETURNING "+fields,[...ctx.ids,req.params.id])).rows[0];
+      await client.query("UPDATE cloud_release_sessions SET state=CASE WHEN state='authorized' THEN 'stopped' ELSE 'stopping' END,stopped_at=CASE WHEN state='authorized' THEN now() ELSE stopped_at END WHERE workload_id=$1 AND state<>'stopped'",[req.params.id]);
       await client.query('INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[crypto.randomUUID(),...ctx.ids,ctx.userId,'cloud.workload.cancel','cloud_workload',req.params.id]);
       return updated;
     });
@@ -78,7 +79,7 @@ cloudCentralRouter.get('/api/infrastructure/central/workloads/:id/attempts',asyn
   }catch(error){return fail(res,error);}
 });
 
-const sessionFields="s.id,s.workload_id,s.worker_id,CASE WHEN s.state IN ('starting','running','stopping') AND s.lease_until<=now() THEN 'recovery_required' ELSE s.state END AS state,s.created_at,s.started_at,s.last_renewed_at,s.stopped_at";
+const sessionFields="s.id,s.workload_id,s.worker_id,CASE WHEN s.state IN ('starting','running','stopping') AND s.lease_until<=now() THEN 'recovery_required' ELSE s.state END AS state,s.created_at,s.started_at,s.last_renewed_at,s.stopped_at,s.service_fingerprint,s.gateway_fingerprint,s.recovery_requested_at,s.recovered_at";
 const sessionUuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 function integrationOnly(){if(config.production||!config.integrationMode)throw new CentralError(403,'Lifecycle qualification is disabled outside integration mode.');}
 cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/authorize-session',async(req,res)=>{

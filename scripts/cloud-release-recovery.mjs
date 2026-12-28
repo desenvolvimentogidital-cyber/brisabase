@@ -33,7 +33,16 @@ export function beginReleaseJournal(lockPath,group,lease){
 export function recoverRelease(lockPath,group,expectedLease){
   guard();
   if(!uuid.test(expectedLease))throw new Error('Explicit lease required.');
-  const root=rootFor(lockPath,group);privateDir(root);
+  const root=rootFor(lockPath,group);
+  const receipt=join(dirname(root),'recovered-'+group+'-'+expectedLease+'.json');
+  try{privateDir(root);}catch(e){
+    if(e.code!=='ENOENT')throw e;
+    const st=lstatSync(receipt);
+    if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid recovery receipt.');
+    const previous=JSON.parse(readFileSync(receipt,'utf8'));
+    if(previous.group!==group||previous.lease!==expectedLease||docker(['ps','-aq','--filter','label='+groupLabel+'='+group])||docker(['network','ls','-q','--filter','label='+groupLabel+'='+group]))throw new Error('Recovery receipt does not match empty inventory.');
+    return {containers:previous.containers,networks:previous.networks};
+  }
   const journalFile=join(root,'journal.json'),st=lstatSync(journalFile);
   if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid release journal.');
   const journal=JSON.parse(readFileSync(journalFile,'utf8'));
@@ -55,7 +64,6 @@ export function recoverRelease(lockPath,group,expectedLease){
     for(const n of networks)docker(['network','rm',n.Id]);
     if(docker(['ps','-aq','--filter','label='+groupLabel+'='+group])||docker(['network','ls','-q','--filter','label='+groupLabel+'='+group]))throw new Error('Recovery cleanup not confirmed.');
     // Retain only non-secret evidence in the operator directory.
-    const receipt=join(dirname(root),'recovered-'+group+'-'+expectedLease+'.json');
     persist(receipt,{group,lease:expectedLease,containers:ids.length,networks:nets.length,recoveredAt:new Date().toISOString()});
     rmSync(root,{recursive:true,force:true});
     return {containers:ids.length,networks:nets.length};

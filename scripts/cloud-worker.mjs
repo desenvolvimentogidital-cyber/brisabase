@@ -36,7 +36,18 @@ async function call(path,body={},workerToken){
   if(!res.ok){const error=new Error('Worker protocol HTTP '+res.status);error.status=res.status;throw error;}
   return res.json();
 }
-if(command==='serve-release-local'){
+if(command==='recover-session-local'){
+  if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!uuidPattern.test(process.argv[6]||''))throw new Error('Disposable recovery requires explicit session ID.');
+  readPrivate(outputPath);
+  const {workerToken}=readPrivate(credentialPath),id=process.argv[6];
+  if(typeof workerToken!=='string'||!secretPattern.test(workerToken))throw new Error('Invalid worker credential.');
+  const fenced=await call('session-recovery',{id},workerToken);
+  if(!uuidPattern.test(fenced.workload_id||'')||!uuidPattern.test(fenced.lease_id||''))throw new Error('Invalid recovery authorization.');
+  recoverRelease(join(dirname(resolve(outputPath)),'executor.lock'),fenced.workload_id,fenced.lease_id);
+  const result=await call('session-finish',{id,leaseId:fenced.lease_id},workerToken);
+  if(result.id!==id||result.state!=='stopped')throw new Error('Recovery receipt not confirmed.');
+  console.log('Expired session fenced, recovered and durably stopped: PASS');
+}else if(command==='serve-release-local'){
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!uuidPattern.test(process.argv[6]||''))throw new Error('Disposable lifecycle requires loopback, private policy and explicit session ID.');
   const operator=readPrivate(outputPath),{workerToken}=readPrivate(credentialPath),id=process.argv[6];
   if(!Array.isArray(operator.approved)||!operator.approved.length||operator.approved.some(x=>typeof x!=='string'||!/^sha256:[a-f0-9]{64}$/.test(x))||typeof workerToken!=='string'||!secretPattern.test(workerToken))throw new Error('Invalid operator policy or worker credential.');
@@ -45,7 +56,7 @@ if(command==='serve-release-local'){
   const job=claimed.job,leaseId=job.qualification_lease_id;
   // No automatic retry of a claimed session. Cleanup is required before
   // confirming stop. A crash leaves a fenced journal for operator recovery.
-  await qualifyRelease(job,operator,join(dirname(resolve(outputPath)),'executor.lock'),{renew:()=>call('session-renew',{id,leaseId},workerToken)});
+  await qualifyRelease(job,operator,join(dirname(resolve(outputPath)),'executor.lock'),{renew:identity=>call('session-renew',{id,leaseId,...identity},workerToken)});
   const result=await call('session-finish',{id,leaseId},workerToken);
   if(result.id!==id||result.state!=='stopped')throw new Error('Cleanup receipt not confirmed.');
   console.log('Authorized lifecycle stopped with durable cleanup receipt: PASS');
@@ -126,4 +137,4 @@ if(command==='serve-release-local'){
     }
     console.log(local?'Disposable local qualification recorded; no running container retained.':'Specification qualification recorded (no container executed).');
   }
-}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|serve-release-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
+}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|serve-release-local|recover-session-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
