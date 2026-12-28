@@ -88,16 +88,38 @@ try{
   assert.equal(call().body,'version-a');
   setRoute('unknown',null,6);assert.equal(call().status,503);
   console.log('Docker gateway direct HTTP, streaming, POST, fixed routes, header filtering, limits, restart and rollback pointer: PASS');
-  // Switch the real gateway to the exclusive operator controller. Restore b
-  // without replacing its identity; if Docker assigns a different IP, fail closed.
+  // Withdraw all traffic before restoring/re-enrolling a release. Docker may
+  // legitimately allocate a different address when a container restarts.
+  setRoute(null,null,7);
+  assert.equal(call().status,503);
   docker(['start',b]);
   for(let i=0;i<20;i++){if(scoped.reconcile().healthy.includes(b))break;await delay(500);}
   assert.ok(scoped.reconcile().healthy.includes(b));
-  assert.equal(ip(b),releases.b.host,'Fixture requires original scoped IP on restart');
-  setRoute(null,null,7);
   const routeFile=join(operator,'route.json');
-  const identities={a:{...releases.a,containerId:a,image:images[0]},b:{...releases.b,containerId:b,image:images[1]}};
+  const currentA=ip(a),currentB=ip(b);
+  assert.ok(currentA&&currentB&&currentA!==currentB);
+  const refreshed={a:{host:currentA,port:8080},b:{host:currentB,port:8080}};
+  const identities={a:{...refreshed.a,containerId:a,image:images[0]},b:{...refreshed.b,containerId:b,image:images[1]}};
   const policy={stateFile:routeFile,auditFile:join(dir,'route-audit.jsonl'),group,networkId:network,releases:identities,ttlMs:6000};
+  // Always test the negative case, including when Docker retained the old IP.
+  // Point b's ID at a's address; controller must refuse the mismatched tuple.
+  const staleHost=releases.b.host!==currentB?releases.b.host:currentA;
+  controller=new QualificationRouteController({...policy,releases:{...identities,b:{...identities.b,host:staleHost}}});
+  assert.throws(()=>controller.promote('b',7),/identity or health rejected/);
+  assert.equal(controller.snapshot().active,null);
+  assert.equal(call().status,503);
+  controller.close();controller=null;
+  // Re-enrollment is an explicit operator action in this disposable fixture,
+  // not automatic acceptance of any IP. Reload the fixed gateway map with the
+  // route withdrawn, then let the controller validate identity before promotion.
+  const mapTmp=join(operator,'releases.tmp');
+  writeFileSync(mapTmp,JSON.stringify(refreshed),{mode:0o644});
+  renameSync(mapTmp,join(operator,'releases.json'));
+  docker(['restart',gatewayId]);
+  let withdrawn=false;
+  for(let i=0;i<20;i++){try{if(call().status===503){withdrawn=true;break;}}catch{}await delay(500);}
+  assert.ok(withdrawn,'Reloaded gateway must start with no active route');
+  console.log('Restart IP reassignment, stale identity rejection and explicit operator re-enrollment: PASS');
   controller=new QualificationRouteController(policy);
   assert.throws(()=>new QualificationRouteController(policy),/EEXIST/);
   assert.equal(controller.promote('a',7).active,'a');
