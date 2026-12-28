@@ -27,7 +27,7 @@ function bounded(max){
   let bytes=0;
   return new Transform({transform(chunk,encoding,callback){bytes+=chunk.length;callback(bytes>max?new Error('Body limit exceeded'):null,chunk);}});
 }
-export function createScopedGateway({releases,stateFile}){
+export function createScopedGateway({releases,stateFile,requireLease=false}){
   if(!releases||typeof releases!=='object'||Array.isArray(releases))throw new Error('Invalid operator release map');
   const targets=new Map();
   for(const [id,t] of Object.entries(releases)){
@@ -37,7 +37,9 @@ export function createScopedGateway({releases,stateFile}){
   if(!targets.size||targets.size>16)throw new Error('Invalid release count');
   function selected(){
     const s=JSON.parse(readFileSync(stateFile,'utf8'));
-    if(!s||Object.keys(s).sort().join(',')!=='active,generation,previous'||!Number.isSafeInteger(s.generation)||s.generation<0||[s.active,s.previous].some(id=>id!==null&&!targets.has(id))||(s.active===null&&s.previous!==null)||(s.active!==null&&s.active===s.previous))throw new Error('Invalid persisted route');
+    const fields=requireLease?'active,expiresAt,generation,previous':'active,generation,previous';
+    if(!s||Object.keys(s).sort().join(',')!==fields||!Number.isSafeInteger(s.generation)||s.generation<0||[s.active,s.previous].some(id=>id!==null&&!targets.has(id))||(s.active===null&&s.previous!==null)||(s.active!==null&&s.active===s.previous))throw new Error('Invalid persisted route');
+    if(requireLease&&(!Number.isSafeInteger(s.expiresAt)||s.expiresAt<=Date.now()||s.expiresAt>Date.now()+30000))return null;
     return s.active===null?null:targets.get(s.active);
   }
   let inflight=0;

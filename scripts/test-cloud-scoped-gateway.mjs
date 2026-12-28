@@ -8,12 +8,13 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {QualificationHost} from './cloud-executor-qualification.mjs';
 import {createScopedGateway} from './cloud-scoped-gateway.mjs';
+import {QualificationRouteController} from './cloud-route-controller.mjs';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI only.');
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:120000,maxBuffer:12*1024*1024}).trim();
 const group=randomUUID(),dir=mkdtempSync(join(tmpdir(),'bb-stream-gateway-')),tags=[],networks=[];
 const label='io.brisabase.executor.qualification';
 const base='node@sha256:752ea8a2f758c34002a0461bd9f1cee4f9a3c36d48494586f60ffce1fc708e0e';
-let scoped,gatewayId;
+let scoped,gatewayId,controller;
 try{
   chmodSync(dir,0o755);
   const build=join(dir,'build'),operator=join(dir,'operator');mkdirSync(build);mkdirSync(operator,{mode:0o755});
@@ -35,7 +36,7 @@ try{
   const releases={a:{host:ip(a),port:8080},b:{host:ip(b),port:8080},refused:{host:ip(a),port:8081}};
   assert.throws(()=>createScopedGateway({releases:{bad:{host:'169.254.169.254',port:8080}},stateFile:'unused'}),/Invalid fixed/);
   writeFileSync(join(operator,'releases.json'),JSON.stringify(releases),{mode:0o644});
-  const setRoute=(active,previous,generation)=>{const tmp=join(operator,'route.tmp');writeFileSync(tmp,JSON.stringify({active,previous,generation}),{mode:0o644});renameSync(tmp,join(operator,'route.json'));};
+  const setRoute=(active,previous,generation)=>{const tmp=join(operator,'route.tmp');writeFileSync(tmp,JSON.stringify({active,previous,generation,expiresAt:Date.now()+29000}),{mode:0o644});renameSync(tmp,join(operator,'route.json'));};
   setRoute('a',null,1);
   copyFileSync('scripts/cloud-scoped-gateway.mjs',join(build,'cloud-scoped-gateway.mjs'));
   copyFileSync('scripts/cloud-scoped-gateway-fixture.mjs',join(build,'cloud-scoped-gateway-fixture.mjs'));
@@ -77,7 +78,8 @@ try{
   // until connect deadline, depending on bridge/ARP state.
   assert.ok([502,504].includes(unavailable.status),'Stopped upstream must return a bounded gateway error');
   assert.equal(unavailable.body,'Gateway request unavailable');
-  assert.deepEqual(JSON.parse(readFileSync(join(operator,'route.json'),'utf8')),{active:'b',previous:'a',generation:4});
+  const stoppedState=JSON.parse(readFileSync(join(operator,'route.json'),'utf8'));
+  assert.equal(stoppedState.active,'b');assert.equal(stoppedState.previous,'a');assert.equal(stoppedState.generation,4);
   console.log('Connection refusal 502, response timeout 504, stopped upstream fail-closed and no implicit replay: PASS');
   // Controller alone rolls back; data plane does not replay a request.
   setRoute('a',null,5);assert.equal(call().body,'version-a');
@@ -86,7 +88,38 @@ try{
   assert.equal(call().body,'version-a');
   setRoute('unknown',null,6);assert.equal(call().status,503);
   console.log('Docker gateway direct HTTP, streaming, POST, fixed routes, header filtering, limits, restart and rollback pointer: PASS');
+  // Switch the real gateway to the exclusive operator controller. Restore b
+  // without replacing its identity; if Docker assigns a different IP, fail closed.
+  docker(['start',b]);
+  for(let i=0;i<20;i++){if(scoped.reconcile().healthy.includes(b))break;await delay(500);}
+  assert.ok(scoped.reconcile().healthy.includes(b));
+  assert.equal(ip(b),releases.b.host,'Fixture requires original scoped IP on restart');
+  setRoute(null,null,7);
+  const routeFile=join(operator,'route.json');
+  const identities={a:{...releases.a,containerId:a,image:images[0]},b:{...releases.b,containerId:b,image:images[1]}};
+  const policy={stateFile:routeFile,auditFile:join(dir,'route-audit.jsonl'),group,networkId:network,releases:identities,ttlMs:6000};
+  controller=new QualificationRouteController(policy);
+  assert.throws(()=>new QualificationRouteController(policy),/EEXIST/);
+  assert.equal(controller.promote('a',7).active,'a');
+  assert.equal(call().body,'version-a');
+  assert.throws(()=>controller.promote('b',7),/Generation conflict/);
+  controller.promote('b',8);assert.equal(call().body,'version-b');
+  controller.start(1000);
+  docker(['stop','--time','1',b]);
+  for(let i=0;i<20&&controller.snapshot().active!=='a';i++)await delay(500);
+  assert.equal(controller.snapshot().active,'a');
+  assert.equal(call().body,'version-a');
+  assert.match(readFileSync(policy.auditFile,'utf8'),/automatic-rollback/);
+  controller.close();controller=null;
+  await delay(6500);
+  assert.equal(call().status,503,'Gateway must reject expired controller lease');
+  controller=new QualificationRouteController(policy);
+  controller.reconcile();assert.equal(call().body,'version-a');
+  docker(['stop','--time','1',a]);
+  controller.reconcile();assert.equal(call().status,503);
+  console.log('Exclusive operator controller, Docker identity checks, automatic rollback, expiring route lease and restart recovery: PASS');
 }finally{
+  if(controller)controller.close();
   if(gatewayId)try{docker(['rm','-f',gatewayId]);}catch{}
   if(scoped)for(const c of scoped.inventory())scoped.remove(c.Id);
   for(const n of networks)try{docker(['network','rm',n]);}catch{}
