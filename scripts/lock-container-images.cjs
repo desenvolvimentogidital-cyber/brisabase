@@ -5,8 +5,8 @@ const images = {
   NODE_IMAGE: 'node:22.18.0-bookworm-slim',
   POSTGRES_IMAGE: 'postgres:16.10-alpine',
   REDIS_IMAGE: 'redis:7.4.5-alpine',
-  MINIO_IMAGE: 'minio/minio:RELEASE.2025-04-22T22-12-26Z',
-  MINIO_MC_IMAGE: 'minio/mc:RELEASE.2025-04-16T18-13-26Z',
+  MINIO_IMAGE: 'quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z',
+  MINIO_MC_IMAGE: 'quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z',
   CADDY_IMAGE: 'caddy:2.10.2-alpine',
   MAILPIT_IMAGE: 'axllent/mailpit:v1.26',
 };

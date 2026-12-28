@@ -33,6 +33,16 @@ assert.equal(pkg.scripts['release:evidence'], 'node scripts/generate-release-evi
 assert.equal(pkg.scripts['release:package'], 'node scripts/package-release-artifacts.cjs');
 assert.match(pkg.scripts.build, /check-bundle-budget\.cjs/, 'Production build must enforce the initial JavaScript budget.');
 
+// Keep local, production sample and digest resolution aligned. Docker Hub
+// withdrew the legacy MinIO server and client repositories.
+for (const file of ['docker-compose.local.yml', 'scripts/lock-container-images.cjs', '.env.production.example']) {
+  const content = read(file);
+  for (const image of ['minio/minio:RELEASE.2025-04-22T22-12-26Z', 'minio/mc:RELEASE.2025-04-16T18-13-26Z']) {
+    assert.ok(content.includes('quay.io/' + image), `${file} must use the explicit upstream registry for ${image}.`);
+    assert.ok(!content.replaceAll('quay.io/' + image, '').includes(image), `${file} must not retain the withdrawn Docker Hub reference.`);
+  }
+}
+
 const productionGate = read('.github/workflows/brisabase-production-gate.yml');
 const pushBranches = productionGate.match(/^  push:\s*\n    branches:\s*\[([^\]\n]+)\]/m);
 assert.ok(pushBranches, 'Production gate must define push branches explicitly.');
