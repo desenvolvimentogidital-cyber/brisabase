@@ -32,33 +32,57 @@ services:
       timeout: 5s
       retries: 20
 
+  # Legacy service name retained for existing S3 endpoint contracts.
+  rustfs-permissions:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    user: "0:0"
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec", "chown -R 10001:10001 /data /logs"]
+    volumes:
+      - rustfs_data:/data
+      - rustfs_logs:/logs
+
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
-    command: server /data --console-address ":9001"
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    stop_grace_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      rustfs-permissions:
+        condition: service_completed_successfully
     environment:
-      MINIO_ROOT_USER: brisabase
-      MINIO_ROOT_PASSWORD: brisabase-local-minio-development-only
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: "0.0.0.0:9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: /logs
+      RUSTFS_ACCESS_KEY: brisabase-local-root
+      RUSTFS_SECRET_KEY: brisabase-local-minio-development-only
     ports:
       - "127.0.0.1:${BRISABASE_MINIO_PORT:-9000}:9000"
-      - "127.0.0.1:${BRISABASE_MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - minio_data:/data
+      - rustfs_data:/data
+      - rustfs_logs:/logs
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/health/ready"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
 
   minio-init:
-    image: quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     restart: "no"
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >-
-      /bin/sh -c "mc alias set local http://minio:9000 brisabase brisabase-local-minio-development-only &&
-      mc mb --ignore-existing local/brisabase &&
-      mc mb --ignore-existing local/brisabase-backups"
+    environment:
+      MINIO_ROOT_USER: brisabase-local-root
+      MINIO_ROOT_PASSWORD: brisabase-local-minio-development-only
+      S3_ACCESS_KEY: brisabase
+      S3_SECRET_KEY: brisabase-local-s3-app-development-only
+      S3_BUCKET: brisabase
+      BACKUP_STORAGE_BUCKET: brisabase-backups
+    volumes:
+      - ./deploy/minio-init.sh:/usr/local/bin/brisabase-minio-init.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/brisabase-minio-init.sh"]
 
   mailpit:
     image: axllent/mailpit:v1.26
@@ -121,7 +145,7 @@ services:
       S3_ENDPOINT: http://minio:9000
       S3_REGION: us-east-1
       S3_ACCESS_KEY: brisabase
-      S3_SECRET_KEY: brisabase-local-minio-development-only
+      S3_SECRET_KEY: brisabase-local-s3-app-development-only
       S3_BUCKET: brisabase
       S3_FORCE_PATH_STYLE: "true"
       S3_USE_SSL: "false"
@@ -222,4 +246,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  minio_data:
+  rustfs_data:
+  rustfs_logs:

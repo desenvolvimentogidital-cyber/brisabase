@@ -29,10 +29,12 @@ assert.match(hobby, /BRISABASE_PRODUCTION_TIER:\s*single-host/);
 assert.match(hobbyEnv, /NODE_ENV=development/);
 assert.match(hobbyEnv, /BRISABASE_DEPLOYMENT_PROFILE=hobby/);
 
-for (const port of ['BRISABASE_POSTGRES_PORT', 'BRISABASE_REDIS_PORT', 'BRISABASE_MINIO_PORT', 'BRISABASE_MINIO_CONSOLE_PORT', 'BRISABASE_SMTP_PORT', 'BRISABASE_MAILPIT_PORT', 'BRISABASE_PORT']) {
+for (const port of ['BRISABASE_POSTGRES_PORT', 'BRISABASE_REDIS_PORT', 'BRISABASE_MINIO_PORT', 'BRISABASE_SMTP_PORT', 'BRISABASE_MAILPIT_PORT', 'BRISABASE_PORT']) {
   assert.match(local, new RegExp(`127\\.0\\.0\\.1:\\$\\{${port}`), `local ${port} must bind to loopback`);
 }
 
+assert.match(local, /RUSTFS_CONSOLE_ENABLE: "false"/);
+assert.doesNotMatch(local, /BRISABASE_MINIO_CONSOLE_PORT/, 'Native storage console must remain disabled');
 assert.match(enterprise, /BRISABASE_DEPLOYMENT_PROFILE:\s*enterprise/);
 assert.match(enterprise, /BRISABASE_DEPLOYMENT_MODE:\s*managed/);
 assert.match(enterprise, /BRISABASE_PRODUCTION_TIER:\s*ha/);

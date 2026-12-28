@@ -35,20 +35,41 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
     networks: [backend]
 
-  minio:
-    image: ${MINIO_IMAGE:?Set MINIO_IMAGE to an immutable digest-pinned image}
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+  # Retain internal DNS/env names for backwards-compatible configuration.
+  # RustFS has its own volumes; never mount legacy MinIO object directories.
+  rustfs-permissions:
+    image: ${MINIO_IMAGE:?Set MINIO_IMAGE to the qualified RustFS digest}
+    user: "0:0"
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec", "chown -R 10001:10001 /data /logs"]
     volumes:
-      - minio_data:/data
+      - rustfs_data:/data
+      - rustfs_logs:/logs
+    networks: [backend]
+
+  minio:
+    image: ${MINIO_IMAGE:?Set MINIO_IMAGE to the qualified RustFS digest}
+    restart: unless-stopped
+    stop_grace_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      rustfs-permissions:
+        condition: service_completed_successfully
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: "0.0.0.0:9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: /logs
+      RUSTFS_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      RUSTFS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+    volumes:
+      - rustfs_data:/data
+      - rustfs_logs:/logs
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/health/ready"]
       interval: 5s
       timeout: 5s
-      retries: 20
+      retries: 30
     networks: [backend]
 
   minio-init:
@@ -258,6 +279,7 @@ networks:
 volumes:
   postgres_data:
   redis_data:
-  minio_data:
+  rustfs_data:
+  rustfs_logs:
   caddy_data:
   caddy_config:

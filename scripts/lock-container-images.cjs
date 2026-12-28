@@ -5,8 +5,8 @@ const images = {
   NODE_IMAGE: 'node:22.18.0-bookworm-slim',
   POSTGRES_IMAGE: 'postgres:16.10-alpine',
   REDIS_IMAGE: 'redis:7.4.5-alpine',
-  MINIO_IMAGE: 'quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z',
-  MINIO_MC_IMAGE: 'quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z',
+  MINIO_IMAGE: 'rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c',
+  MINIO_MC_IMAGE: 'rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c',
   CADDY_IMAGE: 'caddy:2.10.2-alpine',
   MAILPIT_IMAGE: 'axllent/mailpit:v1.26',
 };
@@ -19,7 +19,7 @@ function digest(reference) {
 }
 
 try {
-  for (const [name, reference] of Object.entries(images)) console.log(`${name}=${reference}@${digest(reference)}`);
+  for (const [name, reference] of Object.entries(images)) console.log(`${name}=${reference.includes('@sha256:') ? reference : `${reference}@${digest(reference)}`}`);
 } catch (error) {
   console.error(`[BRISABASE IMAGE LOCK ERROR] ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);

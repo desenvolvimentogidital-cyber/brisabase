@@ -33,14 +33,18 @@ assert.equal(pkg.scripts['release:evidence'], 'node scripts/generate-release-evi
 assert.equal(pkg.scripts['release:package'], 'node scripts/package-release-artifacts.cjs');
 assert.match(pkg.scripts.build, /check-bundle-budget\.cjs/, 'Production build must enforce the initial JavaScript budget.');
 
-// Keep local, production sample and digest resolution aligned. Docker Hub
-// withdrew the legacy MinIO server and client repositories.
+// Certified RustFS digest is shared by the server and its rc initializer.
+const storageImage = 'rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c';
 for (const file of ['docker-compose.local.yml', 'scripts/lock-container-images.cjs', '.env.production.example']) {
   const content = read(file);
-  for (const image of ['minio/minio:RELEASE.2025-04-22T22-12-26Z', 'minio/mc:RELEASE.2025-04-16T18-13-26Z']) {
-    assert.ok(content.includes('quay.io/' + image), `${file} must use the explicit upstream registry for ${image}.`);
-    assert.ok(!content.replaceAll('quay.io/' + image, '').includes(image), `${file} must not retain the withdrawn Docker Hub reference.`);
-  }
+  assert.ok(content.includes(storageImage), file + ' must retain the qualified storage image.');
+  assert.doesNotMatch(content, /(?:quay\\.io\\/)?minio\\/(?:minio|mc):/, file + ' must not reference the unavailable legacy registry.');
+}
+for (const file of ['docker-compose.local.yml', 'docker-compose.production.yml']) {
+  const content = read(file);
+  assert.match(content, /rustfs_data:\\/data/);
+  assert.doesNotMatch(content, /minio_data:\\/data/, 'Legacy MinIO data must not be mounted into RustFS.');
+  assert.match(content, /rustfs-permissions:[\\s\\S]*?service_completed_successfully/);
 }
 
 const productionGate = read('.github/workflows/brisabase-production-gate.yml');

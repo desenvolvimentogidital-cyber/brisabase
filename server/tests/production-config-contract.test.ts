@@ -110,14 +110,14 @@ assert.match(manualMigrator, /pg_advisory_xact_lock/, 'Manual migrator must use 
 const compose = readFileSync('docker-compose.production.yml', 'utf8');
 const serviceBlock = compose.slice(compose.indexOf('services:'), compose.indexOf('\nnetworks:'));
 const services = [...serviceBlock.matchAll(/^  ([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
-assert.deepEqual(services, ['postgres', 'redis', 'minio', 'minio-init', 'functions-executor', 'brisabase', 'reverse-proxy'], 'Production Compose contains an unexpected runtime or is missing a required service.');
+assert.deepEqual(services, ['postgres', 'redis', 'rustfs-permissions', 'minio', 'minio-init', 'functions-executor', 'brisabase', 'reverse-proxy'], 'Production Compose contains an unexpected runtime or is missing a required service.');
 assert.doesNotMatch(serviceBlock, /mailpit|seed|mock|server\/backup\/data/i, 'Production Compose contains a development fixture or local backup fixture data.');
 assert.match(serviceBlock, /minio-init:[\s\S]*BACKUP_STORAGE_BUCKET/, 'Production MinIO bootstrap must provision the configured backup bucket.');
 assert.match(serviceBlock, /brisabase:[\s\S]*BACKUP_ENABLED: \"true\"[\s\S]*BACKUP_ENCRYPTION_KEY:[\s\S]*BACKUP_STORAGE_BUCKET:/, 'Production BrisaBase service must explicitly enable encrypted backups with a configured bucket.');
 assert.match(serviceBlock, /minio-init:[\s\S]*MINIO_ROOT_USER:[\s\S]*S3_ACCESS_KEY:[\s\S]*deploy\/minio-init\.sh/, 'MinIO initializer must receive root credentials only for provisioning and mount the least-privilege bootstrap script.');
 const minioInit = readFileSync('deploy/minio-init.sh', 'utf8');
-assert.match(minioInit, /mc admin user add/, 'MinIO initializer must create a dedicated application identity.');
-assert.match(minioInit, /mc admin policy attach/, 'MinIO initializer must attach the bucket-scoped application policy.');
+assert.match(minioInit, /rc admin user add/, 'MinIO initializer must create a dedicated application identity.');
+assert.match(minioInit, /rc admin policy attach/, 'MinIO initializer must attach the bucket-scoped application policy.');
 assert.doesNotMatch(minioInit, /consoleAdmin|admin:\*/, 'Application MinIO policy must not grant administrative permissions.');
 const runtimeStage = dockerfile.slice(dockerfile.indexOf('FROM ${NODE_RUNTIME_IMAGE} AS runtime'), dockerfile.indexOf('FROM runtime AS integration'));
 assert.match(runtimeStage, /postgresql-client-18/, 'Production runtime must package PostgreSQL 18 recovery tooling to match the managed Neon server major version.');
