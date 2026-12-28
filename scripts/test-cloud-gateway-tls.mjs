@@ -22,7 +22,7 @@ try{
   // A separate client identity per fixture. Neither private key is in the
   // gateway's public release map or in an image layer.
   const clientDirs={};
-  for(const name of ['gateway','foreign']){
+  for(const name of ['gateway','next','foreign']){
     const secret=join(dir,'client-'+name);mkdirSync(secret,{mode:0o755});
     run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','1','-subj','/CN='+name+'.internal','-addext','basicConstraints=critical,CA:FALSE','-addext','extendedKeyUsage=clientAuth','-keyout',join(secret,'key.pem'),'-out',join(secret,'cert.pem')]);
     chmodSync(join(secret,'key.pem'),0o444);chmodSync(join(secret,'cert.pem'),0o444);
@@ -30,17 +30,23 @@ try{
   }
   const trustedClientCert=readFileSync(join(clientDirs.gateway,'cert.pem'),'utf8');
   const trustedClientPin=createHash('sha256').update(new X509Certificate(trustedClientCert).raw).digest('hex');
-  const serverCode="const https=require('node:https'),fs=require('node:fs'),crypto=require('node:crypto');https.createServer({key:fs.readFileSync('/identity/key.pem'),cert:fs.readFileSync('/identity/cert.pem'),ca:fs.readFileSync('/identity/client-ca.pem'),requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.2'},async(req,res)=>{const peer=req.socket.getPeerCertificate();if(!req.socket.authorized||!peer.raw||crypto.createHash('sha256').update(peer.raw).digest('hex')!==process.env.CLIENT_PIN){res.writeHead(403);res.end();return}let n=0;for await(const c of req)n+=c.length;console.log('accepted request');res.end(JSON.stringify({version:process.env.RELEASE,bytes:n,method:req.method,auth:req.headers.authorization||null}))}).listen(8443,'0.0.0.0')";
-  const peers={};
+  const nextCert=readFileSync(join(clientDirs.next,'cert.pem'),'utf8');
+  const nextPin=createHash('sha256').update(new X509Certificate(nextCert).raw).digest('hex');
+  const serverCode="const https=require('node:https'),fs=require('node:fs'),crypto=require('node:crypto');https.createServer({key:fs.readFileSync('/identity/key.pem'),cert:fs.readFileSync('/identity/cert.pem'),ca:fs.readFileSync('/identity/client-ca.pem'),requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.2'},async(req,res)=>{const peer=req.socket.getPeerCertificate();let pins;try{pins=JSON.parse(fs.readFileSync('/identity/allowed-pins.json','utf8'));if(!Array.isArray(pins)||!pins.every(x=>/^[a-f0-9]{64}$/.test(x)))throw Error('policy')}catch{res.writeHead(503);res.end();return}if(!req.socket.authorized||!peer.raw||!pins.includes(crypto.createHash('sha256').update(peer.raw).digest('hex'))){res.writeHead(403);res.end();return}let n=0;for await(const c of req)n+=c.length;console.log('accepted request');res.end(JSON.stringify({version:process.env.RELEASE,bytes:n,method:req.method,auth:req.headers.authorization||null}))}).listen(8443,'0.0.0.0')";
+  const peers={},peerDirs={};
+  const publish=(dir,name,value)=>{const tmp=join(dir,name+'.tmp');writeFileSync(tmp,JSON.stringify(value),{mode:0o444});renameSync(tmp,join(dir,name));};
   for(const version of ['a','b']){
     const secret=join(dir,'identity-'+version);mkdirSync(secret,{mode:0o755});
     const servername='release-'+version+'.internal';
     run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','1','-subj','/CN='+servername,'-addext','subjectAltName=DNS:'+servername,'-addext','basicConstraints=critical,CA:FALSE','-addext','extendedKeyUsage=serverAuth','-keyout',join(secret,'key.pem'),'-out',join(secret,'cert.pem')]);
     chmodSync(join(secret,'key.pem'),0o444);chmodSync(join(secret,'cert.pem'),0o444);
-    writeFileSync(join(secret,'client-ca.pem'),trustedClientCert,{mode:0o444});
+    // Both planned client certificates are trusted at TLS level; the separate
+    // live pin policy grants access only to currently authorized identities.
+    writeFileSync(join(secret,'client-ca.pem'),trustedClientCert+'\n'+nextCert,{mode:0o444});
+    publish(secret,'allowed-pins.json',[trustedClientPin]);peerDirs[version]=secret;
     const ca=readFileSync(join(secret,'cert.pem'),'utf8');
     const fingerprint=createHash('sha256').update(new X509Certificate(ca).raw).digest('hex');
-    const id=docker(['create',...common,'--mount','type=bind,src='+secret+',dst=/identity,readonly','--env','RELEASE='+version,'--env','CLIENT_PIN='+trustedClientPin,base,'node','-e',serverCode]);
+    const id=docker(['create',...common,'--mount','type=bind,src='+secret+',dst=/identity,readonly','--env','RELEASE='+version,base,'node','-e',serverCode]);
     containers.push(id);docker(['start',id]);
     const inspect=JSON.parse(docker(['inspect',id]))[0];
     const host=Object.values(inspect.NetworkSettings.Networks)[0].IPAddress;
@@ -58,13 +64,16 @@ try{
   const select=active=>{const tmp=join(operator,'route.tmp');writeFileSync(tmp,JSON.stringify({active,previous:null,generation:++generation,expiresAt:Date.now()+25000}),{mode:0o644});renameSync(tmp,join(operator,'route.json'));};
   select('a');
   copyFileSync('scripts/cloud-scoped-gateway.mjs',join(build,'cloud-scoped-gateway.mjs'));
-  writeFileSync(join(build,'entry.mjs'),"import {createScopedGateway} from './cloud-scoped-gateway.mjs';import {readFileSync} from 'node:fs';createScopedGateway({releases:JSON.parse(readFileSync('/operator/releases.json')),stateFile:'/operator/route.json',requireLease:true,requireTls:true,requireMtls:process.env.CLIENT_MODE!=='none',clientIdentity:process.env.CLIENT_MODE==='none'?null:{cert:readFileSync('/client/cert.pem','utf8'),key:readFileSync('/client/key.pem','utf8')}}).listen(8080,'0.0.0.0');\n");
+  writeFileSync(join(build,'entry.mjs'),"import {createScopedGateway} from './cloud-scoped-gateway.mjs';import {readFileSync} from 'node:fs';createScopedGateway({releases:JSON.parse(readFileSync('/operator/releases.json')),stateFile:'/operator/route.json',requireLease:true,requireTls:true,requireMtls:process.env.CLIENT_MODE!=='none',clientIdentity:['none','rotating'].includes(process.env.CLIENT_MODE)?null:{cert:readFileSync('/client/cert.pem','utf8'),key:readFileSync('/client/key.pem','utf8')},clientIdentityFile:process.env.CLIENT_MODE==='rotating'?'/client/identity.json':null}).listen(8080,'0.0.0.0');\n");
   writeFileSync(join(build,'Dockerfile'),['FROM '+base,'WORKDIR /app','COPY cloud-scoped-gateway.mjs entry.mjs ./','USER 10001:10001','CMD ["node","entry.mjs"]',''].join('\n'));
   const tag='bb-tls-gateway:'+group;tags.push(tag);docker(['build','--network','none','--tag',tag,build]);
   const image=docker(['image','inspect','--format','{{.Id}}',tag]);
+  const rotationDir=join(dir,'rotating-client');mkdirSync(rotationDir,{mode:0o755});
+  const bundle=(mode,generation)=>({generation,cert:readFileSync(join(clientDirs[mode],'cert.pem'),'utf8'),key:readFileSync(join(clientDirs[mode],'key.pem'),'utf8')});
+  publish(rotationDir,'identity.json',bundle('gateway',1));
   const startGateway=mode=>{
     const args=['create',...common,'--mount','type=bind,src='+operator+',dst=/operator,readonly','--env','CLIENT_MODE='+mode];
-    if(mode!=='none')args.push('--mount','type=bind,src='+clientDirs[mode]+',dst=/client,readonly');
+    if(mode!=='none')args.push('--mount','type=bind,src='+(mode==='rotating'?rotationDir:clientDirs[mode])+',dst=/client,readonly');
     const id=docker([...args,image]);containers.push(id);docker(['start',id]);return id;
   };
   const gateway=startGateway('gateway');
@@ -95,6 +104,33 @@ try{
   }
   select('a');assert.equal(call().status,200);
   console.log('Docker mutual TLS: legitimate gateway accepted; missing and foreign client certificates rejected before HTTP: PASS');
+  select('a');
+  const rotating=startGateway('rotating');
+  let rotatingReady=false;
+  for(let i=0;i<20;i++){try{if(call(rotating).status===200){rotatingReady=true;break;}}catch{}await delay(500);}
+  assert.ok(rotatingReady,'Rotating gateway must start with original identity');
+  const nextGateway=startGateway('next');
+  let denied;
+  for(let i=0;i<20;i++){try{denied=call(nextGateway);break;}catch{}await delay(500);}
+  assert.equal(denied?.status,403,'Pretrusted but not authorized client must be denied');
+  // Explicit operator overlap, atomic client bundle promotion, then revoke old
+  // access at both service fixtures. No process restart or insecure fallback.
+  for(const d of Object.values(peerDirs))publish(d,'allowed-pins.json',[trustedClientPin,nextPin]);
+  publish(rotationDir,'identity.json',bundle('next',2));
+  select('a');assert.equal(call(rotating).status,200);
+  for(const d of Object.values(peerDirs))publish(d,'allowed-pins.json',[nextPin]);
+  const beforeRevoked=count(peers.a.id);
+  assert.equal(call(gateway).status,403,'Revoked old pin must be denied by service policy');
+  assert.equal(count(peers.a.id),beforeRevoked);
+  assert.equal(call(rotating).status,200);
+  // A lower generation and a different value at the same generation fail closed.
+  publish(rotationDir,'identity.json',bundle('gateway',1));assert.equal(call(rotating).status,503);
+  publish(rotationDir,'identity.json',bundle('gateway',2));assert.equal(call(rotating).status,503);
+  const wrong=bundle('next',3);wrong.key=bundle('gateway',1).key;
+  publish(rotationDir,'identity.json',wrong);assert.equal(call(rotating).status,503);
+  publish(rotationDir,'identity.json',bundle('next',3));
+  select('b');assert.equal(JSON.parse(call(rotating).body).version,'b');
+  console.log('Live client certificate rotation, staged authorization, old pin revoked, stale generation and invalid pair rejected: PASS');
 }finally{
   for(const id of containers.reverse())try{docker(['rm','-f',id]);}catch{}
   if(network)try{docker(['network','rm',network]);}catch{}

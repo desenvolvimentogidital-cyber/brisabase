@@ -5,7 +5,7 @@ import {createServer,request} from 'node:http';
 import {request as httpsRequest} from 'node:https';
 import {checkServerIdentity} from 'node:tls';
 import {X509Certificate,createHash,createPrivateKey} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,openSync,fstatSync,closeSync,constants} from 'node:fs';
 import {isIPv4} from 'node:net';
 import {Transform,pipeline} from 'node:stream';
 const methods=new Set(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']);
@@ -42,10 +42,39 @@ function clientPolicy(value){
   if(!cert.checkPrivateKey(key)||Date.parse(cert.validFrom)>Date.now()||Date.parse(cert.validTo)<=Date.now())throw new Error('Invalid gateway client certificate or key');
   return Object.freeze({cert:value.cert,key:value.key});
 }
-export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false,requireMtls=false,clientIdentity=null}){
-  if(requireMtls&&(!requireTls||!clientIdentity))throw new Error('Mutual TLS requires authenticated TLS and gateway identity');
-  const client=clientIdentity?clientPolicy(clientIdentity):null;
-  if(client&&!requireTls)throw new Error('Gateway identity requires authenticated TLS');
+// Operator publishes a single atomic bundle, never a path from a request.
+// Reject stale/reused generations within this process; invalid updates do not
+// silently fall back to a cached key. Durable revocation belongs to the service.
+function rotatingClient(file){
+  if(typeof file!=='string'||!file.startsWith('/'))throw new Error('Invalid client identity file');
+  let last=null;
+  return ()=>{
+    let fd,raw;
+    try{
+      fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+      const stat=fstatSync(fd);
+      if(!stat.isFile()||stat.size<1||stat.size>32768||(stat.mode&0o022)!==0)throw new Error('Unsafe client identity file');
+      raw=readFileSync(fd,'utf8');if(Buffer.byteLength(raw)>32768)throw new Error('Client identity exceeds limit');
+    }finally{if(fd!==undefined)closeSync(fd);}
+    const value=JSON.parse(raw);
+    if(!value||Object.keys(value).sort().join(',')!=='cert,generation,key'||!Number.isSafeInteger(value.generation)||value.generation<1)throw new Error('Invalid client identity generation');
+    const digest=createHash('sha256').update(raw).digest('hex');
+    if(last&&(value.generation<last.generation||(value.generation===last.generation&&digest!==last.digest)))throw new Error('Client identity generation conflict');
+    if(!last||value.generation>last.generation){
+      const pair=clientPolicy({cert:value.cert,key:value.key}),cert=new X509Certificate(pair.cert);
+      last={generation:value.generation,digest,pair,from:Date.parse(cert.validFrom),until:Date.parse(cert.validTo)};
+    }
+    if(Date.now()<last.from||Date.now()>=last.until)throw new Error('Client identity expired');
+    return last.pair;
+  };
+}
+export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false,requireMtls=false,clientIdentity=null,clientIdentityFile=null}){
+  if(clientIdentity&&clientIdentityFile)throw new Error('Only one gateway identity source is allowed');
+  if(requireMtls&&(!requireTls||(!clientIdentity&&!clientIdentityFile)))throw new Error('Mutual TLS requires authenticated TLS and gateway identity');
+  if((clientIdentity||clientIdentityFile)&&!requireTls)throw new Error('Gateway identity requires authenticated TLS');
+  const fixedClient=clientIdentity?clientPolicy(clientIdentity):null;
+  const loadClient=clientIdentityFile?rotatingClient(clientIdentityFile):()=>fixedClient;
+  if(clientIdentityFile)loadClient();
   if(requireTls&&!requireLease)throw new Error('TLS qualification requires expiring routes');
   if(!releases||typeof releases!=='object'||Array.isArray(releases))throw new Error('Invalid operator release map');
   const targets=new Map();
@@ -69,6 +98,7 @@ export function createScopedGateway({releases,stateFile,requireLease=false,requi
     if(req.headers['content-length']!==undefined&&Number(req.headers['content-length'])>requestLimit){fail(413);return;}
     let target;try{target=selected();}catch{fail(503);return;}
     if(!target||inflight>=32){fail(503);return;}
+    let client;try{client=loadClient();}catch{fail(503);return;}
     inflight++;
     const headers=filtered(req.headers);
     delete headers.host;
