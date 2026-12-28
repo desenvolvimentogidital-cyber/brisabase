@@ -38,11 +38,11 @@ export class QualificationHost {
     // No tenant-supplied mount, env, entrypoint or Docker socket.
     if(identityFixture){
       if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Identity fixture requires disposable CI.');
-      const {root,group,workloadImage,gatewayImage}=identityFixture;
-      if(Object.keys(identityFixture).sort().join(',')!=='gatewayImage,group,root,workloadImage'||!this.#networks.has(group)||workloadImage===gatewayImage||![workloadImage,gatewayImage].every(x=>/^sha256:[a-f0-9]{64}$/.test(x)&&approved.includes(x))||typeof root!=='string'||!/^\/[a-zA-Z0-9_./-]+$/.test(root)||realpathSync(root)!==root)throw new Error('Invalid identity fixture.');
+      const {root,group,leaseId,workloadImage,gatewayImage}=identityFixture;
+      if(Object.keys(identityFixture).sort().join(',')!=='gatewayImage,group,leaseId,root,workloadImage'||! /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(leaseId)||!this.#networks.has(group)||workloadImage===gatewayImage||![workloadImage,gatewayImage].every(x=>/^sha256:[a-f0-9]{64}$/.test(x)&&approved.includes(x))||typeof root!=='string'||!/^\/[a-zA-Z0-9_./-]+$/.test(root)||realpathSync(root)!==root)throw new Error('Invalid identity fixture.');
       const stat=lstatSync(root);
       if(!stat.isDirectory()||stat.uid!==process.getuid()||(stat.mode&0o077)!==0)throw new Error('Identity fixture root must be private.');
-      this.#identity=Object.freeze({root,group,workloadImage,gatewayImage});
+      this.#identity=Object.freeze({root,group,leaseId,workloadImage,gatewayImage});
     }
     this.#approved=new Set(approved);
     this.#lockPath=lockPath;
@@ -51,7 +51,9 @@ export class QualificationHost {
       this.#disk=Object.freeze({...diskPolicy});
       assertDiskReserve(this.#disk.path,this.#disk.minFreeMiB);
     }
-    this.#capacity=hostCapacity(JSON.parse(docker(['info','--format','{{json .}}'])),policy);
+    const info=JSON.parse(docker(['info','--format','{{json .}}']));
+    if(this.#identity&&(String(info.CgroupVersion)!=='2'||info.MemoryLimit!==true||info.CPUCfsQuota!==true||info.PidsLimit!==true))throw new Error('Integrated release requires enforceable cgroup v2 CPU, memory and PID limits.');
+    this.#capacity=hostCapacity(info,policy);
   }
   #all(){
     const raw=docker(['ps','-aq','--no-trunc','--filter','label='+managedLabel]);
@@ -109,7 +111,7 @@ export class QualificationHost {
           if(realpathSync(source)!==source||!lstatSync(source).isDirectory())throw new Error('Invalid identity mount directory.');
           mounts.push('--mount','type=bind,src='+source+',dst='+dst+',readonly');
         }
-        args.splice(args.length-1,0,...mounts);
+        args.splice(args.length-1,0,'--label','io.brisabase.executor.lease='+f.leaseId,...mounts);
       }
       const image=JSON.parse(docker(['image','inspect',spec.image]))[0];
       if(Object.keys(image.Config?.Volumes||{}).length)throw new Error('Image declares writable volumes.');

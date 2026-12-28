@@ -55,6 +55,11 @@ try{
   assert.equal(Object.keys(c.HostConfig.PortBindings||{}).length,0);assert.equal((c.HostConfig.Binds||[]).length,0);
   assert.equal(docker(['exec',old,'node','-e','console.log(process.getuid())']),'10001');
   docker(['exec',old,'node','-e',"const fs=require('fs');try{fs.writeFileSync('/blocked','x');process.exit(1)}catch(e){if(!['EROFS','EACCES'].includes(e.code))throw e}"]);
+  const cgroups=JSON.parse(docker(['exec',old,'node','-e',"const fs=require('fs');console.log(JSON.stringify(Object.fromEntries(['cpu.max','memory.max','memory.swap.max','pids.max'].map(n=>[n,fs.readFileSync('/sys/fs/cgroup/'+n,'utf8').trim()]))))"]));
+  const [quota,period]=cgroups['cpu.max'].split(' ').map(Number);
+  assert.ok(Number.isFinite(quota)&&Number.isFinite(period)&&period>0&&quota/period===0.25);
+  assert.equal(cgroups['memory.max'],'134217728');assert.equal(cgroups['memory.swap.max'],'0');assert.equal(cgroups['pids.max'],'64');
+  console.log('Linux cgroup v2 actual CPU, memory, swap and PID limits: PASS');
   console.log('Non-root, resource limits, read-only root, no published ports or host binds: PASS');
   await assert.rejects(()=>executor.start({...spec,image:ids[1]}),/health check/);
   assert.equal(executor.inventory().length,1);

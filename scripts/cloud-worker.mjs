@@ -4,6 +4,7 @@ import { openSync, closeSync, fstatSync, lstatSync, readSync, writeFileSync, fsy
 import { resolve, dirname, join } from 'node:path';
 import { QualificationHost } from './cloud-executor-qualification.mjs';
 import { qualifyRelease } from './cloud-release-qualification.mjs';
+import { recoverRelease } from './cloud-release-recovery.mjs';
 const [command, origin, credentialPath, outputPath]=process.argv.slice(2);
 const endpoint=new URL(origin);
 if(endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=='/'||!(endpoint.protocol==='https:'||(endpoint.protocol==='http:'&&endpoint.hostname==='127.0.0.1')))throw new Error('Use an HTTPS origin (HTTP loopback only for local tests).');
@@ -35,7 +36,12 @@ async function call(path,body={},workerToken){
   if(!res.ok){const error=new Error('Worker protocol HTTP '+res.status);error.status=res.status;throw error;}
   return res.json();
 }
-if(command==='enroll'){
+if(command==='recover-release-local'){
+  if(endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!process.argv[6])throw new Error('Recovery requires loopback, private operator file, workload and lease UUID.');
+  readPrivate(credentialPath);
+  const recovered=recoverRelease(join(dirname(resolve(credentialPath)),'executor.lock'),outputPath,process.argv[6]);
+  console.log('Interrupted qualification recovered: '+JSON.stringify(recovered));
+}else if(command==='enroll'){
   if(!outputPath)throw new Error('Provide a new private worker credential output file.');
   const input=readPrivate(credentialPath);
   if(!input||!uuidPattern.test(input.id||'')||!secretPattern.test(input.enrollmentToken||''))throw new Error('Invalid enrollment credentials.');
@@ -107,4 +113,4 @@ if(command==='enroll'){
     }
     console.log(local?'Disposable local qualification recorded; no running container retained.':'Specification qualification recorded (no container executed).');
   }
-}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
+}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');

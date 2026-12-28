@@ -125,6 +125,7 @@ fi
 
 printf '\n[3/8] Integração multi-tenant e carga concorrente\n'
 BRISABASE_REAL_E2E=true \
+BRISABASE_DISPOSABLE_ENROLLMENT_EXPIRY_TEST=true \
 ADMIN_BOOTSTRAP_TOKEN=local-bootstrap-token-for-isolated-e2e-only-2026 \
 npm run test:docker
 BRISABASE_LOAD_SMOKE=true \

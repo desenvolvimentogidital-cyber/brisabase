@@ -245,6 +245,30 @@ async function run(): Promise<void> {
     }
   }
 
+  // Test the normal 15-minute enrollment issuance and the expired-token
+  // predicate against a disposable real PostgreSQL fixture, without waiting
+  // 15 minutes or introducing a test bypass in the public API.
+  if(process.env.GITHUB_ACTIONS==='true'&&process.env.BRISABASE_DISPOSABLE_ENROLLMENT_EXPIRY_TEST==='true'){
+    const reg=await jsonRequest(workerPath,'POST',{name:'expired-enrollment-proof'},controlHeaders,201);
+    try{
+      assert.equal(reg.expiresInSeconds,900);
+      assert.match(reg.id,/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+      const list=await expectStatus(await request(workerPath,{headers:controlHeaders}),200,'enrollment expiration inventory');
+      const issued=Date.parse(list.find((w:any)=>w.id===reg.id).enrollment_expires_at);
+      assert.ok(issued-Date.now()>870000&&issued-Date.now()<=905000);
+      const run=promisify(execFile);
+      const localOrigin=new URL(apiUrl);assert.equal(localOrigin.hostname,'127.0.0.1');
+      const sql="UPDATE cloud_workers SET enrollment_expires_at=now()-interval '1 second' WHERE id='"+reg.id+"' AND name='expired-enrollment-proof' AND enrolled_at IS NULL RETURNING id";
+      const changed=await run('docker',['compose','--project-name','brisabase-release-local','-f','docker-compose.local.yml','exec','-T','postgres','psql','-U','brisabase','-d','brisabase','-v','ON_ERROR_STOP=1','-tA','-c',sql],{timeout:10000});
+      assert.ok(changed.stdout.includes(reg.id),'Only the disposable enrollment fixture may be expired');
+      await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:reg.enrollmentToken},workerProtocolHeaders,401);
+      const rotated=await jsonRequest(workerPath+'/'+reg.id+'/rotate','POST',{},controlHeaders);
+      await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:reg.enrollmentToken},workerProtocolHeaders,401);
+      await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:rotated.enrollmentToken},workerProtocolHeaders);
+      console.log('Real 15-minute enrollment issuance, expired database fixture denied, old token fenced and rotated token accepted: PASS');
+    }finally{await jsonRequest(workerPath+'/'+reg.id+'/revoke','POST',{},controlHeaders);}
+  }
+
   // Run the real agent CLI against the real API, on a disposable CI Docker host.
   // No Docker socket in the API. The agent alone receives an operator allowlist.
   if(process.env.GITHUB_ACTIONS==='true'){
@@ -357,6 +381,36 @@ async function run(): Promise<void> {
         assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
         console.log('Real API reservation through worker, scoped Docker release, mTLS gateway and durable receipt: PASS');
       }finally{await jsonRequest(centralPath+'/workloads/'+integrated.id+'/cancel','POST',{},controlHeaders);}
+      // Actual process death after authenticated promotion, followed by an
+      // explicit recovery. Cancel in the real API first to fence the lease.
+      const interrupted=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_interrupted_release',image:releaseImage,port:8443},controlHeaders,201);
+      const groupLabel='io.brisabase.executor.qualification';
+      const foreignGroup=crypto.randomUUID();
+      const unrelated=(await run('docker',['create','--network','none','--label',groupLabel+'='+foreignGroup,releaseImage])).stdout.trim();
+      try{
+        await assert.rejects(()=>run(process.execPath,['scripts/cloud-worker.mjs','qualify-release-local',origin.origin,cliCredential,cliPolicy],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true',BRISABASE_TEST_KILL_RELEASE_AFTER_PROMOTION:'true'}}),(error:any)=>error.signal==='SIGKILL');
+        const journalPath=join(dir,'release-'+interrupted.id,'journal.json');
+        const journal=JSON.parse(readFileSync(journalPath,'utf8'));
+        assert.equal(journal.group,interrupted.id);assert.match(journal.lease,/^[a-f0-9-]{36}$/);
+        const leftovers=(await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim().split('\n').filter(Boolean);
+        assert.equal(leftovers.length,2);
+        await jsonRequest(centralPath+'/workloads/'+interrupted.id+'/cancel','POST',{},controlHeaders);
+        await assert.rejects(()=>invoke('recover-release-local',cliPolicy,interrupted.id,crypto.randomUUID()));
+        assert.equal((await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim().split('\n').length,2);
+        const recovered=await invoke('recover-release-local',cliPolicy,interrupted.id,journal.lease);
+        assert.match(recovered.stdout,/Interrupted qualification recovered/);
+        assert.equal(existsSync(journalPath),false);
+        assert.equal((await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim(),'');
+        assert.equal((await run('docker',['network','ls','-q','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim(),'');
+        assert.equal(JSON.parse(readFileSync(join(dir,'recovered-'+interrupted.id+'-'+journal.lease+'.json'),'utf8')).containers,2);
+        assert.ok((await run('docker',['inspect','--format','{{.Id}}',unrelated])).stdout.trim()===unrelated);
+        const attempts=await expectStatus(await request(centralPath+'/workloads/'+interrupted.id+'/attempts',{headers:controlHeaders}),200,'cancelled interrupted attempt');
+        assert.equal(attempts.length,1);assert.equal(attempts[0].state,'cancelled');
+        console.log('Actual worker SIGKILL, API fencing, lease-scoped recovery, durable receipt and unrelated container preservation: PASS');
+      }finally{
+        await run('docker',['rm','-f',unrelated]).catch(()=>undefined);
+        await jsonRequest(centralPath+'/workloads/'+interrupted.id+'/cancel','POST',{},controlHeaders);
+      }
     }finally{
       await jsonRequest(workerPath+'/'+cliWorker.id+'/revoke','POST',{},controlHeaders);
       for(const imageTag of [tag,releaseTag,gatewayTag])await run('docker',['image','rm',imageTag]).catch(()=>undefined);

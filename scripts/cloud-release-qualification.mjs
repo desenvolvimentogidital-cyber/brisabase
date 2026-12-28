@@ -2,13 +2,13 @@
 // used, but all network, credentials, gateway image and budgets are operator
 // owned. No deployment persists after this test. Never imported by public API.
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,chmodSync,rmSync,renameSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {mkdirSync,writeFileSync,readFileSync,chmodSync,rmSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
 import {X509Certificate,createHash} from 'node:crypto';
 import {QualificationHost} from './cloud-executor-qualification.mjs';
 import {QualificationRouteController} from './cloud-route-controller.mjs';
 import {createDockerMtlsProbe} from './cloud-docker-mtls-probe.mjs';
+import {beginReleaseJournal,leaseLabel} from './cloud-release-recovery.mjs';
 const label='io.brisabase.executor.qualification';
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:10000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']}).trim();
 const pin=cert=>createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');
@@ -31,7 +31,7 @@ export async function qualifyRelease(job,operator,lockPath){
   const deadline=Date.parse(job.qualification_lease_until);
   const checkLease=()=>{if(!Number.isFinite(deadline)||deadline-Date.now()<10000)throw new Error('Insufficient remaining lease.');};
   checkLease();
-  const root=mkdtempSync(join(tmpdir(),'bb-release-flow-'));
+  const root=beginReleaseJournal(lockPath,job.id,job.qualification_lease_id);
   let network,group,controller,proof=false;
   try{
     // Refuse ambiguous leftovers rather than treating them as a new release.
@@ -45,8 +45,8 @@ export async function qualifyRelease(job,operator,lockPath){
     publish(client,'identity.json',{generation:1,cert:c.cert,key:c.key});
     publish(config,'client-policy.json',{minGeneration:1,allowedFingerprints:[c.fingerprint]});
     publish(config,'route.json',{active:null,previous:null,generation:0,expiresAt:0});
-    network=docker(['network','create','--internal','--driver','bridge','--label',label+'='+job.id,'bb-release-'+job.id]);
-    const host=new QualificationHost({approved:[job.image,operator.gatewayImage],lockPath,policy:operator.policy,diskPolicy:operator.diskPolicy||null,networks:{[job.id]:network},identityFixture:{root,group:job.id,workloadImage:job.image,gatewayImage:operator.gatewayImage}});
+    network=docker(['network','create','--internal','--driver','bridge','--label',label+'='+job.id,'--label',leaseLabel+'='+job.qualification_lease_id,'bb-release-'+job.id]);
+    const host=new QualificationHost({approved:[job.image,operator.gatewayImage],lockPath,policy:operator.policy,diskPolicy:operator.diskPolicy||null,networks:{[job.id]:network},identityFixture:{root,group:job.id,leaseId:job.qualification_lease_id,workloadImage:job.image,gatewayImage:operator.gatewayImage}});
     group=host.forGroup(job.id);
     const candidate=await group.start({image:job.image,cpuMillis:job.cpu_millis,memoryMiB:job.memory_mib});
     checkLease();
@@ -58,6 +58,9 @@ export async function qualifyRelease(job,operator,lockPath){
     const probe=createDockerMtlsProbe({group:job.id,networkId:network,gatewayId:gateway,gatewayImage:operator.gatewayImage});
     controller=new QualificationRouteController({stateFile:join(config,'route.json'),auditFile:join(root,'audit.jsonl'),group:job.id,networkId:network,releases:{release:{containerId:candidate,image:job.image,host:ip,port:8443,fingerprint:s.fingerprint}},authenticatedProbe:probe,ttlMs:10000});
     controller.promote('release',0);
+    // Fault injection exists only in this CI-only entrypoint. Actual SIGKILL
+    // leaves journal and resources for explicit operator recovery.
+    if(process.env.BRISABASE_TEST_KILL_RELEASE_AFTER_PROMOTION==='true')process.kill(process.pid,'SIGKILL');
     const call=()=>JSON.parse(docker(['exec',gateway,'node','-e',"fetch('http://127.0.0.1:8080/echo',{method:'POST',body:'qualification',signal:AbortSignal.timeout(5000)}).then(async r=>console.log(JSON.stringify({status:r.status,body:await r.text()}))).catch(()=>process.exit(1))"]));
     const reply=call();
     if(reply.status!==200||reply.body!=='qualification')throw new Error('Authenticated data path failed.');
