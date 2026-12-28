@@ -1,0 +1,66 @@
+import crypto from 'node:crypto';
+import { Router, Response } from 'express';
+import { postgres } from '../db/postgres';
+import { AuthenticatedRequest } from '../middleware/auth';
+import { CentralError, assertQuota, catalog, limits, mayManage, validateWorkload } from '../infrastructure/cloudCentralPolicy';
+
+export const cloudCentralRouter = Router();
+function scope(req: AuthenticatedRequest, write = false) {
+  if (req.authKind !== 'admin' || !req.user) throw new CentralError(403, 'Administrative session required.');
+  if (!req.organizationId || !req.projectId || !req.environmentId) throw new CentralError(403, 'Project and environment required.');
+  if (write && !mayManage(req.user.role)) throw new CentralError(403, 'Owner or administrator required.');
+  return { ids:[req.organizationId,req.projectId,req.environmentId], userId:req.user.id, role:req.user.role };
+}
+function fail(res: Response, error: unknown) {
+  return res.status(error instanceof CentralError ? error.status : 500).json({ error:{ code:'CLOUD_CENTRAL_ERROR', message:error instanceof CentralError ? error.message : 'Infrastructure request failed.' } });
+}
+const fields = 'id,name,image,cpu_millis,memory_mib,port,status,created_at,cancelled_at';
+const usageSql = "SELECT count(*)::int AS workloads, COALESCE(sum(cpu_millis),0)::int AS \"cpuMillis\", COALESCE(sum(memory_mib),0)::int AS \"memoryMiB\" FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND status='pending_worker'";
+cloudCentralRouter.get('/api/infrastructure/central', async(req,res)=>{
+  try {
+    const ctx=scope(req as AuthenticatedRequest);
+    const [workloads, usage]=await Promise.all([
+      postgres.query('SELECT '+fields+' FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 ORDER BY created_at DESC LIMIT 100',ctx.ids),
+      postgres.query(usageSql,ctx.ids.slice(0,2)),
+    ]);
+    return res.json({ catalog, workloads, usage:usage[0], limits, canManage:mayManage(ctx.role), executionEnabled:false, externalProvisioningEnabled:false });
+  } catch(error){return fail(res,error);}
+});
+cloudCentralRouter.post('/api/infrastructure/central/workloads',async(req,res)=>{
+  try {
+    const ctx=scope(req as AuthenticatedRequest,true);
+    const spec=validateWorkload(req.body);
+    const result=await postgres.transaction(async client=>{
+      // Serialize quota and idempotency operations across project environments.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['cloud-workloads:'+ctx.ids[0]+':'+ctx.ids[1]]);
+      const existing=(await client.query('SELECT '+fields+' FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND request_key=$4',[...ctx.ids,spec.requestKey])).rows[0];
+      if(existing){
+        if(existing.name!==spec.name||existing.image!==spec.image||existing.cpu_millis!==spec.cpuMillis||existing.memory_mib!==spec.memoryMiB||existing.port!==spec.port) throw new CentralError(409,'Request key already used with different specification.');
+        return {created:false, row:existing};
+      }
+      const used=(await client.query(usageSql,ctx.ids.slice(0,2))).rows[0];
+      assertQuota(used,spec);
+      const id=crypto.randomUUID();
+      const row=(await client.query('INSERT INTO cloud_workload_requests(id,organization_id,project_id,environment_id,request_key,name,image,cpu_millis,memory_mib,port,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING '+fields,[id,...ctx.ids,spec.requestKey,spec.name,spec.image,spec.cpuMillis,spec.memoryMiB,spec.port,ctx.userId])).rows[0];
+      await client.query('INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[crypto.randomUUID(),...ctx.ids,ctx.userId,'cloud.workload.request','cloud_workload',id,JSON.stringify({cpuMillis:spec.cpuMillis,memoryMiB:spec.memoryMiB})]);
+      return {created:true,row};
+    });
+    return res.status(result.created?201:200).json(result.row);
+  }catch(error){return fail(res,error);}
+});
+cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/cancel',async(req,res)=>{
+  try{
+    const ctx=scope(req as AuthenticatedRequest,true);
+    if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(req.params.id)) throw new CentralError(400,'Invalid workload ID.');
+    const row=await postgres.transaction(async client=>{
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['cloud-workloads:'+ctx.ids[0]+':'+ctx.ids[1]]);
+      const current=(await client.query('SELECT '+fields+' FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4 FOR UPDATE',[...ctx.ids,req.params.id])).rows[0];
+      if(!current) throw new CentralError(404,'Workload not found.');
+      if(current.status==='cancelled') return current;
+      const updated=(await client.query("UPDATE cloud_workload_requests SET status='cancelled',cancelled_at=now() WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4 RETURNING "+fields,[...ctx.ids,req.params.id])).rows[0];
+      await client.query('INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[crypto.randomUUID(),...ctx.ids,ctx.userId,'cloud.workload.cancel','cloud_workload',req.params.id]);
+      return updated;
+    });
+    return res.json(row);
+  }catch(error){return fail(res,error);}
+});

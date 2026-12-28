@@ -1,7 +1,7 @@
 name: BrisaBase S3 replacement qualification
 on:
   push:
-    branches: [hardening/brisabase-cloud-phase-01]
+    branches: [hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02]
   workflow_dispatch:
 permissions:
   contents: read

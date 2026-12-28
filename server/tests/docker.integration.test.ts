@@ -104,6 +104,25 @@ async function run(): Promise<void> {
   await expectStatus(await request('/api/database/overview', { headers: serviceHeaders }), 403, 'data-plane service key must not enter the control plane');
   await expectStatus(await request('/api/functions', { headers: serviceHeaders }), 403, 'data-plane service key must not manage Functions');
 
+  // Cloud central: real scoped persistence and idempotency; no Docker execution.
+  const centralPath='/api/infrastructure/central';
+  await expectStatus(await request(centralPath,{headers:serviceHeaders}),403,'data-plane cannot access central');
+  const central=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'central overview');
+  assert.equal(central.executionEnabled,false);
+  assert.equal(central.externalProvisioningEnabled,false);
+  const workload={requestKey:runId+'_workload',name:'proof-app',image:'nginx@sha256:'+'a'.repeat(64),cpuMillis:500,memoryMiB:512,port:8080};
+  const reservation=await jsonRequest(centralPath+'/workloads','POST',workload,controlHeaders,201);
+  assert.equal(reservation.status,'pending_worker');
+  assert.equal((await jsonRequest(centralPath+'/workloads','POST',workload,controlHeaders)).id,reservation.id);
+  await jsonRequest(centralPath+'/workloads','POST',{...workload,memoryMiB:1024},controlHeaders,409);
+  await jsonRequest(centralPath+'/workloads','POST',{...workload,requestKey:runId+'_bad_image',image:'nginx:latest'},controlHeaders,400);
+  const pending=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'central persisted reservation');
+  assert.ok(pending.workloads.some((w:any)=>w.id===reservation.id));
+  assert.equal(pending.usage.workloads,1);
+  const cancelled=await jsonRequest(centralPath+'/workloads/'+reservation.id+'/cancel','POST',{},controlHeaders);
+  assert.equal(cancelled.status,'cancelled');
+  assert.equal((await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'released reservation')).usage.workloads,0);
+
   // AUTH: signup, login/JWT, get user, refresh rotation and logout use
   // PostgreSQL session/token records and Redis-backed rate limiting.
   const password = `Docker-E2E-${runId}-Password!`;

@@ -3,9 +3,10 @@ import { Activity, Boxes, CloudCog, Globe2, RefreshCw, ServerCog, ShieldCheck, T
 import { MetricCard } from '../components/common/MetricCard';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { infrastructureService } from '../services';
+import { CloudCentralPanel } from './CloudCentralPanel';
 
-type Tab = 'Overview' | 'Instances' | 'Services' | 'Deployments' | 'Replication' | 'Networking' | 'Incidents';
-const tabs: Tab[] = ['Overview','Instances','Services','Deployments','Replication','Networking','Incidents'];
+type Tab = 'Central' | 'Overview' | 'Instances' | 'Services' | 'Deployments' | 'Replication' | 'Networking' | 'Incidents';
+const tabs: Tab[] = ['Central','Overview','Instances','Services','Deployments','Replication','Networking','Incidents'];
 
 async function json<T>(url:string,init?:RequestInit):Promise<T>{const r=await fetch(url,init);const p=await r.json().catch(()=>null);if(!r.ok)throw new Error(p?.error?.message||`Request failed (${r.status}).`);return p as T;}
 
@@ -18,6 +19,7 @@ export const InfrastructurePage: React.FC = () => {
     <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 sm:flex-row sm:items-center"><div><h1 className="flex items-center gap-2 text-xl font-bold text-slate-100"><CloudCog className="h-5 w-5 text-purple-400"/>Production Runtime</h1><p className="mt-1 text-xs text-slate-400">Estado real do runtime, dependências, réplicas observadas e incidentes. O BrisaBase não simula Multi-AZ: HA de PostgreSQL/Redis/Object Storage é responsabilidade do provedor/orquestrador configurado.</p></div><button onClick={()=>void refresh()} className="flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800"><RefreshCw className="h-4 w-4"/>Atualizar</button></div>
     <div className="flex gap-2 overflow-x-auto border-b border-slate-800 pb-2">{tabs.map(item=><button key={item} onClick={()=>setTab(item)} className={`whitespace-nowrap rounded-md px-3 py-2 text-sm ${tab===item?'bg-purple-600 text-white':'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>{item}</button>)}</div>
     {error&&<div className="rounded-lg border border-red-800 bg-red-950/50 p-3 text-sm text-red-300">{error}</div>}
+    {tab==='Central'&&<CloudCentralPanel/>}
     {tab==='Overview'&&<><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><MetricCard title="Runtime" value={data.health?.status||'unknown'} badge={data.overview?.deploymentMode||'runtime'} badgeType={data.health?.status==='healthy'?'positive':'negative'} icon={ShieldCheck}/><MetricCard title="Réplicas observadas" value={cluster.replicasObserved||0} badge={`${cluster.degraded||0} degradadas`} badgeType="neutral" icon={ServerCog}/><MetricCard title="Região configurada" value={data.networking?.region||'local-1'} badge={data.overview?.productionTier||'single-host'} badgeType="neutral" icon={Globe2}/><MetricCard title="Incidentes abertos" value={(data.incidents||[]).filter((x:any)=>x.status!=='resolved').length} badge="live" badgeType="neutral" icon={TriangleAlert}/></div><Panel title="Capacidades reais"><pre className="overflow-x-auto rounded-md bg-slate-950 p-4 text-xs text-slate-300">{JSON.stringify(data.overview?.capabilities||{},null,2)}</pre></Panel></>}
     {tab==='Instances'&&<Panel title="Instâncias do BrisaBase"><List items={(data.nodes||[]).map((node:any)=><Row key={node.id} title={`${node.hostname} · ${node.release}`} detail={`${node.region} · heartbeat ${node.last_heartbeat_at||node.lastHeartbeatAt||'-'}`} status={node.status}/>) } empty="Nenhuma instância observada."/></Panel>}
     {tab==='Services'&&<Panel title="Dependências e serviços"><List items={(data.services||[]).map((svc:any)=><Row key={svc.id} title={`${svc.service} · ${svc.region}`} detail={`${svc.endpoint||''} · ${svc.version||''}`} status={svc.status}/>) } empty="Nenhum serviço observado."/></Panel>}

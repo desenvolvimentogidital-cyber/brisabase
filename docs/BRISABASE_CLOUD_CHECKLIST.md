@@ -9,8 +9,8 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 
 | Fase | Estado | Critérios de aceite |
 |---|---|---|
-| 01 Estabilização e governança | EM HOMOLOGAÇÃO | CI com diagnóstico completo, manifesto válido, auditoria de dependências, typecheck, testes e build; regras de main verificadas; Production Gate atual |
-| 02 Central de infraestrutura | PENDENTE | Revisar PR 43; isolamento por projeto; agentes com tokens rotacionáveis; jobs com leases, retry e idempotência; deploy healthcheck/rollback; limites e testes |
+| 01 Estabilização e governança | HOMOLOGAÇÃO TÉCNICA APROVADA; GOVERNANÇA PENDENTE | CI com diagnóstico completo, manifesto válido, auditoria de dependências, typecheck, testes e build; regras de main verificadas; Production Gate atual |
+| 02 Central de infraestrutura | EM IMPLEMENTAÇÃO | Revisar PR 43; isolamento por projeto; agentes com tokens rotacionáveis; jobs com leases, retry e idempotência; deploy healthcheck/rollback; limites e testes |
 | 03 Database/Auth | PENDENTE | Papéis de runtime e migração separados, RLS, isolamento, rotação, recuperação de conta, testes negativos e pool |
 | 04 Storage | PENDENTE | S3 compatível mantido; streaming, multipart concorrente e retomável, quotas, checksums, lifecycle, testes de objetos grandes |
 | 05 Realtime | PENDENTE | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
@@ -45,7 +45,7 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 - [x] Integrar candidato RustFS 1.0.7 por digest ao compose local e self-hosted, inicializador rc com IAM restrito, volumes novos e permissão inicial; manter DNS e chaves MINIO_* legadas apenas para compatibilidade. Não reutilizar minio_data. Console nativo desabilitado (administração via BrisaBase).
 - [x] SHA dd45aa74: [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52342333921), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52342333962) e [qualificação RustFS](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52342324347) aprovados; [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52342324383) bloqueado no contrato legado da fase 6 (comando mc substituído por rc), antes dos testes Docker integrados.
 - [x] Atualizar contrato cumulativo da fase 6 para verificar os dois buckets, identidade distinta de root e política restrita; executar contratos cumulativos também no CI de cada PR para detectar divergências antes da certificação Docker.
-- [ ] Confirmar novo Production Gate completo (incluindo inicializador e restart), CI, CodeQL e compatibilidade de produção. Nenhum deploy real; migração de objetos existentes exige procedimento separado.
+- [x] Base certificada SHA 68181bde: [Production Gate 8/8](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52347766218), [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52347775444), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52347775533), [RustFS](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52347766372). Governança main ainda pendente.
 - [ ] Fase 04: homologar substituto S3 mantido, incluindo migração explícita de objetos e isolamento de credenciais. Proibido reutilizar volume MinIO em outro motor sem migração verificada.
 - [x] Habilitar execução do Production Gate isolado também na branch da fase 01, sem publicação ou deploy.
 - [ ] Confirmar Production Gate do novo SHA e arquivar evidências.
@@ -53,6 +53,22 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 - [ ] Revisar alertas de dependências e imagens; documentar exceções.
 - [ ] Configurar e verificar proteção da main pelo administrador do GitHub.
 - [ ] Production Gate atualizado e evidências arquivadas.
+
+## Fase 02 — central de infraestrutura
+
+Branch de evolução: `hardening/brisabase-cloud-phase-02`, baseada no SHA verde `68181bdeb743f63af96d1714d7a138d706afbbfc`.
+
+- [x] Revisar PR 43: não importar provisionamento externo Hetzner/Neon, segredo padrão, endpoints com credenciais ou Docker destrutivo.
+- [x] Implementar catálogo de módulos existentes e central de reservas com escopo organização/projeto/ambiente.
+- [x] Implementar persistência SQL, integridade de escopo, idempotência, cancelamento auditado e cotas por projeto (4 reservas, 2 vCPU, 2 GiB).
+- [x] Impedir parâmetros privilegiados, imagens sem digest, chaves de API de aplicação e operações por não administradores.
+- [x] Adicionar painel responsivo de solicitações, sem alegar containers ativos.
+- [x] Adicionar testes de política e integração real no gate Docker.
+- [ ] Homologar novo SHA, inclusive migração e integração HTTP real.
+- [ ] Implementar agente dedicado com matrícula atômica, rotação/revogação, leases e idempotência.
+- [ ] Validar limite global do host, isolamento de rede e execução de containers, imagem imutável, healthcheck e rollback.
+- [ ] Validar falhas, retries, auditoria, concorrência, isolamento negativo multi-tenant e recuperação.
+- [ ] Homologar a fase completa. Sem Docker socket no plano público, sem provisionamento pago, sem migração real.
 
 ## Limites de escopo
 

@@ -50,6 +50,7 @@ import { backupEngine } from './server/backup/backupEngine';
 import { infrastructureRouter } from './server/routes/infrastructure';
 import { infrastructureEngine } from './server/infrastructure/infrastructureEngine';
 import { productionInfrastructureEngine } from './server/infrastructure/productionInfrastructureEngine';
+import { cloudCentralRouter } from './server/routes/cloudCentral';
 import { productionInfrastructureRouter, publicStatusRouter } from './server/routes/productionInfrastructure';
 import { ecosystemRouter } from './server/routes/ecosystem';
 import { billingRouter, billingWebhookRouter } from './server/routes/billing';
@@ -187,6 +188,7 @@ async function startServer() {
     else app.use('/api/enterprise', (_req,res)=>res.status(503).json({error:{code:'ENTERPRISE_DISABLED',message:'Enterprise features are disabled by configuration.'}}));
     app.use(iacRouter);
   }
+  if (!config.testMode) app.use(cloudCentralRouter);
   if (config.infrastructure.previewEnabled) app.use(infrastructureRouter);
   else app.use(productionInfrastructureRouter);
   if (config.ecosystem.previewEnabled) app.use(ecosystemRouter);
