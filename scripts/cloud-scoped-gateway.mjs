@@ -45,7 +45,7 @@ function clientPolicy(value){
 // Operator publishes a single atomic bundle, never a path from a request.
 // Reject stale/reused generations within this process; invalid updates do not
 // silently fall back to a cached key. Durable revocation belongs to the service.
-function rotatingClient(file){
+export function rotatingClient(file,policyFile=null){
   if(typeof file!=='string'||!file.startsWith('/'))throw new Error('Invalid client identity file');
   let last=null;
   return ()=>{
@@ -59,6 +59,15 @@ function rotatingClient(file){
     const value=JSON.parse(raw);
     if(!value||Object.keys(value).sort().join(',')!=='cert,generation,key'||!Number.isSafeInteger(value.generation)||value.generation<1)throw new Error('Invalid client identity generation');
     const digest=createHash('sha256').update(raw).digest('hex');
+    if(policyFile){
+      // Operator-owned persistent authorization, independently mounted from the
+      // rotating bundle. A stale bundle remains denied after process restart.
+      const policy=JSON.parse(readFileSync(policyFile,'utf8'));
+      if(!policy||Object.keys(policy).sort().join(',')!=='allowedFingerprints,minGeneration'||!Number.isSafeInteger(policy.minGeneration)||policy.minGeneration<1||!Array.isArray(policy.allowedFingerprints)||policy.allowedFingerprints.length>8||!policy.allowedFingerprints.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)))throw new Error('Invalid persistent client policy');
+      const cert=new X509Certificate(value.cert);
+      const pin=createHash('sha256').update(cert.raw).digest('hex');
+      if(value.generation<policy.minGeneration||!policy.allowedFingerprints.includes(pin))throw new Error('Client identity revoked or stale');
+    }
     if(last&&(value.generation<last.generation||(value.generation===last.generation&&digest!==last.digest)))throw new Error('Client identity generation conflict');
     if(!last||value.generation>last.generation){
       const pair=clientPolicy({cert:value.cert,key:value.key}),cert=new X509Certificate(pair.cert);
@@ -68,12 +77,13 @@ function rotatingClient(file){
     return last.pair;
   };
 }
-export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false,requireMtls=false,clientIdentity=null,clientIdentityFile=null}){
+export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false,requireMtls=false,clientIdentity=null,clientIdentityFile=null,clientPolicyFile=null}){
   if(clientIdentity&&clientIdentityFile)throw new Error('Only one gateway identity source is allowed');
   if(requireMtls&&(!requireTls||(!clientIdentity&&!clientIdentityFile)))throw new Error('Mutual TLS requires authenticated TLS and gateway identity');
   if((clientIdentity||clientIdentityFile)&&!requireTls)throw new Error('Gateway identity requires authenticated TLS');
   const fixedClient=clientIdentity?clientPolicy(clientIdentity):null;
-  const loadClient=clientIdentityFile?rotatingClient(clientIdentityFile):()=>fixedClient;
+  if(clientPolicyFile&&!clientIdentityFile)throw new Error('Persistent identity policy requires rotating identity');
+  const loadClient=clientIdentityFile?rotatingClient(clientIdentityFile,clientPolicyFile):()=>fixedClient;
   if(clientIdentityFile)loadClient();
   if(requireTls&&!requireLease)throw new Error('TLS qualification requires expiring routes');
   if(!releases||typeof releases!=='object'||Array.isArray(releases))throw new Error('Invalid operator release map');

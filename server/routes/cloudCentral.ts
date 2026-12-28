@@ -64,3 +64,15 @@ cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/cancel',async
     return res.json(row);
   }catch(error){return fail(res,error);}
 });
+
+cloudCentralRouter.get('/api/infrastructure/central/workloads/:id/attempts',async(req,res)=>{
+  try{
+    const ctx=scope(req as AuthenticatedRequest);
+    if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(req.params.id))throw new CentralError(400,'Invalid workload ID.');
+    const exists=await postgres.query('SELECT id FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4',[...ctx.ids,req.params.id]);
+    if(!exists.length)throw new CentralError(404,'Workload not found.');
+    // Never expose the lease identifier or token hashes in administrative history.
+    const rows=await postgres.query('SELECT a.attempt_no,a.worker_id,a.state,a.started_at,a.expires_at,a.finished_at FROM cloud_qualification_attempts a JOIN cloud_workload_requests r ON r.id=a.workload_id WHERE r.organization_id=$1 AND r.project_id=$2 AND r.environment_id=$3 AND r.id=$4 ORDER BY a.attempt_no',[...ctx.ids,req.params.id]);
+    res.setHeader('Cache-Control','no-store');return res.json(rows);
+  }catch(error){return fail(res,error);}
+});

@@ -114,3 +114,19 @@ cloudWorkerProtocolRouter.post('/internal/cloud-workers/result',async(req,res)=>
     return res.json(result);
   }catch(e){return fail(res,e);}
 });
+
+ // A read-only receipt resolves a lost result response without replaying the
+ // result operation or trusting a stale lease. Revoked credentials still fail.
+cloudWorkerProtocolRouter.post('/internal/cloud-workers/result-status',async(req,res)=>{
+  try{
+    const {id,leaseId}=req.body||{};
+    if(typeof id!=='string'||!uuid.test(id)||typeof leaseId!=='string'||!uuid.test(leaseId))throw new CentralError(400,'Invalid receipt request.');
+    const receipt=await withWorker(req,async(client,w)=>{
+      const row=(await client.query("SELECT a.workload_id AS id,a.state AS qualification_status FROM cloud_qualification_attempts a JOIN cloud_workload_requests r ON r.id=a.workload_id WHERE a.lease_id=$1 AND a.workload_id=$2 AND a.worker_id=$3 AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6",[leaseId,id,w.id,w.organization_id,w.project_id,w.environment_id])).rows[0];
+      if(!row)throw new CentralError(404,'Qualification receipt not found.');
+      if(!['qualified','rejected'].includes(row.qualification_status))throw new CentralError(409,'Qualification result not committed.');
+      return row;
+    });
+    noCache(res);return res.json(receipt);
+  }catch(e){return fail(res,e);}
+});

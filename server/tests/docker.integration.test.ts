@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -144,6 +145,13 @@ async function run(): Promise<void> {
   await jsonRequest(protocol+'/result','POST',{...qualification,leaseId:crypto.randomUUID()},workerHeaders,409);
   assert.equal((await jsonRequest(protocol+'/result','POST',qualification,workerHeaders)).qualification_status,'qualified');
   await jsonRequest(protocol+'/result','POST',qualification,workerHeaders,409);
+  const receipt=await jsonRequest(protocol+'/result-status','POST',{id:job.id,leaseId:job.qualification_lease_id},workerHeaders);
+  assert.equal(receipt.qualification_status,'qualified');
+  const historyPath=centralPath+'/workloads/'+reservation.id+'/attempts';
+  const history=await expectStatus(await request(historyPath,{headers:controlHeaders}),200,'durable attempt history');
+  assert.equal(history.length,1);assert.equal(history[0].state,'qualified');
+  assert.ok(!JSON.stringify(history).includes(job.qualification_lease_id));
+  await expectStatus(await request(historyPath,{headers:serviceHeaders}),403,'data-plane cannot inspect worker history');
   const centralQualified=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'qualified reservation visible');
   assert.equal(centralQualified.workloads.find((w:any)=>w.id===reservation.id)?.qualification_status,'qualified');
   const workerList=await expectStatus(await request(workerPath,{headers:controlHeaders}),200,'worker inventory');
@@ -198,6 +206,8 @@ async function run(): Promise<void> {
       assert.equal(foreignJob.id,remote.id);
       await jsonRequest(protocol+'/result','POST',result(first),b.headers,409);
       await jsonRequest(protocol+'/result','POST',result(first),foreign.headers,409);
+      await jsonRequest(protocol+'/result-status','POST',{id:first.id,leaseId:first.qualification_lease_id},foreign.headers,404);
+      await expectStatus(await request(centralPath+'/workloads/'+local.id+'/attempts',{headers:otherHeaders}),404,'foreign attempt history denied');
       await jsonRequest(protocol+'/result','POST',result(foreignJob),a.headers,409);
       await jsonRequest(protocol+'/result','POST',result(foreignJob),foreign.headers);
       assert.equal(await claim(foreign.headers),null);
@@ -224,6 +234,10 @@ async function run(): Promise<void> {
       const exhausted=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'exhausted qualification');
       const row=exhausted.workloads.find((w:any)=>w.id===local.id);
       assert.equal(row.qualification_status,'exhausted');assert.equal(row.qualification_attempts,3);
+      const attempts=await expectStatus(await request(centralPath+'/workloads/'+local.id+'/attempts',{headers:controlHeaders}),200,'three durable attempts');
+      assert.deepEqual(attempts.map((x:any)=>x.attempt_no),[1,2,3]);
+      assert.deepEqual(attempts.map((x:any)=>x.state),['expired','invalidated','invalidated']);
+      assert.ok(attempts.every((x:any)=>x.finished_at));
       console.log('Real two-minute lease expiry, fresh fencing, cross-worker/environment denial, rotation and three-attempt exhaustion: PASS');
     }finally{
       for(const row of reservations)await jsonRequest(centralPath+'/workloads/'+row.id+'/cancel','POST',{},row.headers);
@@ -242,7 +256,8 @@ async function run(): Promise<void> {
     assert.equal(origin.hostname,'127.0.0.1');
     const cliEnrollment=join(dir,'enrollment.json'),cliCredential=join(dir,'worker.json'),cliPolicy=join(dir,'policy.json');
     const cliWorker=await jsonRequest(workerPath,'POST',{name:'cli-proof-worker'},controlHeaders,201);
-    const invoke=(command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,origin.origin,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
+    const invokeAt=(target:string,command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,target,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
+    const invoke=(command:string,...args:string[])=>invokeAt(origin.origin,command,...args);
     try{
       writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600});
       const occupied=join(dir,'occupied.json'),linked=join(dir,'linked.json'),unsafe=join(dir,'unsafe.json'),replay=join(dir,'replay.json');
@@ -285,6 +300,40 @@ async function run(): Promise<void> {
       assert.equal(rejected.workloads.find((w:any)=>w.id===denied.id)?.qualification_status,'rejected');
       await jsonRequest(centralPath+'/workloads/'+denied.id+'/cancel','POST',{},controlHeaders);
       console.log('Real worker CLI, local allowlist, Docker healthcheck, cleanup and API result: PASS');
+      // Forward one genuine qualification, then drop its successful result
+      // response AFTER the real API commits. The CLI must read the receipt,
+      // not replay the result. The proxy is local, disposable and path-limited.
+      const lost=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_lost_response'},controlHeaders,201);
+      let resultPosts=0,receiptPosts=0,dropped=false;
+      const allowed=new Set(['heartbeat','claim','result','result-status'].map(x=>protocol+'/'+x));
+      const faultProxy=createServer(async(req,res)=>{
+        try{
+          if(req.method!=='POST'||!allowed.has(req.url||'')){res.writeHead(404);res.end();return;}
+          const chunks:Buffer[]=[];let bytes=0;
+          for await(const chunk of req){const b=Buffer.from(chunk);bytes+=b.length;if(bytes>65536){res.writeHead(413);res.end();return;}chunks.push(b);}
+          const reply=await fetch(origin.origin+req.url,{method:'POST',headers:{'content-type':'application/json',authorization:req.headers.authorization||''},body:Buffer.concat(chunks).toString('utf8'),signal:AbortSignal.timeout(10000),redirect:'error'});
+          const payload=await reply.text();
+          if(req.url===protocol+'/result'){resultPosts++;if(reply.ok&&!dropped){dropped=true;res.destroy();return;}}
+          if(req.url===protocol+'/result-status')receiptPosts++;
+          res.writeHead(reply.status,{'content-type':'application/json'});res.end(payload);
+        }catch{if(!res.destroyed){res.writeHead(502);res.end();}}
+      });
+      try{
+        await new Promise<void>((resolve,reject)=>{faultProxy.once('error',reject);faultProxy.listen(0,'127.0.0.1',()=>resolve());});
+        const address=faultProxy.address();
+        assert.ok(address&&typeof address!=='string');
+        const proof=await invokeAt('http://127.0.0.1:'+address.port,'qualify-local',cliCredential,cliPolicy);
+        assert.match(proof.stdout,/Committed result recovered from durable receipt/);
+        assert.equal(resultPosts,1);assert.equal(receiptPosts,1);assert.equal(dropped,true);
+        const persisted=await expectStatus(await request(centralPath+'/workloads/'+lost.id+'/attempts',{headers:controlHeaders}),200,'lost result durable history');
+        assert.equal(persisted.length,1);assert.equal(persisted[0].state,'qualified');
+        assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+lost.id])).stdout.trim(),'');
+        console.log('Real API committed result, dropped transport response, authenticated receipt and no duplicate execution: PASS');
+      }finally{
+        faultProxy.closeAllConnections();
+        await new Promise<void>(resolve=>faultProxy.close(()=>resolve()));
+        await jsonRequest(centralPath+'/workloads/'+lost.id+'/cancel','POST',{},controlHeaders);
+      }
     }finally{
       await jsonRequest(workerPath+'/'+cliWorker.id+'/revoke','POST',{},controlHeaders);
       await run('docker',['image','rm',tag]).catch(()=>undefined);

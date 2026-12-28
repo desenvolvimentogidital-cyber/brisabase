@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { hostCapacity, classifyInventory } from './cloud-host-policy.mjs';
+import { hostCapacity, classifyInventory, assertDiskReserve } from './cloud-host-policy.mjs';
 
 const immutable=/^(?:sha256:[a-f0-9]{64}|[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})$/;
 const containerId=/^[a-f0-9]{64}$/;
@@ -28,13 +28,18 @@ export function candidateArgs(spec,approved,group,network='none'){
 // accounts for ALL containers with the qualification label, including stopped
 // ones, not arbitrary system workloads. Production host reserve is separate.
 export class QualificationHost {
-  #approved; #lockPath; #capacity; #networks;
-  constructor({approved,lockPath,policy,networks={}}){
+  #approved; #lockPath; #capacity; #networks; #disk;
+  constructor({approved,lockPath,policy,networks={},diskPolicy=null}){
     // Network selection is an operator-owned CI fixture, never a job field.
     this.#networks=new Map(Object.entries(networks));
     if(this.#networks.size&&(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'))throw new Error('Network qualification requires disposable CI.');
     this.#approved=new Set(approved);
     this.#lockPath=lockPath;
+    if(diskPolicy){
+      if(Object.keys(diskPolicy).sort().join(',')!=='minFreeMiB,path')throw new Error('Invalid operator disk policy.');
+      this.#disk=Object.freeze({...diskPolicy});
+      assertDiskReserve(this.#disk.path,this.#disk.minFreeMiB);
+    }
     this.#capacity=hostCapacity(JSON.parse(docker(['info','--format','{{json .}}'])),policy);
   }
   #all(){
@@ -86,6 +91,7 @@ export class QualificationHost {
       const image=JSON.parse(docker(['image','inspect',spec.image]))[0];
       if(Object.keys(image.Config?.Volumes||{}).length)throw new Error('Image declares writable volumes.');
       if(!image.Config?.Healthcheck?.Test?.length||image.Config.Healthcheck.Test[0]==='NONE')throw new Error('Image has no health check.');
+      if(this.#disk)assertDiskReserve(this.#disk.path,this.#disk.minFreeMiB);
       const used=this.usage();
       if(used.count+1>this.#capacity.count||used.cpuMillis+spec.cpuMillis>this.#capacity.cpuMillis||used.memoryMiB+spec.memoryMiB>this.#capacity.memoryMiB)throw new Error('Host qualification capacity exceeded.');
       id=docker(args);

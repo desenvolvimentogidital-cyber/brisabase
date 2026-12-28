@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QualificationHost, candidateArgs } from './cloud-executor-qualification.mjs';
-import { hostCapacity, classifyInventory } from './cloud-host-policy.mjs';
+import { hostCapacity, classifyInventory, assertDiskReserve } from './cloud-host-policy.mjs';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI runner only.');
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024}).trim();
 const group=randomUUID(),dir=mkdtempSync(join(tmpdir(),'bb-executor-')),tags=[],ids=[];
@@ -31,7 +31,10 @@ try{
   assert.throws(()=>hostCapacity(synthetic,{...hostOptions.policy,reserveCpuMillis:0}),/Invalid/);
   assert.throws(()=>hostCapacity({...synthetic,OSType:'windows'},hostOptions.policy),/Linux/);
   assert.throws(()=>classifyInventory([{Id:'bad'}],group),/Invalid scoped inventory/);
-  const host=new QualificationHost(hostOptions);
+  assert.equal(assertDiskReserve(dir,128),true);
+  assert.throws(()=>assertDiskReserve(dir,1048576),/Insufficient filesystem reserve/);
+  assert.throws(()=>assertDiskReserve(dir,0),/Invalid operator disk policy/);
+  const host=new QualificationHost({...hostOptions,diskPolicy:{path:dir,minFreeMiB:128}});
   // Independent instances simulate separate agents using one host policy.
   const otherHost=new QualificationHost(hostOptions);
   executor=host.forGroup(group);

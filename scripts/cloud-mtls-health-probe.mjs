@@ -3,15 +3,14 @@
 import {readFileSync} from 'node:fs';
 import {request} from 'node:https';
 import {checkServerIdentity} from 'node:tls';
-import {X509Certificate,createHash,createPrivateKey} from 'node:crypto';
+import {createHash} from 'node:crypto';
+import {rotatingClient} from './cloud-scoped-gateway.mjs';
 const key=process.argv[2];
 if(!/^[a-z0-9][a-z0-9-]{0,62}$/.test(key||''))process.exit(1);
 const map=JSON.parse(readFileSync('/operator/releases.json','utf8'));
 if(!Object.hasOwn(map,key))process.exit(1);
 const t=map[key],tls=t.tls;
-const bundle=JSON.parse(readFileSync('/client/identity.json','utf8'));
-const cert=new X509Certificate(bundle.cert);
-if(!cert.checkPrivateKey(createPrivateKey(bundle.key))||Date.parse(cert.validFrom)>Date.now()||Date.parse(cert.validTo)<=Date.now())process.exit(1);
+const bundle=rotatingClient('/client/identity.json','/operator/client-policy.json')();
 const q=request({hostname:t.host,port:t.port,path:'/health',method:'GET',agent:false,ca:tls.ca,servername:tls.servername,cert:bundle.cert,key:bundle.key,rejectUnauthorized:true,minVersion:'TLSv1.2',checkServerIdentity:(_host,c)=>{
   const e=checkServerIdentity(tls.servername,c);if(e)return e;
   if(!c.raw||createHash('sha256').update(c.raw).digest('hex')!==tls.fingerprint)return new Error('Invalid peer');

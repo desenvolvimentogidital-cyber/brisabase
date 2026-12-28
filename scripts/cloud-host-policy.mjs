@@ -1,5 +1,12 @@
 // Qualification only. Explicit operator budgets, never tenant supplied.
 // Docker daemon totals are upper bounds, not a measurement of free resources.
+import {statfsSync} from 'node:fs';
+export function assertDiskReserve(path,minFreeMiB){
+  if(typeof path!=='string'||!path.startsWith('/')||!Number.isSafeInteger(minFreeMiB)||minFreeMiB<128||minFreeMiB>1048576)throw new Error('Invalid operator disk policy.');
+  const fs=statfsSync(path,{bigint:true});
+  if(fs.bavail<0n||fs.bsize<=0n||fs.bavail*fs.bsize<BigInt(minFreeMiB)*1048576n)throw new Error('Insufficient filesystem reserve.');
+  return true;
+}
 function integer(value,min,max=Number.MAX_SAFE_INTEGER){
   if(!Number.isSafeInteger(value)||value<min||value>max)throw new Error('Invalid host resource policy.');
   return value;

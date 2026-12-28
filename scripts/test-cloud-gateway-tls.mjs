@@ -67,13 +67,14 @@ try{
   select('a');
   copyFileSync('scripts/cloud-scoped-gateway.mjs',join(build,'cloud-scoped-gateway.mjs'));
   copyFileSync('scripts/cloud-mtls-health-probe.mjs',join(build,'health-probe.mjs'));
-  writeFileSync(join(build,'entry.mjs'),"import {createScopedGateway} from './cloud-scoped-gateway.mjs';import {readFileSync} from 'node:fs';createScopedGateway({releases:JSON.parse(readFileSync('/operator/releases.json')),stateFile:'/operator/route.json',requireLease:true,requireTls:true,requireMtls:process.env.CLIENT_MODE!=='none',clientIdentity:['none','rotating'].includes(process.env.CLIENT_MODE)?null:{cert:readFileSync('/client/cert.pem','utf8'),key:readFileSync('/client/key.pem','utf8')},clientIdentityFile:process.env.CLIENT_MODE==='rotating'?'/client/identity.json':null}).listen(8080,'0.0.0.0');\n");
+  writeFileSync(join(build,'entry.mjs'),"import {createScopedGateway} from './cloud-scoped-gateway.mjs';import {readFileSync} from 'node:fs';createScopedGateway({releases:JSON.parse(readFileSync('/operator/releases.json')),stateFile:'/operator/route.json',requireLease:true,requireTls:true,requireMtls:process.env.CLIENT_MODE!=='none',clientIdentity:['none','rotating'].includes(process.env.CLIENT_MODE)?null:{cert:readFileSync('/client/cert.pem','utf8'),key:readFileSync('/client/key.pem','utf8')},clientIdentityFile:process.env.CLIENT_MODE==='rotating'?'/client/identity.json':null,clientPolicyFile:process.env.CLIENT_MODE==='rotating'?'/operator/client-policy.json':null}).listen(8080,'0.0.0.0');\n");
   writeFileSync(join(build,'Dockerfile'),['FROM '+base,'WORKDIR /app','COPY cloud-scoped-gateway.mjs entry.mjs health-probe.mjs ./','USER 10001:10001','CMD ["node","entry.mjs"]',''].join('\n'));
   const tag='bb-tls-gateway:'+group;tags.push(tag);docker(['build','--network','none','--tag',tag,build]);
   const image=docker(['image','inspect','--format','{{.Id}}',tag]);
   const rotationDir=join(dir,'rotating-client');mkdirSync(rotationDir,{mode:0o755});
   const bundle=(mode,generation)=>({generation,cert:readFileSync(join(clientDirs[mode],'cert.pem'),'utf8'),key:readFileSync(join(clientDirs[mode],'key.pem'),'utf8')});
   publish(rotationDir,'identity.json',bundle('gateway',1));
+  publish(operator,'client-policy.json',{minGeneration:1,allowedFingerprints:[trustedClientPin]});
   const startGateway=mode=>{
     const args=['create',...common,'--mount','type=bind,src='+operator+',dst=/operator,readonly','--env','CLIENT_MODE='+mode];
     if(mode!=='none')args.push('--mount','type=bind,src='+(mode==='rotating'?rotationDir:clientDirs[mode])+',dst=/client,readonly');
@@ -119,9 +120,11 @@ try{
   // Explicit operator overlap, atomic client bundle promotion, then revoke old
   // access at both service fixtures. No process restart or insecure fallback.
   for(const d of Object.values(peerDirs))publish(d,'allowed-pins.json',[trustedClientPin,nextPin]);
+  publish(operator,'client-policy.json',{minGeneration:1,allowedFingerprints:[trustedClientPin,nextPin]});
   publish(rotationDir,'identity.json',bundle('next',2));
   select('a');assert.equal(call(rotating).status,200);
   for(const d of Object.values(peerDirs))publish(d,'allowed-pins.json',[nextPin]);
+  publish(operator,'client-policy.json',{minGeneration:2,allowedFingerprints:[nextPin]});
   const beforeRevoked=count(peers.a.id);
   assert.equal(call(gateway).status,403,'Revoked old pin must be denied by service policy');
   assert.equal(count(peers.a.id),beforeRevoked);
@@ -133,6 +136,15 @@ try{
   publish(rotationDir,'identity.json',wrong);assert.equal(call(rotating).status,503);
   publish(rotationDir,'identity.json',bundle('next',3));
   select('b');assert.equal(JSON.parse(call(rotating).body).version,'b');
+  // A fresh process must not accept an old bundle even though its in-memory
+  // high-water mark has been lost. Both probe and gateway read the durable policy.
+  publish(rotationDir,'identity.json',bundle('gateway',1));
+  const stale=startGateway('rotating');
+  for(let i=0;i<20;i++){const state=JSON.parse(docker(['inspect',stale]))[0].State;if(!state.Running)break;await delay(500);}
+  assert.equal(JSON.parse(docker(['inspect',stale]))[0].State.Running,false);
+  publish(rotationDir,'identity.json',bundle('next',3));
+  assert.equal(call(rotating).status,200);
+  console.log('Persistent identity policy rejects revoked bundle after process restart: PASS');
   console.log('Live client certificate rotation, staged authorization, old pin revoked, stale generation and invalid pair rejected: PASS');
   // Route controller uses Docker identity AND authenticated health of the
   // candidate through the current gateway identity before renewing the lease.

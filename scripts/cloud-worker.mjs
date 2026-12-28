@@ -31,7 +31,7 @@ function readPrivate(path){
 }
 async function call(path,body={},workerToken){
   const res=await fetch(new URL('/internal/cloud-workers/'+path,endpoint),{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'Content-Type':'application/json',...(workerToken?{Authorization:'Bearer '+workerToken}:{})},body:JSON.stringify(body)});
-  if(!res.ok)throw new Error('Worker protocol HTTP '+res.status);
+  if(!res.ok){const error=new Error('Worker protocol HTTP '+res.status);error.status=res.status;throw error;}
   return res.json();
 }
 if(command==='enroll'){
@@ -90,7 +90,16 @@ if(command==='enroll'){
         if(group.inventory().length)throw new Error('Qualification cleanup not confirmed.');
       }
     }
-    await call('result',{id:j.id,leaseId:j.qualification_lease_id,accepted},workerToken);
+    const resultRequest={id:j.id,leaseId:j.qualification_lease_id,accepted};
+    try{await call('result',resultRequest,workerToken);}
+    catch(error){
+      // A timeout/5xx may occur after COMMIT. Query the authenticated receipt,
+      // never send result twice or launch another container on this lease.
+      if(error.status&&error.status<500)throw error;
+      const receipt=await call('result-status',{id:j.id,leaseId:j.qualification_lease_id},workerToken);
+      if(receipt.id!==j.id||receipt.qualification_status!==(accepted?'qualified':'rejected'))throw new Error('Qualification result not confirmed.');
+      console.log('Committed result recovered from durable receipt.');
+    }
     console.log(local?'Disposable local qualification recorded; no running container retained.':'Specification qualification recorded (no container executed).');
   }
 }else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
