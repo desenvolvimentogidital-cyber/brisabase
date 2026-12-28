@@ -42,7 +42,7 @@ export function createScopedGateway({releases,stateFile}){
   }
   let inflight=0;
   const server=createServer({maxHeaderSize:16384,requestTimeout:15000,headersTimeout:5000},(req,res)=>{
-    const fail=status=>{if(res.headersSent){res.destroy();return;}res.writeHead(status,{'content-type':'text/plain','connection':'close'});res.end('Gateway request unavailable');};
+    const fail=status=>{if(res.writableEnded||res.destroyed)return;if(res.headersSent){res.destroy();return;}res.writeHead(status,{'content-type':'text/plain','connection':'close'});res.end('Gateway request unavailable');};
     if(!methods.has(req.method)||!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\')||req.headers.upgrade){fail(400);return;}
     if(req.headers['content-length']!==undefined&&Number(req.headers['content-length'])>requestLimit){fail(413);return;}
     let target;try{target=selected();}catch{fail(503);return;}
@@ -56,10 +56,20 @@ export function createScopedGateway({releases,stateFile}){
       res.writeHead(reply.statusCode,h);
       pipeline(reply,bounded(responseLimit),res,err=>{if(err)res.destroy();});
     });
-    const timer=setTimeout(()=>{upstream.destroy(new Error('Deadline exceeded'));fail(504);},15000);
-    res.once('close',()=>{clearTimeout(timer);inflight--;upstream.destroy();});
-    upstream.on('error',()=>fail(502));
-    pipeline(req,bounded(requestLimit),upstream,err=>{if(err){upstream.destroy();fail(502);}});
+    // Distinguish an unreachable/refused peer from an expired deadline.
+    // Set the terminal response before destroying the socket; subsequent
+    // error callbacks must not truncate an already-ended error response.
+    let timedOut=false;
+    const deadline=()=>{timedOut=true;fail(504);upstream.destroy();};
+    const timer=setTimeout(deadline,15000);
+    const connectTimer=setTimeout(deadline,3000);
+    upstream.once('socket',socket=>{
+      if(!socket.connecting)clearTimeout(connectTimer);
+      else socket.once('connect',()=>clearTimeout(connectTimer));
+    });
+    res.once('close',()=>{clearTimeout(timer);clearTimeout(connectTimer);inflight--;upstream.destroy();});
+    upstream.on('error',()=>fail(timedOut?504:502));
+    pipeline(req,bounded(requestLimit),upstream,err=>{if(err){fail(timedOut?504:502);upstream.destroy();}});
   });
   server.on('connect',(_req,socket)=>socket.destroy());
   server.on('upgrade',(_req,socket)=>socket.destroy());

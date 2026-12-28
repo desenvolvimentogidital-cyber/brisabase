@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,writeFileSync,copyFileSync,mkdirSync,chmodSync,renameSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,copyFileSync,mkdirSync,chmodSync,renameSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -22,7 +22,7 @@ try{
   const images=[];
   for(const version of ['a','b']){
     const tag='bb-stream:'+group+'-'+version;tags.push(tag);
-    const code="const http=require('node:http');http.createServer(async(req,res)=>{if(req.url==='/health'){res.end('ok');return}if(req.url==='/missing'){res.writeHead(404);res.end('missing');return}if(req.url==='/echo'){let n=0;for await(const c of req)n+=c.length;res.setHeader('x-method',req.method);res.end(JSON.stringify({bytes:n,auth:req.headers.authorization||null,forwarded:req.headers['x-forwarded-for']||null,forbidden:req.headers['x-drop']||null}));return}if(req.url==='/stream'){res.write('x'.repeat(65536));setTimeout(()=>res.end('y'.repeat(65536)),30);return}res.end('version-"+version+"')}).listen(8080,'0.0.0.0')";
+    const code="const http=require('node:http');http.createServer(async(req,res)=>{if(req.url==='/health'){res.end('ok');return}if(req.url==='/slow'){return}if(req.url==='/missing'){res.writeHead(404);res.end('missing');return}if(req.url==='/echo'){let n=0;for await(const c of req)n+=c.length;res.setHeader('x-method',req.method);res.end(JSON.stringify({bytes:n,auth:req.headers.authorization||null,forwarded:req.headers['x-forwarded-for']||null,forbidden:req.headers['x-drop']||null}));return}if(req.url==='/stream'){res.write('x'.repeat(65536));setTimeout(()=>res.end('y'.repeat(65536)),30);return}res.end('version-"+version+"')}).listen(8080,'0.0.0.0')";
     const health="fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))";
     writeFileSync(join(build,'Dockerfile'),['FROM '+base,'HEALTHCHECK --interval=1s --timeout=2s --retries=3 CMD '+JSON.stringify(['node','-e',health]),'CMD '+JSON.stringify(['node','-e',code]),''].join('\n'));
     docker(['build','--network','none','--tag',tag,build]);images.push(docker(['image','inspect','--format','{{.Id}}',tag]));
@@ -32,7 +32,7 @@ try{
   const a=await scoped.start({image:images[0],cpuMillis:250,memoryMiB:128});
   const b=await scoped.start({image:images[1],cpuMillis:250,memoryMiB:128});
   const ip=id=>Object.values(scoped.inventory().find(c=>c.Id===id).NetworkSettings.Networks)[0].IPAddress;
-  const releases={a:{host:ip(a),port:8080},b:{host:ip(b),port:8080}};
+  const releases={a:{host:ip(a),port:8080},b:{host:ip(b),port:8080},refused:{host:ip(a),port:8081}};
   assert.throws(()=>createScopedGateway({releases:{bad:{host:'169.254.169.254',port:8080}},stateFile:'unused'}),/Invalid fixed/);
   writeFileSync(join(operator,'releases.json'),JSON.stringify(releases),{mode:0o644});
   const setRoute=(active,previous,generation)=>{const tmp=join(operator,'route.tmp');writeFileSync(tmp,JSON.stringify({active,previous,generation}),{mode:0o644});renameSync(tmp,join(operator,'route.json'));};
@@ -61,14 +61,30 @@ try{
   assert.equal(call('/missing').status,404);
   assert.equal(call('/echo','POST',2*1024*1024+1).status,413);
   assert.equal(call('http://169.254.169.254/').status,400);
-  setRoute('b','a',2);assert.equal(call().body,'version-b');
-  docker(['stop','--time','1',b]);assert.equal(call().status,502);
+  // Deterministically exercise both classes of failure: a live IP with a
+  // closed port must refuse; a live HTTP server that never replies must time out.
+  setRoute('refused','a',2);
+  const refused=call();assert.equal(refused.status,502);
+  assert.equal(refused.body,'Gateway request unavailable');
+  setRoute('a',null,3);
+  const slow=call('/slow');assert.equal(slow.status,504);
+  assert.equal(slow.body,'Gateway request unavailable');
+  assert.equal(call().body,'version-a');
+  setRoute('b','a',4);assert.equal(call().body,'version-b');
+  docker(['stop','--time','1',b]);
+  const unavailable=call();
+  // Stopping Docker may produce ECONNREFUSED, a reset, or a dropped packet
+  // until connect deadline, depending on bridge/ARP state.
+  assert.ok([502,504].includes(unavailable.status),'Stopped upstream must return a bounded gateway error');
+  assert.equal(unavailable.body,'Gateway request unavailable');
+  assert.deepEqual(JSON.parse(readFileSync(join(operator,'route.json'),'utf8')),{active:'b',previous:'a',generation:4});
+  console.log('Connection refusal 502, response timeout 504, stopped upstream fail-closed and no implicit replay: PASS');
   // Controller alone rolls back; data plane does not replay a request.
-  setRoute('a',null,3);assert.equal(call().body,'version-a');
+  setRoute('a',null,5);assert.equal(call().body,'version-a');
   docker(['restart',gatewayId]);
   for(let i=0;i<20;i++){try{if(call().status===200)break;}catch{}await delay(500);}
   assert.equal(call().body,'version-a');
-  setRoute('unknown',null,4);assert.equal(call().status,503);
+  setRoute('unknown',null,6);assert.equal(call().status,503);
   console.log('Docker gateway direct HTTP, streaming, POST, fixed routes, header filtering, limits, restart and rollback pointer: PASS');
 }finally{
   if(gatewayId)try{docker(['rm','-f',gatewayId]);}catch{}
