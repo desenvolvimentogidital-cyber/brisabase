@@ -27,7 +27,9 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 - [x] Evidências históricas: [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/33265069384), [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/33265069366), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52301616311).
 - [x] Causa do bloqueio identificada: manifesto desatualizado impede etapas posteriores em [PR 43](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/37807936683) e [atualizações](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/45172165291).
 - [x] Alteração proposta: CI executa testes antes do manifesto obrigatório; gera candidato como artefato diagnóstico, mantendo falha e permissões somente leitura.
-- [ ] Validar CI e manifesto desta alteração no SHA resultante.
+- [x] Manifesto validado e CodeQL aprovado no SHA a056b5d3c83f0089208268c452bbb08d4f6f9f62; [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52320973764), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52320973793).
+- [ ] CI completo: auditoria de produção falhou (1 crítica, 6 altas, 4 moderadas); pacote candidato preparado por job sem escrita no repositório, com auditoria independente e artefato. Nenhum bypass do gate.
+- [ ] Revisar patch candidato, testar compatibilidade de Nodemailer e Sharp, atualizar lockfile, regenerar manifesto e validar novamente.
 - [ ] Revisar e atualizar dependências (PRs abertas), sem promover atualizações incompatíveis.
 - [ ] Revisar alertas de dependências e imagens; documentar exceções.
 - [ ] Configurar e verificar proteção da main pelo administrador do GitHub.
