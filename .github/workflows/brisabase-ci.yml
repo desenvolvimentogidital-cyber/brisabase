@@ -53,6 +53,10 @@ jobs:
       - if: success() || (failure() && steps.dependency_audit.outcome == 'failure')
         run: npm run build
 
+      - name: Verify cumulative phase contracts
+        if: success() || (failure() && steps.dependency_audit.outcome == 'failure')
+        run: npm run build:sdk && npm run phase8:verify
+
       # Keep the checked-in manifest mandatory, but do not let a stale
       # manifest hide the actual audit, typecheck, test and build results.
       - name: Verify source integrity manifest
