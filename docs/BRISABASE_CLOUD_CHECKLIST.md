@@ -64,8 +64,11 @@ Branch de evolução: `hardening/brisabase-cloud-phase-02`, baseada no SHA verde
 - [x] Impedir parâmetros privilegiados, imagens sem digest, chaves de API de aplicação e operações por não administradores.
 - [x] Adicionar painel responsivo de solicitações, sem alegar containers ativos.
 - [x] Adicionar testes de política e integração real no gate Docker.
-- [ ] Homologar novo SHA, inclusive migração e integração HTTP real.
-- [ ] Implementar agente dedicado com matrícula atômica, rotação/revogação, leases e idempotência.
+- [x] SHA 1c009415: [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52352171955), [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52352140681) e [RustFS](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52352140697) aprovados. CodeQL não executou pois PR 61 tem base na branch 01; ampliar gatilho.
+- [x] Implementar protocolo de agente: matrícula única atômica de 15 minutos, credenciais hash, escopo triplo, rotação/revogação, heartbeat, lease de 2 minutos, limite de 3 tentativas e resultado não reaproveitável. CLI de qualificação de especificação sem execução Docker.
+- [x] Implementar teste integrado de matrícula concorrente, claim exclusivo, lease inválido/replay, rotação e revogação.
+- [ ] Homologar o protocolo e CLI; testar expiração real e isolamento negativo entre ambientes; integrar painel de agentes.
+- [ ] Implementar executor Docker dedicado com allowlist de imagens, limites globais, isolamento, healthcheck e rollback. Nenhuma execução habilitada até certificação.
 - [ ] Validar limite global do host, isolamento de rede e execução de containers, imagem imutável, healthcheck e rollback.
 - [ ] Validar falhas, retries, auditoria, concorrência, isolamento negativo multi-tenant e recuperação.
 - [ ] Homologar a fase completa. Sem Docker socket no plano público, sem provisionamento pago, sem migração real.

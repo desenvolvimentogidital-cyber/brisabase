@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 /*
  * Integration proof for docker-compose.local.yml.
  *
@@ -119,6 +120,33 @@ async function run(): Promise<void> {
   const pending=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'central persisted reservation');
   assert.ok(pending.workloads.some((w:any)=>w.id===reservation.id));
   assert.equal(pending.usage.workloads,1);
+  const workerPath=centralPath+'/workers';
+  const enrolled=await jsonRequest(workerPath,'POST',{name:'proof-worker'},controlHeaders,201);
+  const protocol='/internal/cloud-workers';
+  const anonymous={'content-type':'application/json'};
+  await jsonRequest(protocol+'/heartbeat','POST',{},anonymous,401);
+  const enrollPayload={id:enrolled.id,enrollmentToken:enrolled.enrollmentToken};
+  const enrollResults=await Promise.all([request(protocol+'/enroll',{method:'POST',headers:anonymous,body:JSON.stringify(enrollPayload)}),request(protocol+'/enroll',{method:'POST',headers:anonymous,body:JSON.stringify(enrollPayload)})]);
+  assert.deepEqual(enrollResults.map(r=>r.status).sort(),[200,401]);
+  const enrolledWorker=await body(enrollResults.find(r=>r.status===200)!);
+  const workerHeaders={...anonymous,authorization:'Bearer '+enrolledWorker.workerToken};
+  assert.equal((await jsonRequest(protocol+'/heartbeat','POST',{},workerHeaders)).executionEnabled,false);
+  const claims=await Promise.all([jsonRequest(protocol+'/claim','POST',{},workerHeaders),jsonRequest(protocol+'/claim','POST',{},workerHeaders)]);
+  assert.equal(claims.filter(c=>c.job).length,1);
+  const job=claims.find(c=>c.job).job;
+  assert.equal(job.id,reservation.id);
+  const qualification={id:job.id,leaseId:job.qualification_lease_id,accepted:true};
+  await jsonRequest(protocol+'/result','POST',{...qualification,leaseId:crypto.randomUUID()},workerHeaders,409);
+  assert.equal((await jsonRequest(protocol+'/result','POST',qualification,workerHeaders)).qualification_status,'qualified');
+  await jsonRequest(protocol+'/result','POST',qualification,workerHeaders,409);
+  const workerList=await expectStatus(await request(workerPath,{headers:controlHeaders}),200,'worker inventory');
+  assert.ok(workerList.some((w:any)=>w.id===enrolled.id));
+  assert.ok(!JSON.stringify(workerList).includes(enrolledWorker.workerToken));
+  const rotatedWorker=await jsonRequest(workerPath+'/'+enrolled.id+'/rotate','POST',{},controlHeaders);
+  await jsonRequest(protocol+'/heartbeat','POST',{},workerHeaders,401);
+  const replacement=await jsonRequest(protocol+'/enroll','POST',{id:enrolled.id,enrollmentToken:rotatedWorker.enrollmentToken},anonymous);
+  await jsonRequest(workerPath+'/'+enrolled.id+'/revoke','POST',{},controlHeaders);
+  await jsonRequest(protocol+'/heartbeat','POST',{}, {...anonymous,authorization:'Bearer '+replacement.workerToken},401);
   const cancelled=await jsonRequest(centralPath+'/workloads/'+reservation.id+'/cancel','POST',{},controlHeaders);
   assert.equal(cancelled.status,'cancelled');
   assert.equal((await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'released reservation')).usage.workloads,0);
