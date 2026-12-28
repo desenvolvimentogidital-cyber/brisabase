@@ -27,3 +27,7 @@ jobs:
         env:
           BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
         run: node scripts/test-cloud-docker-routing.mjs
+      - name: Qualify direct streaming HTTP gateway without Docker socket
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-cloud-scoped-gateway.mjs
