@@ -1,0 +1,38 @@
+# BrisaBase Cloud — checklist permanente de execução
+
+Atualização inicial: 2026-12-28. Base preservada: `da739c72c18c3a2e69b88c1672d08f93d3c2caad`.
+Objetivo: infraestrutura própria self-hosted em VPS, sem contratar serviços de banco/storage por aplicativo. Nenhum deploy, compra, exclusão ou migração de dados reais nesta rodada.
+
+## Regra de conclusão
+
+Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com SHA e links de evidência registrados. Código implementado, PR aberto ou testes antigos não significam conclusão. Não avançar com migração real antes das fases 1–10 aprovadas. Proteger main e manter rollback. Não ativar cobrança ou serviços externos sem aprovação expressa. Testes em dados sintéticos, com orçamento e cotas verificados.
+
+| Fase | Estado | Critérios de aceite |
+|---|---|---|
+| 01 Estabilização e governança | EM HOMOLOGAÇÃO | CI com diagnóstico completo, manifesto válido, auditoria de dependências, typecheck, testes e build; regras de main verificadas; Production Gate atual |
+| 02 Central de infraestrutura | PENDENTE | Revisar PR 43; isolamento por projeto; agentes com tokens rotacionáveis; jobs com leases, retry e idempotência; deploy healthcheck/rollback; limites e testes |
+| 03 Database/Auth | PENDENTE | Papéis de runtime e migração separados, RLS, isolamento, rotação, recuperação de conta, testes negativos e pool |
+| 04 Storage | PENDENTE | S3 compatível mantido; streaming, multipart concorrente e retomável, quotas, checksums, lifecycle, testes de objetos grandes |
+| 05 Realtime | PENDENTE | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
+| 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
+| 07 Segurança e backup | PENDENTE | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
+| 08 Console | PENDENTE | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
+| 09 Certificação integrada | PENDENTE | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
+| 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
+| 11 Migração de aplicativos | DEPENDE DA FASE 10 | Piloto de baixo risco, reconciliação, rollback, migração gradual e Diga Aí por último |
+
+## Fase 01 — checklist detalhado
+
+- [x] Inventário de main e PRs; main permanece preservada.
+- [x] Evidências históricas: [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/33265069384), [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/33265069366), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52301616311).
+- [x] Causa do bloqueio identificada: manifesto desatualizado impede etapas posteriores em [PR 43](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/37807936683) e [atualizações](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/45172165291).
+- [x] Alteração proposta: CI executa testes antes do manifesto obrigatório; gera candidato como artefato diagnóstico, mantendo falha e permissões somente leitura.
+- [ ] Validar CI e manifesto desta alteração no SHA resultante.
+- [ ] Revisar e atualizar dependências (PRs abertas), sem promover atualizações incompatíveis.
+- [ ] Revisar alertas de dependências e imagens; documentar exceções.
+- [ ] Configurar e verificar proteção da main pelo administrador do GitHub.
+- [ ] Production Gate atualizado e evidências arquivadas.
+
+## Limites de escopo
+
+Self-hosted é single-host, não HA. A capacidade de um VPS deve ser aferida com carga realista. Push nativo, e-mail, SMS, chamadas, pagamentos e IA externa podem exigir integrações. E2EE do Diga Aí continua sendo requisito da aplicação, não propriedade automática do BaaS. Não hospedar dados pessoais antes de certificar autorização e recuperação.

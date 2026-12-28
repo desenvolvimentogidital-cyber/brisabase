@@ -18,9 +18,6 @@ jobs:
           cache: npm
       - run: npm ci
 
-      - name: Verify source integrity manifest
-        run: npm run release:manifest:verify
-
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
 
@@ -42,3 +39,26 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+      # Keep the checked-in manifest mandatory, but do not let a stale
+      # manifest hide the actual audit, typecheck, test and build results.
+      - name: Verify source integrity manifest
+        id: source_manifest
+        if: always() && !cancelled()
+        run: npm run release:manifest:verify
+
+      # Generate a reviewable candidate only after failure, without a push,
+      # token escalation or changing the failed status of the validation job.
+      - name: Generate candidate manifest for PR review
+        id: candidate_manifest
+        if: failure() && steps.source_manifest.outcome == 'failure' && github.event_name == 'pull_request'
+        run: npm run release:manifest:generate
+
+      - name: Upload candidate manifest for review
+        if: failure() && steps.candidate_manifest.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: brisabase-candidate-source-manifest
+          path: SOURCE_SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

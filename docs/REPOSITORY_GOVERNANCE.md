@@ -18,3 +18,7 @@ Depois de salvar a regra, confirme pela API/UI que `main` aparece como protegida
 ## Regra de release
 
 Uma tag beta só pode ser criada para um SHA da `main` cujo **BrisaBase Production Gate** esteja concluído com sucesso. A tag não pode ser movida ou reutilizada. O inventário de Code Scanning, Dependabot Alerts e Secret Scanning precisa estar sem alerta Critical/High não aceito, com qualquer exceção registrada nas notas da release.
+
+## Manutenção de manifestos em pull requests
+
+O check `validate` continua falhando se o manifesto versionado não corresponder à árvore. A verificação ocorre após os testes para não ocultar regressões por causa de hashes obsoletos. Em PR com divergência, o CI gera um artefato de diagnóstico, sem alterar a branch nem aprovar o check. O artefato corresponde à árvore efetivamente testada pelo GitHub (que pode ser o merge temporário). Atualize a branch com a base, revise as alterações, execute `npm run release:manifest:generate`, depois `npm run release:manifest:verify`, e faça commit do manifesto junto com as mudanças. Não copie um manifesto de outro SHA sem conferir. O Production Gate permanece estrito e não gera manifestos automaticamente.
