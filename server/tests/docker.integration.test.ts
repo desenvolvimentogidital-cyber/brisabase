@@ -380,6 +380,42 @@ async function run(): Promise<void> {
         assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
         assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
         console.log('Real API reservation through worker, scoped Docker release, mTLS gateway and durable receipt: PASS');
+        // Explicit authorization is required even for a qualified reservation.
+        const sessionPath=centralPath+'/workloads/'+integrated.id;
+        await jsonRequest(protocol+'/session-claim','POST',{id:crypto.randomUUID()},workerProtocolHeaders,401);
+        const session=await jsonRequest(sessionPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        const again=await jsonRequest(sessionPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        assert.equal(again.id,session.id);
+        const live=invoke('serve-release-local',cliCredential,cliPolicy,session.id);
+        // Attach a handler immediately to avoid an unhandled rejection while polling.
+        live.catch(()=>undefined);
+        try{
+          let state:any;
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'authorized lifecycle state');
+            if(state.state==='running')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'running');
+          const firstRenewal=Date.parse(state.last_renewed_at);
+          await new Promise(resolve=>setTimeout(resolve,12000));
+          state=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'renewed lifecycle state');
+          assert.equal(state.state,'running');
+          assert.ok(Date.parse(state.last_renewed_at)>firstRenewal);
+          const ids=(await run('docker',['ps','-q','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim().split('\n').filter(Boolean);
+          assert.equal(ids.length,2);
+          await jsonRequest(sessionPath+'/stop-session','POST',{},controlHeaders);
+          const result=await live;
+          assert.match(result.stdout,/Authorized lifecycle stopped with durable cleanup receipt: PASS/);
+          const stopped=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'stopped lifecycle receipt');
+          assert.equal(stopped.state,'stopped');assert.ok(stopped.stopped_at);
+          assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
+          await assert.rejects(()=>invoke('serve-release-local',cliCredential,cliPolicy,session.id));
+          console.log('Explicit lifecycle authorization, sustained authenticated session, lease renewal, operator stop and durable cleanup receipt: PASS');
+        }finally{
+          await jsonRequest(sessionPath+'/stop-session','POST',{},controlHeaders);
+          await live.catch(()=>undefined);
+        }
       }finally{await jsonRequest(centralPath+'/workloads/'+integrated.id+'/cancel','POST',{},controlHeaders);}
       // Actual process death after authenticated promotion, followed by an
       // explicit recovery. Cancel in the real API first to fence the lease.

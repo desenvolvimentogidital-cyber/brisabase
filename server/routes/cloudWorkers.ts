@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router, Request, Response } from 'express';
 import type { PoolClient } from 'pg';
 import { postgres } from '../db/postgres';
+import { config } from '../config';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { CentralError, mayManage } from '../infrastructure/cloudCentralPolicy';
 
@@ -128,5 +129,46 @@ cloudWorkerProtocolRouter.post('/internal/cloud-workers/result-status',async(req
       return row;
     });
     noCache(res);return res.json(receipt);
+  }catch(e){return fail(res,e);}
+});
+
+function integrationSessionOnly(){if(config.production||!config.integrationMode)throw new CentralError(403,'Lifecycle qualification is disabled outside integration mode.');}
+cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-claim',async(req,res)=>{
+  try{
+    integrationSessionOnly();
+    const id=req.body?.id;if(typeof id!=='string'||!uuid.test(id))throw new CentralError(400,'Invalid session.');
+    const job=await withWorker(req,async(client,w)=>{
+      const lease=crypto.randomUUID();
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='starting',lease_id=$2,lease_until=now()+interval '90 seconds' FROM cloud_workload_requests r WHERE s.id=$1 AND s.workload_id=r.id AND s.worker_id=$3 AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND r.status='pending_worker' AND r.qualification_status='qualified' AND s.state='authorized' RETURNING r.id,r.image,r.cpu_millis,r.memory_mib,r.port,s.lease_id AS qualification_lease_id,s.lease_until AS qualification_lease_until",[id,lease,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
+      if(!rows.length)throw new CentralError(409,'Session not authorized or already claimed.');
+      return rows[0];
+    });
+    noCache(res);return res.json({job,kind:'disposable-lifecycle-only',executionEnabled:false});
+  }catch(e){return fail(res,e);}
+});
+cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-renew',async(req,res)=>{
+  try{
+    integrationSessionOnly();
+    const {id,leaseId}=req.body||{};if(typeof id!=='string'||!uuid.test(id)||typeof leaseId!=='string'||!uuid.test(leaseId))throw new CentralError(400,'Invalid session lease.');
+    const result=await withWorker(req,async(client,w)=>{
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='running',started_at=COALESCE(s.started_at,now()),last_renewed_at=now(),lease_until=now()+interval '20 seconds' FROM cloud_workload_requests r WHERE s.id=$1 AND s.lease_id=$2 AND s.worker_id=$3 AND s.workload_id=r.id AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND r.status='pending_worker' AND s.state IN ('starting','running') AND s.lease_until>now() RETURNING s.lease_until",[id,leaseId,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
+      if(!rows.length)throw new CentralError(409,'Session stopped, expired or unauthorized.');
+      return rows[0];
+    });
+    noCache(res);return res.json(result);
+  }catch(e){return fail(res,e);}
+});
+cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-finish',async(req,res)=>{
+  try{
+    integrationSessionOnly();
+    const {id,leaseId}=req.body||{};if(typeof id!=='string'||!uuid.test(id)||typeof leaseId!=='string'||!uuid.test(leaseId))throw new CentralError(400,'Invalid session lease.');
+    const result=await withWorker(req,async(client,w)=>{
+      // Only the assigned authenticated agent can attest cleanup. This is
+      // idempotent, but not proof against a compromised operator host.
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET state='stopped',stopped_at=COALESCE(s.stopped_at,now()) FROM cloud_workload_requests r WHERE s.id=$1 AND s.lease_id=$2 AND s.worker_id=$3 AND s.workload_id=r.id AND r.organization_id=$4 AND r.project_id=$5 AND r.environment_id=$6 AND s.state IN ('starting','running','stopping','stopped') RETURNING s.id,s.state,s.stopped_at",[id,leaseId,w.id,w.organization_id,w.project_id,w.environment_id])).rows;
+      if(!rows.length)throw new CentralError(409,'Session cleanup not authorized.');
+      return rows[0];
+    });
+    noCache(res);return res.json(result);
   }catch(e){return fail(res,e);}
 });

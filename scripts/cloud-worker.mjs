@@ -36,7 +36,20 @@ async function call(path,body={},workerToken){
   if(!res.ok){const error=new Error('Worker protocol HTTP '+res.status);error.status=res.status;throw error;}
   return res.json();
 }
-if(command==='recover-release-local'){
+if(command==='serve-release-local'){
+  if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!uuidPattern.test(process.argv[6]||''))throw new Error('Disposable lifecycle requires loopback, private policy and explicit session ID.');
+  const operator=readPrivate(outputPath),{workerToken}=readPrivate(credentialPath),id=process.argv[6];
+  if(!Array.isArray(operator.approved)||!operator.approved.length||operator.approved.some(x=>typeof x!=='string'||!/^sha256:[a-f0-9]{64}$/.test(x))||typeof workerToken!=='string'||!secretPattern.test(workerToken))throw new Error('Invalid operator policy or worker credential.');
+  const claimed=await call('session-claim',{id},workerToken);
+  if(claimed.kind!=='disposable-lifecycle-only'||claimed.executionEnabled!==false||!claimed.job)throw new Error('Unexpected lifecycle mode.');
+  const job=claimed.job,leaseId=job.qualification_lease_id;
+  // No automatic retry of a claimed session. Cleanup is required before
+  // confirming stop. A crash leaves a fenced journal for operator recovery.
+  await qualifyRelease(job,operator,join(dirname(resolve(outputPath)),'executor.lock'),{renew:()=>call('session-renew',{id,leaseId},workerToken)});
+  const result=await call('session-finish',{id,leaseId},workerToken);
+  if(result.id!==id||result.state!=='stopped')throw new Error('Cleanup receipt not confirmed.');
+  console.log('Authorized lifecycle stopped with durable cleanup receipt: PASS');
+}else if(command==='recover-release-local'){
   if(endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!process.argv[6])throw new Error('Recovery requires loopback, private operator file, workload and lease UUID.');
   readPrivate(credentialPath);
   const recovered=recoverRelease(join(dirname(resolve(credentialPath)),'executor.lock'),outputPath,process.argv[6]);
@@ -113,4 +126,4 @@ if(command==='recover-release-local'){
     }
     console.log(local?'Disposable local qualification recorded; no running container retained.':'Specification qualification recorded (no container executed).');
   }
-}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
+}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|serve-release-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');

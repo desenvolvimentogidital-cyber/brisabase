@@ -4,6 +4,7 @@
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,writeFileSync,readFileSync,chmodSync,rmSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {X509Certificate,createHash} from 'node:crypto';
 import {QualificationHost} from './cloud-executor-qualification.mjs';
 import {QualificationRouteController} from './cloud-route-controller.mjs';
@@ -25,10 +26,10 @@ function issue(dir,name,usage){
 function publish(dir,name,value){
   const tmp=join(dir,name+'.tmp');writeFileSync(tmp,JSON.stringify(value)+'\n',{mode:0o444,flag:'wx'});renameSync(tmp,join(dir,name));
 }
-export async function qualifyRelease(job,operator,lockPath){
+export async function qualifyRelease(job,operator,lockPath,lifecycle=null){
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI only.');
   if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(job.id)||job.port!==8443||!operator.approved.includes(job.image)||!/^sha256:[a-f0-9]{64}$/.test(operator.gatewayImage)||operator.gatewayImage===job.image)throw new Error('Release qualification policy rejected.');
-  const deadline=Date.parse(job.qualification_lease_until);
+  let deadline=Date.parse(job.qualification_lease_until);
   const checkLease=()=>{if(!Number.isFinite(deadline)||deadline-Date.now()<10000)throw new Error('Insufficient remaining lease.');};
   checkLease();
   const root=beginReleaseJournal(lockPath,job.id,job.qualification_lease_id);
@@ -66,9 +67,23 @@ export async function qualifyRelease(job,operator,lockPath){
     if(reply.status!==200||reply.body!=='qualification')throw new Error('Authenticated data path failed.');
     const used=host.usage();
     if(used.count<2||used.cpuMillis<job.cpu_millis+250||used.memoryMiB<job.memory_mib+128)throw new Error('Gateway capacity not accounted.');
+    if(lifecycle){
+      // A session is independent of the earlier completed qualification.
+      // Renew only while the database still authorizes the exact worker and
+      // lease. On loss of authorization or communication, withdraw and clean.
+      const end=Date.now()+60000; // bounded disposable CI session
+      while(Date.now()<end){
+        let renewal;
+        try{renewal=await lifecycle.renew();}catch{break;}
+        deadline=Date.parse(renewal.lease_until);
+        if(!Number.isFinite(deadline)||deadline-Date.now()<12000)break;
+        if(controller.reconcile().active!=='release'||call().status!==200)break;
+        await delay(2000);
+      }
+    }
     publish(service,'allowed-pins.json',[]);
     if(controller.reconcile().active!==null||call().status!==503)throw new Error('Revocation did not withdraw route.');
-    checkLease();
+    if(!lifecycle)checkLease();
     proof=true;
   }finally{
     // A failed cleanup must abort the CLI without reporting a successful job.

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Router, Response } from 'express';
 import { postgres } from '../db/postgres';
+import { config } from '../config';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { CentralError, assertQuota, catalog, limits, mayManage, validateWorkload } from '../infrastructure/cloudCentralPolicy';
 
@@ -75,4 +76,50 @@ cloudCentralRouter.get('/api/infrastructure/central/workloads/:id/attempts',asyn
     const rows=await postgres.query('SELECT a.attempt_no,a.worker_id,a.state,a.started_at,a.expires_at,a.finished_at FROM cloud_qualification_attempts a JOIN cloud_workload_requests r ON r.id=a.workload_id WHERE r.organization_id=$1 AND r.project_id=$2 AND r.environment_id=$3 AND r.id=$4 ORDER BY a.attempt_no',[...ctx.ids,req.params.id]);
     res.setHeader('Cache-Control','no-store');return res.json(rows);
   }catch(error){return fail(res,error);}
+});
+
+const sessionFields="s.id,s.workload_id,s.worker_id,CASE WHEN s.state IN ('starting','running','stopping') AND s.lease_until<=now() THEN 'recovery_required' ELSE s.state END AS state,s.created_at,s.started_at,s.last_renewed_at,s.stopped_at";
+const sessionUuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function integrationOnly(){if(config.production||!config.integrationMode)throw new CentralError(403,'Lifecycle qualification is disabled outside integration mode.');}
+cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/authorize-session',async(req,res)=>{
+  try{
+    integrationOnly();const ctx=scope(req as AuthenticatedRequest,true),id=req.params.id,workerId=req.body?.workerId;
+    if(!sessionUuid.test(id)||typeof workerId!=='string'||!sessionUuid.test(workerId)||Object.keys(req.body||{}).join(',')!=='workerId')throw new CentralError(400,'Invalid session authorization.');
+    const session=await postgres.transaction(async client=>{
+      // Serialize with worker rotation and with cancellation. No Docker access.
+      const worker=(await client.query('SELECT id FROM cloud_workers WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4 AND enrolled_at IS NOT NULL AND revoked_at IS NULL AND token_hash IS NOT NULL FOR UPDATE',[workerId,...ctx.ids])).rows[0];
+      if(!worker)throw new CentralError(404,'Worker not found.');
+      const row=(await client.query("SELECT id FROM cloud_workload_requests WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4 AND status='pending_worker' AND qualification_status='qualified' AND port=8443 FOR UPDATE",[id,...ctx.ids])).rows[0];
+      if(!row)throw new CentralError(409,'A qualified active reservation in this scope is required.');
+      const existing=(await client.query('SELECT id,worker_id,state FROM cloud_release_sessions WHERE workload_id=$1',[id])).rows[0];
+      if(existing){if(existing.worker_id!==workerId||existing.state!=='authorized')throw new CentralError(409,'Session already exists.');return {id:existing.id,state:existing.state};}
+      const sid=crypto.randomUUID();
+      await client.query('INSERT INTO cloud_release_sessions(id,workload_id,worker_id,authorized_by) VALUES($1,$2,$3,$4)',[sid,id,workerId,ctx.userId]);
+      await client.query('INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[crypto.randomUUID(),...ctx.ids,ctx.userId,'cloud.session.authorize','cloud_release_session',sid]);
+      return {id:sid,state:'authorized'};
+    });
+    res.setHeader('Cache-Control','no-store');return res.status(201).json(session);
+  }catch(e){return fail(res,e);}
+});
+cloudCentralRouter.get('/api/infrastructure/central/workloads/:id/session',async(req,res)=>{
+  try{
+    integrationOnly();const ctx=scope(req as AuthenticatedRequest);
+    if(!sessionUuid.test(req.params.id))throw new CentralError(400,'Invalid workload ID.');
+    const rows=await postgres.query('SELECT '+sessionFields+' FROM cloud_release_sessions s JOIN cloud_workload_requests r ON r.id=s.workload_id WHERE r.id=$1 AND r.organization_id=$2 AND r.project_id=$3 AND r.environment_id=$4',[req.params.id,...ctx.ids]);
+    if(!rows.length)throw new CentralError(404,'Session not found.');
+    res.setHeader('Cache-Control','no-store');return res.json(rows[0]);
+  }catch(e){return fail(res,e);}
+});
+cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/stop-session',async(req,res)=>{
+  try{
+    integrationOnly();const ctx=scope(req as AuthenticatedRequest,true);
+    if(!sessionUuid.test(req.params.id))throw new CentralError(400,'Invalid workload ID.');
+    const row=await postgres.transaction(async client=>{
+      const rows=(await client.query("UPDATE cloud_release_sessions s SET state=CASE WHEN s.state='authorized' THEN 'stopped' WHEN s.state='stopped' THEN 'stopped' ELSE 'stopping' END,stopped_at=CASE WHEN s.state='authorized' THEN now() ELSE s.stopped_at END FROM cloud_workload_requests r WHERE s.workload_id=r.id AND r.id=$1 AND r.organization_id=$2 AND r.project_id=$3 AND r.environment_id=$4 RETURNING s.id,s.state",[req.params.id,...ctx.ids])).rows;
+      if(!rows.length)throw new CentralError(404,'Session not found.');
+      await client.query('INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[crypto.randomUUID(),...ctx.ids,ctx.userId,'cloud.session.stop','cloud_release_session',rows[0].id]);
+      return rows[0];
+    });
+    return res.json(row);
+  }catch(e){return fail(res,e);}
 });
