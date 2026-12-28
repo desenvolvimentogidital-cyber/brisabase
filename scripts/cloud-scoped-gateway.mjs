@@ -2,6 +2,9 @@
 // No Docker client/socket, dynamic destination from request, or public ingress.
 // Release control remains separate; never retry a possibly side-effecting request.
 import {createServer,request} from 'node:http';
+import {request as httpsRequest} from 'node:https';
+import {checkServerIdentity} from 'node:tls';
+import {X509Certificate,createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {isIPv4} from 'node:net';
 import {Transform,pipeline} from 'node:stream';
@@ -27,12 +30,20 @@ function bounded(max){
   let bytes=0;
   return new Transform({transform(chunk,encoding,callback){bytes+=chunk.length;callback(bytes>max?new Error('Body limit exceeded'):null,chunk);}});
 }
-export function createScopedGateway({releases,stateFile,requireLease=false}){
+function tlsPolicy(value){
+  if(!value||Object.keys(value).sort().join(',')!=='ca,fingerprint,servername'||typeof value.ca!=='string'||value.ca.length>16384||typeof value.servername!=='string'||!/^release-[a-z0-9-]{1,63}\.internal$/.test(value.servername)||typeof value.fingerprint!=='string'||! /^[a-f0-9]{64}$/.test(value.fingerprint))throw new Error('Invalid TLS release identity');
+  // Parse operator trust material before the listener starts.
+  new X509Certificate(value.ca);
+  return Object.freeze({...value});
+}
+export function createScopedGateway({releases,stateFile,requireLease=false,requireTls=false}){
+  if(requireTls&&!requireLease)throw new Error('TLS qualification requires expiring routes');
   if(!releases||typeof releases!=='object'||Array.isArray(releases))throw new Error('Invalid operator release map');
   const targets=new Map();
   for(const [id,t] of Object.entries(releases)){
-    if(!idPattern.test(id)||!t||Object.keys(t).sort().join(',')!=='host,port'||!privateIp(t.host)||!Number.isInteger(t.port)||t.port<1024||t.port>65535)throw new Error('Invalid fixed private upstream');
-    targets.set(id,Object.freeze({host:t.host,port:t.port}));
+    if(!idPattern.test(id)||!t||!['host,port','host,port,tls'].includes(Object.keys(t).sort().join(','))||!privateIp(t.host)||!Number.isInteger(t.port)||t.port<1024||t.port>65535)throw new Error('Invalid fixed private upstream');
+    if(requireTls&&!t.tls)throw new Error('Authenticated TLS required for every release');
+    targets.set(id,Object.freeze({host:t.host,port:t.port,tls:t.tls?tlsPolicy(t.tls):null}));
   }
   if(!targets.size||targets.size>16)throw new Error('Invalid release count');
   function selected(){
@@ -52,7 +63,16 @@ export function createScopedGateway({releases,stateFile,requireLease=false}){
     inflight++;
     const headers=filtered(req.headers);
     delete headers.host;
-    const upstream=request({hostname:target.host,port:target.port,path:req.url,method:req.method,headers,agent:false},reply=>{
+    const transport=target.tls?httpsRequest:request;
+    const tlsOptions=target.tls?{
+      ca:target.tls.ca,servername:target.tls.servername,rejectUnauthorized:true,minVersion:'TLSv1.2',
+      checkServerIdentity:(_hostname,certificate)=>{
+        const mismatch=checkServerIdentity(target.tls.servername,certificate);
+        if(mismatch)return mismatch;
+        if(!certificate.raw||createHash('sha256').update(certificate.raw).digest('hex')!==target.tls.fingerprint)return new Error('Release certificate fingerprint mismatch');
+      }
+    }:{};
+    const upstream=transport({hostname:target.host,port:target.port,path:req.url,method:req.method,headers,agent:false,...tlsOptions},reply=>{
       if(reply.headers['content-length']!==undefined&&Number(reply.headers['content-length'])>responseLimit){reply.destroy();fail(502);return;}
       const h=filtered(reply.headers);
       res.writeHead(reply.statusCode,h);
@@ -66,7 +86,8 @@ export function createScopedGateway({releases,stateFile,requireLease=false}){
     const timer=setTimeout(deadline,15000);
     const connectTimer=setTimeout(deadline,3000);
     upstream.once('socket',socket=>{
-      if(!socket.connecting)clearTimeout(connectTimer);
+      if(target.tls)socket.once('secureConnect',()=>clearTimeout(connectTimer));
+      else if(!socket.connecting)clearTimeout(connectTimer);
       else socket.once('connect',()=>clearTimeout(connectTimer));
     });
     res.once('close',()=>{clearTimeout(timer);clearTimeout(connectTimer);inflight--;upstream.destroy();});

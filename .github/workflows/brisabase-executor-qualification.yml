@@ -31,3 +31,7 @@ jobs:
         env:
           BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
         run: node scripts/test-cloud-scoped-gateway.mjs
+      - name: Qualify authenticated internal HTTPS release identities
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-cloud-gateway-tls.mjs
