@@ -14,7 +14,7 @@ function scope(req: AuthenticatedRequest, write = false) {
 function fail(res: Response, error: unknown) {
   return res.status(error instanceof CentralError ? error.status : 500).json({ error:{ code:'CLOUD_CENTRAL_ERROR', message:error instanceof CentralError ? error.message : 'Infrastructure request failed.' } });
 }
-const fields = 'id,name,image,cpu_millis,memory_mib,port,status,created_at,cancelled_at';
+const fields = 'id,name,image,cpu_millis,memory_mib,port,status,created_at,cancelled_at,qualification_status,qualification_attempts,qualified_at';
 const usageSql = "SELECT count(*)::int AS workloads, COALESCE(sum(cpu_millis),0)::int AS \"cpuMillis\", COALESCE(sum(memory_mib),0)::int AS \"memoryMiB\" FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND status='pending_worker'";
 cloudCentralRouter.get('/api/infrastructure/central', async(req,res)=>{
   try {
@@ -57,7 +57,7 @@ cloudCentralRouter.post('/api/infrastructure/central/workloads/:id/cancel',async
       const current=(await client.query('SELECT '+fields+' FROM cloud_workload_requests WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4 FOR UPDATE',[...ctx.ids,req.params.id])).rows[0];
       if(!current) throw new CentralError(404,'Workload not found.');
       if(current.status==='cancelled') return current;
-      const updated=(await client.query("UPDATE cloud_workload_requests SET status='cancelled',cancelled_at=now() WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4 RETURNING "+fields,[...ctx.ids,req.params.id])).rows[0];
+      const updated=(await client.query("UPDATE cloud_workload_requests SET status='cancelled',cancelled_at=now(),qualification_lease_id=NULL,qualification_lease_until=NULL WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND id=$4 RETURNING "+fields,[...ctx.ids,req.params.id])).rows[0];
       await client.query('INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[crypto.randomUUID(),...ctx.ids,ctx.userId,'cloud.workload.cancel','cloud_workload',req.params.id]);
       return updated;
     });

@@ -11,7 +11,7 @@ const token=()=>crypto.randomBytes(32).toString('base64url');
 const digest=(value:string)=>crypto.createHash('sha256').update(value).digest('hex');
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const secretPattern=/^[A-Za-z0-9_-]{43}$/;
-const safeFields='id,name,enrolled_at,last_seen_at,revoked_at,created_at';
+const safeFields='id,name,enrolled_at,last_seen_at,revoked_at,created_at,enrollment_expires_at';
 function scope(req:AuthenticatedRequest, write=false){
   if(req.authKind!=='admin'||!req.user||!req.organizationId||!req.projectId||!req.environmentId) throw new CentralError(403,'Administrative project scope required.');
   if(write&&!mayManage(req.user.role))throw new CentralError(403,'Owner or administrator required.');
@@ -57,7 +57,7 @@ for(const operation of ['rotate','revoke'] as const){
         }else{
           await client.query("UPDATE cloud_workers SET token_hash=NULL,enrolled_at=NULL,last_seen_at=NULL,enrollment_hash=$2,enrollment_expires_at=now()+interval '15 minutes' WHERE id=$1",[id,digest(enrollmentToken!)]);
         }
-        await client.query("UPDATE cloud_workload_requests SET qualification_status=CASE WHEN qualification_attempts>=3 THEN 'exhausted' ELSE 'pending' END,qualification_worker_id=NULL,qualification_lease_id=NULL,qualification_lease_until=NULL WHERE qualification_worker_id=$1 AND qualification_status='leased'",[id]);
+        await client.query("UPDATE cloud_workload_requests SET qualification_status=CASE WHEN qualification_attempts>=3 THEN 'exhausted' ELSE 'pending' END,qualification_worker_id=NULL,qualification_lease_id=NULL,qualification_lease_until=NULL WHERE qualification_worker_id=$1 AND qualification_status='leased' AND status='pending_worker'",[id]);
         await audit(client,ctx.ids,ctx.userId,'cloud.worker.'+operation,id);
       });
       noCache(res);return res.json(operation==='rotate'?{id,enrollmentToken,expiresInSeconds:900}:{id,revoked:true});
