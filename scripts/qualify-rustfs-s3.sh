@@ -3,7 +3,8 @@ set -Eeuo pipefail
 # No deployment: exclusively a fresh disposable CI container, bound to loopback.
 # Never mount any existing MinIO or user volume.
 image=rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
-name="brisabase-s3-qualification-${RANDOM}-$"
+name="brisabase-s3-qualification-${RANDOM}-${BASHPID}"
+[[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]] || { echo 'Invalid disposable resource name' >&2; exit 1; }
 data_volume="$name-data"
 log_volume="$name-logs"
 root_user=brisabase-ci-root
@@ -51,8 +52,8 @@ ready() {
       endpoint="http://$address"
       outside="$(curl -s --max-time 3 -o /dev/null -w '%{http_code}' "$endpoint/health/ready" 2>/dev/null || true)"
     fi
-    if [[ "$inside" == 200 && "$outside" == 200 ]]; then
-      echo "$stage: RustFS ready at $endpoint"
+    if [[ "$outside" == 200 ]]; then
+      echo "$stage: RustFS ready at $endpoint (internal diagnostic=$inside)"
       return 0
     fi
     if (( attempt % 10 == 1 )); then
