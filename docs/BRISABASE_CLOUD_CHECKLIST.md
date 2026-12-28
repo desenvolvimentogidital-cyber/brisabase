@@ -28,8 +28,11 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 - [x] Causa do bloqueio identificada: manifesto desatualizado impede etapas posteriores em [PR 43](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/37807936683) e [atualizações](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/45172165291).
 - [x] Alteração proposta: CI executa testes antes do manifesto obrigatório; gera candidato como artefato diagnóstico, mantendo falha e permissões somente leitura.
 - [x] Manifesto validado e CodeQL aprovado no SHA a056b5d3c83f0089208268c452bbb08d4f6f9f62; [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52320973764), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52320973793).
-- [ ] CI completo: auditoria de produção falhou (1 crítica, 6 altas, 4 moderadas); pacote candidato preparado por job sem escrita no repositório, com auditoria independente e artefato. Nenhum bypass do gate.
-- [ ] Revisar patch candidato, testar compatibilidade de Nodemailer e Sharp, atualizar lockfile, regenerar manifesto e validar novamente.
+- [x] CI anterior: testes, build, TypeScript, Docker Hobby/Enterprise e manifesto passaram; auditoria das versões antigas falhou (1 crítica, 6 altas, 4 moderadas). [Execução e auditoria do candidato](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52322027636).
+- [x] Aplicar patch do candidato aprovado (Nodemailer 10.6.11, Sharp 0.35.6 e atualizações transitivas), conferindo cada hunk, lockfile e manifesto; remover job temporário de diagnóstico do candidato.
+- [ ] Confirmar auditoria de dependências, instalação, compatibilidade e todos os testes no novo SHA.
+- [x] Habilitar execução do Production Gate isolado também na branch da fase 01, sem publicação ou deploy.
+- [ ] Confirmar Production Gate do novo SHA e arquivar evidências.
 - [ ] Revisar e atualizar dependências (PRs abertas), sem promover atualizações incompatíveis.
 - [ ] Revisar alertas de dependências e imagens; documentar exceções.
 - [ ] Configurar e verificar proteção da main pelo administrador do GitHub.
