@@ -386,7 +386,7 @@ async function run(): Promise<void> {
       const interrupted=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_interrupted_release',image:releaseImage,port:8443},controlHeaders,201);
       const groupLabel='io.brisabase.executor.qualification';
       const foreignGroup=crypto.randomUUID();
-      const unrelated=(await run('docker',['create','--network','none','--label',groupLabel+'='+foreignGroup,releaseImage])).stdout.trim();
+      let unrelated:string|undefined;
       try{
         await assert.rejects(()=>run(process.execPath,['scripts/cloud-worker.mjs','qualify-release-local',origin.origin,cliCredential,cliPolicy],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true',BRISABASE_TEST_KILL_RELEASE_AFTER_PROMOTION:'true'}}),(error:any)=>error.signal==='SIGKILL');
         const journalPath=join(dir,'release-'+interrupted.id,'journal.json');
@@ -394,6 +394,9 @@ async function run(): Promise<void> {
         assert.equal(journal.group,interrupted.id);assert.match(journal.lease,/^[a-f0-9-]{36}$/);
         const leftovers=(await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim().split('\n').filter(Boolean);
         assert.equal(leftovers.length,2);
+        // Create the foreign-group fixture only after the crash, so it cannot
+        // consume the two reserved slots while the release is starting.
+        unrelated=(await run('docker',['create','--network','none','--cpus','0.25','--memory','128m','--label',groupLabel+'='+foreignGroup,releaseImage])).stdout.trim();
         await jsonRequest(centralPath+'/workloads/'+interrupted.id+'/cancel','POST',{},controlHeaders);
         await assert.rejects(()=>invoke('recover-release-local',cliPolicy,interrupted.id,crypto.randomUUID()));
         assert.equal((await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim().split('\n').length,2);
@@ -408,7 +411,7 @@ async function run(): Promise<void> {
         assert.equal(attempts.length,1);assert.equal(attempts[0].state,'cancelled');
         console.log('Actual worker SIGKILL, API fencing, lease-scoped recovery, durable receipt and unrelated container preservation: PASS');
       }finally{
-        await run('docker',['rm','-f',unrelated]).catch(()=>undefined);
+        if(unrelated)await run('docker',['rm','-f',unrelated]).catch(()=>undefined);
         await jsonRequest(centralPath+'/workloads/'+interrupted.id+'/cancel','POST',{},controlHeaders);
       }
     }finally{
