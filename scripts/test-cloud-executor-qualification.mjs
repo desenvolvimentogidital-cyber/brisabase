@@ -1,0 +1,58 @@
+// Actual Docker smoke on a disposable GitHub-hosted Linux runner only.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { QualificationExecutor, candidateArgs } from './cloud-executor-qualification.mjs';
+if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI runner only.');
+const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024}).trim();
+const group=randomUUID(),dir=mkdtempSync(join(tmpdir(),'bb-executor-')),tags=[],ids=[];
+let executor;
+try{
+  docker(['pull','node:22.18.0-bookworm-slim']);
+  const base=JSON.parse(docker(['image','inspect','node:22.18.0-bookworm-slim']))[0].RepoDigests.find(x=>x.includes('@sha256:'));
+  assert.ok(base,'Fixture base must resolve to an immutable digest.');
+  console.log('Fixture base:',base);
+  for(const healthy of [true,false]){
+    const tag='bb-qualification:'+group+(healthy?'-good':'-bad');
+    tags.push(tag);
+    writeFileSync(join(dir,'Dockerfile'),['FROM '+base,'HEALTHCHECK --interval=1s --timeout=2s --retries=2 CMD ["node","-e","process.exit('+(healthy?0:1)+')"]','CMD ["node","-e","setInterval(()=>{},1000)"]',''].join('\n'));
+    docker(['build','--network','none','--tag',tag,dir]);
+    const id=docker(['image','inspect','--format','{{.Id}}',tag]);assert.match(id,/^sha256:[a-f0-9]{64}$/);ids.push(id);
+  }
+  executor=new QualificationExecutor({approved:ids,group,lockPath:join(dir,'lock'),capacity:{count:2,cpuMillis:500,memoryMiB:256}});
+  const spec={image:ids[0],cpuMillis:250,memoryMiB:128};
+  assert.throws(()=>candidateArgs({...spec,image:'node:latest'},new Set(ids),group),/approved/);
+  assert.throws(()=>candidateArgs({...spec,privileged:true},new Set(ids),group),/Unsupported/);
+  assert.throws(()=>candidateArgs({...spec,memoryMiB:0},new Set(ids),group),/limit/);
+  const old=await executor.start(spec);
+  const c=executor.inventory().find(x=>x.Id===old);
+  assert.ok(c.State.Running);assert.equal(c.State.Health.Status,'healthy');
+  assert.equal(c.Config.User,'10001:10001');
+  assert.equal(c.HostConfig.NetworkMode,'none');assert.equal(c.HostConfig.ReadonlyRootfs,true);
+  assert.equal(c.HostConfig.Privileged,false);assert.equal(c.HostConfig.Memory,134217728);
+  assert.equal(c.HostConfig.MemorySwap,134217728);assert.equal(c.HostConfig.NanoCpus,250000000);
+  assert.equal(c.HostConfig.PidsLimit,64);assert.ok(c.HostConfig.CapDrop.includes('ALL'));
+  assert.ok(c.HostConfig.SecurityOpt.some(x=>x.startsWith('no-new-privileges')));
+  assert.equal(Object.keys(c.HostConfig.PortBindings||{}).length,0);assert.equal((c.HostConfig.Binds||[]).length,0);
+  assert.equal(docker(['exec',old,'node','-e','console.log(process.getuid())']),'10001');
+  docker(['exec',old,'node','-e',"const fs=require('fs');try{fs.writeFileSync('/blocked','x');process.exit(1)}catch(e){if(!['EROFS','EACCES'].includes(e.code))throw e}"]);
+  console.log('Non-root, resource limits, read-only root, no published ports or host binds: PASS');
+  await assert.rejects(()=>executor.start({...spec,image:ids[1]}),/health check/);
+  assert.equal(executor.inventory().length,1);
+  assert.equal(executor.inventory()[0].Id,old);assert.equal(executor.inventory()[0].State.Health.Status,'healthy');
+  console.log('Unhealthy candidate removed, previous healthy container preserved: PASS');
+  const next=await executor.start(spec);
+  assert.notEqual(next,old);
+  await assert.rejects(()=>executor.start(spec),/capacity exceeded/);
+  assert.equal(executor.inventory().length,2);
+  executor.remove(next);executor.remove(old);
+  assert.equal(executor.inventory().length,0);
+  console.log('Qualification capacity, replacement staging and cleanup: PASS');
+}finally{
+  if(executor)for(const c of executor.inventory())executor.remove(c.Id);
+  for(const tag of tags){try{docker(['image','rm',tag]);}catch{}}
+  rmSync(dir,{recursive:true,force:true});
+}

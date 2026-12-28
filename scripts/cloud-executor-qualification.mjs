@@ -1,0 +1,67 @@
+// Experimental host-side policy. Not imported by the public API or worker protocol.
+// Only an operator-approved, already-local, immutable image may be started.
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmdirSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const immutable=/^(?:sha256:[a-f0-9]{64}|[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})$/;
+const containerId=/^[a-f0-9]{64}$/;
+const managedLabel='io.brisabase.executor.qualification';
+const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:30000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']}).trim();
+const inspect=id=>JSON.parse(docker(['inspect','--type','container',id]))[0];
+function checkedInteger(value,min,max){if(!Number.isInteger(value)||value<min||value>max)throw new Error('Invalid resource limit.');return value;}
+export function candidateArgs(spec,approved,group){
+  if(!spec||Object.keys(spec).some(k=>!['image','cpuMillis','memoryMiB'].includes(k)))throw new Error('Unsupported specification.');
+  if(typeof spec.image!=='string'||!immutable.test(spec.image)||!approved.has(spec.image))throw new Error('Image not approved.');
+  if(!/^[a-f0-9-]{36}$/.test(group))throw new Error('Invalid qualification group.');
+  const cpu=checkedInteger(spec.cpuMillis,100,1000),mem=checkedInteger(spec.memoryMiB,128,1024);
+  return ['create','--name','bb-qual-'+randomUUID(),'--label',managedLabel+'='+group,
+    '--pull','never','--network','none','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=16m',
+    '--user','10001:10001','--cap-drop','ALL','--security-opt','no-new-privileges:true',
+    '--cpus',String(cpu/1000),'--memory',mem+'m','--memory-swap',mem+'m','--pids-limit','64',
+    '--log-driver','local','--log-opt','max-size=5m','--log-opt','max-file=2','--restart','no',spec.image];
+}
+export class QualificationExecutor{
+  constructor({approved,group,lockPath,capacity}){
+    this.approved=new Set(approved);this.group=group;this.lockPath=lockPath;
+    this.capacity={count:checkedInteger(capacity.count,1,16),cpuMillis:checkedInteger(capacity.cpuMillis,100,16000),memoryMiB:checkedInteger(capacity.memoryMiB,128,32768)};
+  }
+  inventory(){
+    const raw=docker(['ps','-aq','--no-trunc','--filter','label='+managedLabel+'='+this.group]);
+    return raw?raw.split('\n').map(inspect):[];
+  }
+  remove(id){
+    if(!containerId.test(id)||inspect(id).Config.Labels?.[managedLabel]!==this.group)throw new Error('Refusing to remove an unmanaged container.');
+    docker(['rm','-f',id]);
+  }
+  async start(spec){
+    // The exclusive directory serializes this qualification group. A stale lock
+    // fails closed. Production needs one host-wide executor/lock and reconciliation.
+    mkdirSync(this.lockPath,{mode:0o700});
+    let id;
+    try{
+      const args=candidateArgs(spec,this.approved,this.group);
+      const image=JSON.parse(docker(['image','inspect',spec.image]))[0];
+      if(Object.keys(image.Config?.Volumes||{}).length)throw new Error('Image declares writable volumes.');
+      if(!image.Config?.Healthcheck?.Test?.length||image.Config.Healthcheck.Test[0]==='NONE')throw new Error('Image has no health check.');
+      const existing=this.inventory();
+      const cpu=existing.reduce((n,c)=>n+c.HostConfig.NanoCpus/1000000,0);
+      const mem=existing.reduce((n,c)=>n+c.HostConfig.Memory/1048576,0);
+      if(existing.length+1>this.capacity.count||cpu+spec.cpuMillis>this.capacity.cpuMillis||mem+spec.memoryMiB>this.capacity.memoryMiB)throw new Error('Qualification capacity exceeded.');
+      id=docker(args);
+      if(!containerId.test(id))throw new Error('Invalid container ID.');
+      docker(['start',id]);
+      for(let i=0;i<20;i++){
+        const state=inspect(id).State;
+        if(state.Health?.Status==='healthy'&&state.Running)return id;
+        if(!state.Running||state.Health?.Status==='unhealthy')throw new Error('Candidate failed health check.');
+        await delay(1000);
+      }
+      throw new Error('Candidate health check timed out.');
+    }catch(error){
+      if(id&&containerId.test(id))this.remove(id);
+      throw error;
+    }finally{rmdirSync(this.lockPath);}
+  }
+}
