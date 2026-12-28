@@ -2,7 +2,8 @@
 // Only an operator-approved, already-local, immutable image may be started.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmdirSync } from 'node:fs';
+import { mkdirSync, rmdirSync, lstatSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hostCapacity, classifyInventory, assertDiskReserve } from './cloud-host-policy.mjs';
 
@@ -28,11 +29,21 @@ export function candidateArgs(spec,approved,group,network='none'){
 // accounts for ALL containers with the qualification label, including stopped
 // ones, not arbitrary system workloads. Production host reserve is separate.
 export class QualificationHost {
-  #approved; #lockPath; #capacity; #networks; #disk;
-  constructor({approved,lockPath,policy,networks={},diskPolicy=null}){
+  #approved; #lockPath; #capacity; #networks; #disk; #identity;
+  constructor({approved,lockPath,policy,networks={},diskPolicy=null,identityFixture=null}){
     // Network selection is an operator-owned CI fixture, never a job field.
     this.#networks=new Map(Object.entries(networks));
     if(this.#networks.size&&(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'))throw new Error('Network qualification requires disposable CI.');
+    // Strict, fixed mount layout for the integrated disposable release test.
+    // No tenant-supplied mount, env, entrypoint or Docker socket.
+    if(identityFixture){
+      if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Identity fixture requires disposable CI.');
+      const {root,group,workloadImage,gatewayImage}=identityFixture;
+      if(Object.keys(identityFixture).sort().join(',')!=='gatewayImage,group,root,workloadImage'||!this.#networks.has(group)||workloadImage===gatewayImage||![workloadImage,gatewayImage].every(x=>/^sha256:[a-f0-9]{64}$/.test(x)&&approved.includes(x))||typeof root!=='string'||!/^\/[a-zA-Z0-9_./-]+$/.test(root)||realpathSync(root)!==root)throw new Error('Invalid identity fixture.');
+      const stat=lstatSync(root);
+      if(!stat.isDirectory()||stat.uid!==process.getuid()||(stat.mode&0o077)!==0)throw new Error('Identity fixture root must be private.');
+      this.#identity=Object.freeze({root,group,workloadImage,gatewayImage});
+    }
     this.#approved=new Set(approved);
     this.#lockPath=lockPath;
     if(diskPolicy){
@@ -88,6 +99,18 @@ export class QualificationHost {
         if(n.Id!==network||n.Driver!=='bridge'||n.Internal!==true||n.Labels?.[managedLabel]!==group)throw new Error('Network is not an internal scoped qualification bridge.');
       }
       const args=candidateArgs(spec,this.#approved,group,network);
+      if(this.#identity&&this.#identity.group===group){
+        const f=this.#identity;
+        const dirs=spec.image===f.workloadImage?[['service','/identity']]:spec.image===f.gatewayImage?[['gateway','/client'],['operator','/operator']]:[];
+        if(!dirs.length)throw new Error('Image not approved for identity fixture.');
+        const mounts=[];
+        for(const [sub,dst] of dirs){
+          const source=join(f.root,sub);
+          if(realpathSync(source)!==source||!lstatSync(source).isDirectory())throw new Error('Invalid identity mount directory.');
+          mounts.push('--mount','type=bind,src='+source+',dst='+dst+',readonly');
+        }
+        args.splice(args.length-1,0,...mounts);
+      }
       const image=JSON.parse(docker(['image','inspect',spec.image]))[0];
       if(Object.keys(image.Config?.Volumes||{}).length)throw new Error('Image declares writable volumes.');
       if(!image.Config?.Healthcheck?.Test?.length||image.Config.Healthcheck.Test[0]==='NONE')throw new Error('Image has no health check.');

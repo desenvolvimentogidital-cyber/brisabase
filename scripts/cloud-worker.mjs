@@ -3,6 +3,7 @@
 import { openSync, closeSync, fstatSync, lstatSync, readSync, writeFileSync, fsyncSync, unlinkSync, constants } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { QualificationHost } from './cloud-executor-qualification.mjs';
+import { qualifyRelease } from './cloud-release-qualification.mjs';
 const [command, origin, credentialPath, outputPath]=process.argv.slice(2);
 const endpoint=new URL(origin);
 if(endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=='/'||!(endpoint.protocol==='https:'||(endpoint.protocol==='http:'&&endpoint.hostname==='127.0.0.1')))throw new Error('Use an HTTPS origin (HTTP loopback only for local tests).');
@@ -58,8 +59,9 @@ if(command==='enroll'){
     }
   }
   console.log('Worker enrolled. Remove the used enrollment file securely.');
-}else if(command==='qualify'||command==='qualify-local'){
-  const local=command==='qualify-local';
+}else if(command==='qualify'||command==='qualify-local'||command==='qualify-release-local'){
+  const release=command==='qualify-release-local';
+  const local=command!=='qualify';
   if(local&&(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath))throw new Error('Local execution qualification requires disposable CI, loopback and private operator policy.');
   const operator=local?readPrivate(outputPath):null;
   if(local&&(!operator||!Array.isArray(operator.approved)||!operator.approved.length||operator.approved.some(x=>typeof x!=='string'||!/^sha256:[a-f0-9]{64}$/.test(x))))throw new Error('Explicit local image allowlist required.');
@@ -77,7 +79,10 @@ if(command==='enroll'){
       // Never accept execution options from the request. The operator owns
       // the allowlist, capacity policy and shared lock in the private directory.
       accepted=operator.approved.includes(j.image);
-      if(accepted){
+      if(accepted&&release){
+        // Fail closed without reporting a result if orchestration/cleanup fails.
+        accepted=await qualifyRelease(j,operator,join(dirname(resolve(outputPath)),'executor.lock'));
+      }else if(accepted){
         const remaining=Date.parse(j.qualification_lease_until)-Date.now();
         if(!Number.isFinite(remaining)||remaining<60000)throw new Error('Insufficient qualification lease duration.');
         const host=new QualificationHost({approved:operator.approved,lockPath:join(dirname(resolve(outputPath)),'executor.lock'),policy:operator.policy});
@@ -102,4 +107,4 @@ if(command==='enroll'){
     }
     console.log(local?'Disposable local qualification recorded; no running container retained.':'Specification qualification recorded (no container executed).');
   }
-}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
+}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');

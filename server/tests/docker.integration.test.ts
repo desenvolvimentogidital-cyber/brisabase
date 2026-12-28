@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /*
@@ -251,6 +251,7 @@ async function run(): Promise<void> {
     const run=promisify(execFile);
     const dir=mkdtempSync(join(tmpdir(),'bb-worker-e2e-'));
     const tag='bb-worker-e2e:'+crypto.randomUUID();
+    const releaseTag='bb-worker-release:'+crypto.randomUUID(),gatewayTag='bb-worker-gateway:'+crypto.randomUUID();
     const origin=new URL(apiUrl);
     if(origin.hostname==='localhost')origin.hostname='127.0.0.1';
     assert.equal(origin.hostname,'127.0.0.1');
@@ -334,9 +335,31 @@ async function run(): Promise<void> {
         await new Promise<void>(resolve=>faultProxy.close(()=>resolve()));
         await jsonRequest(centralPath+'/workloads/'+lost.id+'/cancel','POST',{},controlHeaders);
       }
+      // Full flow using the actual API reservation and CLI lease. Build in a
+      // separate context that contains no credential files.
+      const build=join(dir,'release-build');mkdirSync(build);
+      for(const file of ['cloud-release-fixture-service.mjs','cloud-release-fixture-gateway.mjs','cloud-scoped-gateway.mjs','cloud-mtls-health-probe.mjs'])copyFileSync(join('scripts',file),join(build,file==='cloud-mtls-health-probe.mjs'?'health-probe.mjs':file));
+      const tcpHealth=(port:number)=>'HEALTHCHECK --interval=1s --timeout=2s --retries=3 CMD ["node","-e","const s=require(\'net\').connect('+port+',\'127.0.0.1\');s.on(\'connect\',()=>process.exit(0));s.on(\'error\',()=>process.exit(1))"]';
+      writeFileSync(join(build,'Dockerfile'),['FROM '+base,'WORKDIR /app','COPY cloud-release-fixture-service.mjs ./',tcpHealth(8443),'CMD ["node","cloud-release-fixture-service.mjs"]',''].join('\n'));
+      await run('docker',['build','--network','none','--tag',releaseTag,build],{timeout:120000});
+      writeFileSync(join(build,'Dockerfile'),['FROM '+base,'WORKDIR /app','COPY cloud-release-fixture-gateway.mjs cloud-scoped-gateway.mjs health-probe.mjs ./',tcpHealth(8080),'CMD ["node","cloud-release-fixture-gateway.mjs"]',''].join('\n'));
+      await run('docker',['build','--network','none','--tag',gatewayTag,build],{timeout:120000});
+      const releaseImage=(await run('docker',['image','inspect','--format','{{.Id}}',releaseTag])).stdout.trim();
+      const gatewayImage=(await run('docker',['image','inspect','--format','{{.Id}}',gatewayTag])).stdout.trim();
+      writeFileSync(cliPolicy,JSON.stringify({approved:[releaseImage],gatewayImage,policy:{count:2,cpuMillis:1000,memoryMiB:1024,reserveCpuMillis:500,reserveMemoryMiB:512},diskPolicy:{path:dir,minFreeMiB:128}}),{mode:0o600});
+      const integrated=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_integrated_release',image:releaseImage,port:8443},controlHeaders,201);
+      try{
+        const proof=await invoke('qualify-release-local',cliCredential,cliPolicy);
+        assert.match(proof.stdout,/Reserved image, generated identity, scoped gateway, mTLS promotion, data path, revocation and cleanup: PASS/);
+        const attempts=await expectStatus(await request(centralPath+'/workloads/'+integrated.id+'/attempts',{headers:controlHeaders}),200,'integrated release receipt');
+        assert.equal(attempts.length,1);assert.equal(attempts[0].state,'qualified');
+        assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
+        assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
+        console.log('Real API reservation through worker, scoped Docker release, mTLS gateway and durable receipt: PASS');
+      }finally{await jsonRequest(centralPath+'/workloads/'+integrated.id+'/cancel','POST',{},controlHeaders);}
     }finally{
       await jsonRequest(workerPath+'/'+cliWorker.id+'/revoke','POST',{},controlHeaders);
-      await run('docker',['image','rm',tag]).catch(()=>undefined);
+      for(const imageTag of [tag,releaseTag,gatewayTag])await run('docker',['image','rm',imageTag]).catch(()=>undefined);
       rmSync(dir,{recursive:true,force:true});
     }
   }
