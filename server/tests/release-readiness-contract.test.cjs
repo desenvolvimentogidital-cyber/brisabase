@@ -38,13 +38,13 @@ const storageImage = 'rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd908
 for (const file of ['docker-compose.local.yml', 'scripts/lock-container-images.cjs', '.env.production.example']) {
   const content = read(file);
   assert.ok(content.includes(storageImage), file + ' must retain the qualified storage image.');
-  assert.doesNotMatch(content, /(?:quay\\.io\\/)?minio\\/(?:minio|mc):/, file + ' must not reference the unavailable legacy registry.');
+  assert.doesNotMatch(content, /(?:quay\.io\/)?minio\/(?:minio|mc):/, file + ' must not reference the unavailable legacy registry.');
 }
 for (const file of ['docker-compose.local.yml', 'docker-compose.production.yml']) {
   const content = read(file);
-  assert.match(content, /rustfs_data:\\/data/);
-  assert.doesNotMatch(content, /minio_data:\\/data/, 'Legacy MinIO data must not be mounted into RustFS.');
-  assert.match(content, /rustfs-permissions:[\\s\\S]*?service_completed_successfully/);
+  assert.match(content, /rustfs_data:\/data/);
+  assert.doesNotMatch(content, /minio_data:\/data/, 'Legacy MinIO data must not be mounted into RustFS.');
+  assert.match(content, /rustfs-permissions:[\s\S]*?service_completed_successfully/);
 }
 
 const productionGate = read('.github/workflows/brisabase-production-gate.yml');
