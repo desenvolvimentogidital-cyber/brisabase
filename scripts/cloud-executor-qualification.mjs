@@ -22,33 +22,60 @@ export function candidateArgs(spec,approved,group){
     '--cpus',String(cpu/1000),'--memory',mem+'m','--memory-swap',mem+'m','--pids-limit','64',
     '--log-driver','local','--log-opt','max-size=5m','--log-opt','max-file=2','--restart','no',spec.image];
 }
-export class QualificationExecutor{
-  constructor({approved,group,lockPath,capacity}){
-    this.approved=new Set(approved);this.group=group;this.lockPath=lockPath;
-    this.capacity={count:checkedInteger(capacity.count,1,16),cpuMillis:checkedInteger(capacity.cpuMillis,100,16000),memoryMiB:checkedInteger(capacity.memoryMiB,128,32768)};
+// One operator-owned host policy shared by all qualification groups. This
+// accounts for ALL containers with the qualification label, including stopped
+// ones, not arbitrary system workloads. Production host reserve is separate.
+export class QualificationHost {
+  #approved; #lockPath; #capacity;
+  constructor({approved,lockPath,capacity}){
+    this.#approved=new Set(approved);
+    this.#lockPath=lockPath;
+    this.#capacity=Object.freeze({count:checkedInteger(capacity.count,1,16),cpuMillis:checkedInteger(capacity.cpuMillis,100,16000),memoryMiB:checkedInteger(capacity.memoryMiB,128,32768)});
   }
-  inventory(){
-    const raw=docker(['ps','-aq','--no-trunc','--filter','label='+managedLabel+'='+this.group]);
+  #all(){
+    const raw=docker(['ps','-aq','--no-trunc','--filter','label='+managedLabel]);
     return raw?raw.split('\n').map(inspect):[];
   }
-  remove(id){
-    if(!containerId.test(id)||inspect(id).Config.Labels?.[managedLabel]!==this.group)throw new Error('Refusing to remove an unmanaged container.');
+  #inventory(group){return this.#all().filter(c=>c.Config.Labels?.[managedLabel]===group);}
+  usage(){
+    const existing=this.#all();
+    let cpuMillis=0,memoryMiB=0;
+    for(const c of existing){
+      const cpu=c.HostConfig.NanoCpus/1000000,mem=c.HostConfig.Memory/1048576;
+      // Fail closed on a malformed or unbounded managed container.
+      cpuMillis+=checkedInteger(cpu,100,1000);
+      memoryMiB+=checkedInteger(mem,128,1024);
+    }
+    return {count:existing.length,cpuMillis,memoryMiB};
+  }
+  #remove(group,id){
+    if(!containerId.test(id)||inspect(id).Config.Labels?.[managedLabel]!==group)throw new Error('Refusing to remove an unmanaged container.');
     docker(['rm','-f',id]);
   }
-  async start(spec){
-    // The exclusive directory serializes this qualification group. A stale lock
-    // fails closed. Production needs one host-wide executor/lock and reconciliation.
-    mkdirSync(this.lockPath,{mode:0o700});
+  #lock(){
+    try{mkdirSync(this.#lockPath,{mode:0o700});}
+    catch(e){if(e.code==='EEXIST')throw new Error('Host qualification lock is busy.');throw e;}
+  }
+  forGroup(group){
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(group))throw new Error('Invalid qualification group.');
+    return Object.freeze({
+      inventory:()=>this.#inventory(group),
+      start:spec=>this.#start(group,spec),
+      remove:id=>{this.#lock();try{this.#remove(group,id);}finally{rmdirSync(this.#lockPath);}}
+    });
+  }
+  async #start(group,spec){
+    // Shared lock spans accounting, create, healthcheck and failure cleanup.
+    // A stale lock fails closed. No automatic deletion or bypass.
+    this.#lock();
     let id;
     try{
-      const args=candidateArgs(spec,this.approved,this.group);
+      const args=candidateArgs(spec,this.#approved,group);
       const image=JSON.parse(docker(['image','inspect',spec.image]))[0];
       if(Object.keys(image.Config?.Volumes||{}).length)throw new Error('Image declares writable volumes.');
       if(!image.Config?.Healthcheck?.Test?.length||image.Config.Healthcheck.Test[0]==='NONE')throw new Error('Image has no health check.');
-      const existing=this.inventory();
-      const cpu=existing.reduce((n,c)=>n+c.HostConfig.NanoCpus/1000000,0);
-      const mem=existing.reduce((n,c)=>n+c.HostConfig.Memory/1048576,0);
-      if(existing.length+1>this.capacity.count||cpu+spec.cpuMillis>this.capacity.cpuMillis||mem+spec.memoryMiB>this.capacity.memoryMiB)throw new Error('Qualification capacity exceeded.');
+      const used=this.usage();
+      if(used.count+1>this.#capacity.count||used.cpuMillis+spec.cpuMillis>this.#capacity.cpuMillis||used.memoryMiB+spec.memoryMiB>this.#capacity.memoryMiB)throw new Error('Host qualification capacity exceeded.');
       id=docker(args);
       if(!containerId.test(id))throw new Error('Invalid container ID.');
       docker(['start',id]);
@@ -60,8 +87,8 @@ export class QualificationExecutor{
       }
       throw new Error('Candidate health check timed out.');
     }catch(error){
-      if(id&&containerId.test(id))this.remove(id);
+      if(id&&containerId.test(id))this.#remove(group,id);
       throw error;
-    }finally{rmdirSync(this.lockPath);}
+    }finally{rmdirSync(this.#lockPath);}
   }
 }
