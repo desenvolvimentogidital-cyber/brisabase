@@ -33,8 +33,8 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 - [x] SHA f2ef89df: instalação, auditoria de produção (limiar high), Docker, TypeScript, manifesto e CodeQL aprovados. [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326318743), [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326318804).
 - [x] Diagnóstico da falha do CI: teste exigia lista de branches exatamente [main], rejeitando a adição da branch de homologação. Ajustar contrato para exigir main e impedir filtros de commits, sem dispensar a certificação.
 - [x] Diagnóstico do [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326310531): auditoria integral com limiar low detectou tar (alto), qs e express (moderados). A auditoria de produção com limiar high não basta.
-- [ ] Homologar e aplicar candidato de atualização Express 4 / Tailwind 4 e dependências transitivas, com auditoria integral e de produção no limiar low. Não usar --force nem reduzir limiar.
-- [ ] Confirmar auditoria, compatibilidade, testes e build no SHA resultante.
+- [x] SHA f7d454ea: [CI completo](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326989944) e [CodeQL](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52326989913) aprovados. O candidato de dependências passou instalação, auditorias integral e de produção no limiar low (0 vulnerabilidades), contrato de release, TypeScript, testes e build. Patch aplicado e job temporário retirado; CI permanente agora exige as duas auditorias no limiar low.
+- [ ] Confirmar as duas auditorias, compatibilidade, testes e build no SHA resultante com as dependências efetivamente incorporadas.
 - [x] Habilitar execução do Production Gate isolado também na branch da fase 01, sem publicação ou deploy.
 - [ ] Confirmar Production Gate do novo SHA e arquivar evidências.
 - [ ] Revisar e atualizar dependências (PRs abertas), sem promover atualizações incompatíveis.
