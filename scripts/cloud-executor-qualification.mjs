@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { hostCapacity, classifyInventory } from './cloud-host-policy.mjs';
 
 const immutable=/^(?:sha256:[a-f0-9]{64}|[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})$/;
 const containerId=/^[a-f0-9]{64}$/;
@@ -27,10 +28,10 @@ export function candidateArgs(spec,approved,group){
 // ones, not arbitrary system workloads. Production host reserve is separate.
 export class QualificationHost {
   #approved; #lockPath; #capacity;
-  constructor({approved,lockPath,capacity}){
+  constructor({approved,lockPath,policy}){
     this.#approved=new Set(approved);
     this.#lockPath=lockPath;
-    this.#capacity=Object.freeze({count:checkedInteger(capacity.count,1,16),cpuMillis:checkedInteger(capacity.cpuMillis,100,16000),memoryMiB:checkedInteger(capacity.memoryMiB,128,32768)});
+    this.#capacity=hostCapacity(JSON.parse(docker(['info','--format','{{json .}}'])),policy);
   }
   #all(){
     const raw=docker(['ps','-aq','--no-trunc','--filter','label='+managedLabel]);
@@ -60,6 +61,7 @@ export class QualificationHost {
     if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(group))throw new Error('Invalid qualification group.');
     return Object.freeze({
       inventory:()=>this.#inventory(group),
+      reconcile:()=>{this.#lock();try{return classifyInventory(this.#inventory(group),group);}finally{rmdirSync(this.#lockPath);}},
       start:spec=>this.#start(group,spec),
       remove:id=>{this.#lock();try{this.#remove(group,id);}finally{rmdirSync(this.#lockPath);}}
     });

@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QualificationHost, candidateArgs } from './cloud-executor-qualification.mjs';
+import { hostCapacity, classifyInventory } from './cloud-host-policy.mjs';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI runner only.');
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024}).trim();
 const group=randomUUID(),dir=mkdtempSync(join(tmpdir(),'bb-executor-')),tags=[],ids=[];
@@ -22,7 +23,14 @@ try{
     docker(['build','--network','none','--tag',tag,dir]);
     const id=docker(['image','inspect','--format','{{.Id}}',tag]);assert.match(id,/^sha256:[a-f0-9]{64}$/);ids.push(id);
   }
-  const hostOptions={approved:ids,lockPath:join(dir,'lock'),capacity:{count:2,cpuMillis:500,memoryMiB:256}};
+  const hostOptions={approved:ids,lockPath:join(dir,'lock'),policy:{count:2,cpuMillis:500,memoryMiB:256,reserveCpuMillis:500,reserveMemoryMiB:512}};
+  const synthetic={OSType:'linux',NCPU:2,MemTotal:2048*1048576};
+  assert.deepEqual(hostCapacity(synthetic,hostOptions.policy),{count:2,cpuMillis:500,memoryMiB:256});
+  assert.throws(()=>hostCapacity(synthetic,{...hostOptions.policy,cpuMillis:1600}),/essential service reserve/);
+  assert.throws(()=>hostCapacity(synthetic,{...hostOptions.policy,memoryMiB:1600}),/essential service reserve/);
+  assert.throws(()=>hostCapacity(synthetic,{...hostOptions.policy,reserveCpuMillis:0}),/Invalid/);
+  assert.throws(()=>hostCapacity({...synthetic,OSType:'windows'},hostOptions.policy),/Linux/);
+  assert.throws(()=>classifyInventory([{Id:'bad'}],group),/Invalid scoped inventory/);
   const host=new QualificationHost(hostOptions);
   // Independent instances simulate separate agents using one host policy.
   const otherHost=new QualificationHost(hostOptions);
@@ -52,6 +60,7 @@ try{
   assert.equal(other.inventory().length,0);
   assert.throws(()=>other.remove(old),/unmanaged/);
   assert.equal(executor.inventory()[0].Id,old);
+  assert.deepEqual(executor.reconcile(),{healthy:[old],unhealthy:[],stopped:[],starting:[]});
   const pendingNext=other.start(spec);
   // First start holds the shared filesystem lock through readiness.
   await assert.rejects(()=>executor.start(spec),/lock is busy/);
@@ -64,6 +73,11 @@ try{
   await assert.rejects(()=>executor.start(spec),/capacity exceeded/);
   await assert.rejects(()=>other.start(spec),/capacity exceeded/);
   docker(['stop',next]);
+  assert.deepEqual(other.reconcile(),{healthy:[],unhealthy:[],stopped:[next],starting:[]});
+  assert.deepEqual(executor.reconcile(),{healthy:[old],unhealthy:[],stopped:[],starting:[]});
+  // Recreate the controller: state is recovered from Docker, not process memory.
+  const restarted=new QualificationHost(hostOptions);
+  assert.deepEqual(restarted.usage(),host.usage());
   // Stopped containers still consume a reservation until explicitly removed.
   assert.equal(host.usage().count,2);
   await assert.rejects(()=>executor.start(spec),/capacity exceeded/);
@@ -74,6 +88,7 @@ try{
   executor.remove(replacement);executor.remove(old);
   assert.deepEqual(host.usage(),{count:0,cpuMillis:0,memoryMiB:0});
   console.log('Shared host qualification capacity, cross-group isolation, concurrent lock, stopped reservations and cleanup: PASS');
+  console.log('Docker host resource bounds, essential service reserve and read-only reconciliation: PASS');
 }finally{
   if(other)for(const c of other.inventory())other.remove(c.Id);
   if(executor)for(const c of executor.inventory())executor.remove(c.Id);
