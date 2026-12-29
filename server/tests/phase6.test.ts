@@ -51,6 +51,10 @@ export async function runPhase6Tests() {
     const truncated = await storageEngine.uploadObject(context, bucketName, 'users/truncated.png', invalid, 'image/png');
     expect(!truncated.success && truncated.error?.code === 'INVALID_FILE_CONTENT', 'Truncated file signatures must be rejected');
   }
+  for (const malformed of ['not a buffer', [0x89, 0x50, 0x4e, 0x47], { length: 4, 0: 0x89 }, null]) {
+    const invalidType = await storageEngine.uploadObject(context, bucketName, 'users/invalid-type.png', malformed as unknown as Buffer, 'image/png');
+    expect(!invalidType.success && invalidType.error?.code === 'INVALID_INPUT', 'Non-buffer uploads must fail before binary validation');
+  }
   const oversized = await storageEngine.uploadObject(context, bucketName, 'users/large.png', Buffer.alloc(1025), 'image/png');
   expect(!oversized.success && oversized.error?.code === 'FILE_TOO_LARGE', 'Limite por bucket deve ser aplicado');
   console.log('✅ Teste 3: validação de MIME, magic bytes e tamanho.');

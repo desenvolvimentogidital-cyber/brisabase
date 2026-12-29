@@ -312,8 +312,12 @@ export class StorageEngine {
   }
 
   private validateContent(filePath: string, mimeType: string, data: Buffer): string | null {
+    if (typeof filePath !== 'string' || typeof mimeType !== 'string' || !Buffer.isBuffer(data)) return 'Invalid binary upload content.';
     const extension = StoragePathUtils.getExtension(filePath);
-    const startsWith = (bytes: number[]) => bytes.every((byte, index) => data[index] === byte);
+    const startsWith = (bytes: number[]) => {
+      const signature = Buffer.from(bytes);
+      return Buffer.byteLength(data) >= Buffer.byteLength(signature) && Buffer.compare(data.subarray(0, Buffer.byteLength(signature)), signature) === 0;
+    };
     const expected: Array<{ extensions: string[]; mime: string; magic: number[] }> = [
       { extensions: ['png'], mime: 'image/png', magic: [0x89, 0x50, 0x4e, 0x47] },
       { extensions: ['jpg', 'jpeg'], mime: 'image/jpeg', magic: [0xff, 0xd8, 0xff] },
@@ -322,7 +326,7 @@ export class StorageEngine {
     ];
     const known = expected.find((entry) => entry.extensions.includes(extension));
     if (!known) return null;
-    if (data.length < known.magic.length || mimeType.toLowerCase() !== known.mime || !startsWith(known.magic)) {
+    if (mimeType.toLowerCase() !== known.mime || !startsWith(known.magic)) {
       return `O conteúdo não corresponde ao tipo ${known.mime} declarado para .${extension}.`;
     }
     return null;
