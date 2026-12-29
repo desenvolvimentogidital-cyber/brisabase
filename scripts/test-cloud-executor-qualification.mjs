@@ -6,11 +6,11 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QualificationHost, candidateArgs, assertEffectiveCgroups } from './cloud-executor-qualification.mjs';
-import { hostCapacity, classifyInventory, assertDiskReserve } from './cloud-host-policy.mjs';
+import { hostCapacity, classifyInventory, assertDiskReserve, assertMemoryHeadroom, assertEssentialContainers } from './cloud-host-policy.mjs';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true')throw new Error('Disposable CI runner only.');
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024}).trim();
 const group=randomUUID(),dir=mkdtempSync(join(tmpdir(),'bb-executor-')),tags=[],ids=[];
-let executor,other;
+let executor,other,essential;
 try{
   docker(['pull','node:22.18.0-bookworm-slim']);
   const base=JSON.parse(docker(['image','inspect','node:22.18.0-bookworm-slim']))[0].RepoDigests.find(x=>x.includes('@sha256:'));
@@ -102,9 +102,27 @@ try{
   assert.deepEqual(host.usage(),{count:0,cpuMillis:0,memoryMiB:0});
   console.log('Shared host qualification capacity, cross-group isolation, concurrent lock, stopped reservations and cleanup: PASS');
   console.log('Docker host resource bounds, essential service reserve and read-only reconciliation: PASS');
+  assert.equal(assertMemoryHeadroom('MemAvailable: 2097152 kB',512,256),2048);
+  assert.throws(()=>assertMemoryHeadroom('MemAvailable: 524288 kB',512,128),/headroom/);
+  assert.throws(()=>assertMemoryHeadroom('MemFree: 2097152 kB',512,128),/headroom/);
+  essential=docker(['run','-d','--network','none','--cpus','0.25','--memory','128m','--memory-swap','128m','--pids-limit','64',ids[0]]);
+  const essentialState=JSON.parse(docker(['inspect',essential]))[0];
+  assert.deepEqual(assertEssentialContainers([essentialState],hostOptions.policy),{cpuMillis:250,memoryMiB:128});
+  assert.throws(()=>assertEssentialContainers([{...essentialState,HostConfig:{...essentialState.HostConfig,Memory:0}}],hostOptions.policy),/Invalid host resource/);
+  assert.throws(()=>assertEssentialContainers([{...essentialState,HostConfig:{...essentialState.HostConfig,NanoCpus:750000000}}],hostOptions.policy),/exceed reserved/);
+  const reserved=new QualificationHost({...hostOptions,essentialContainers:[essential]});
+  const admitted=reserved.forGroup(group);
+  const admittedId=await admitted.start(spec);
+  admitted.remove(admittedId);
+  docker(['stop',essential]);
+  await assert.rejects(()=>admitted.start(spec),/Essential service unavailable/);
+  assert.equal(admitted.inventory().length,0);
+  assert.equal(JSON.parse(docker(['inspect',essential]))[0].Id,essential);
+  console.log('Live memory headroom, bounded essential service reserve and blocked admission after essential service stops: PASS');
 }finally{
   if(other)for(const c of other.inventory())other.remove(c.Id);
   if(executor)for(const c of executor.inventory())executor.remove(c.Id);
+  if(essential)try{docker(['rm','-f',essential]);}catch{}
   for(const tag of tags){try{docker(['image','rm',tag]);}catch{}}
   rmSync(dir,{recursive:true,force:true});
 }

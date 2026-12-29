@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmdirSync, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { hostCapacity, classifyInventory, assertDiskReserve } from './cloud-host-policy.mjs';
+import { hostCapacity, classifyInventory, assertDiskReserve, liveMemoryHeadroom, assertEssentialContainers } from './cloud-host-policy.mjs';
 
 const immutable=/^(?:sha256:[a-f0-9]{64}|[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64})$/;
 const containerId=/^[a-f0-9]{64}$/;
@@ -36,8 +36,8 @@ export function candidateArgs(spec,approved,group,network='none'){
 // accounts for ALL containers with the qualification label, including stopped
 // ones, not arbitrary system workloads. Production host reserve is separate.
 export class QualificationHost {
-  #approved; #lockPath; #capacity; #networks; #disk; #identity;
-  constructor({approved,lockPath,policy,networks={},diskPolicy=null,identityFixture=null}){
+  #approved; #lockPath; #capacity; #networks; #disk; #identity; #essentials; #policy;
+  constructor({approved,lockPath,policy,networks={},diskPolicy=null,identityFixture=null,essentialContainers=[]}){
     // Network selection is an operator-owned CI fixture, never a job field.
     this.#networks=new Map(Object.entries(networks));
     if(this.#networks.size&&(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'))throw new Error('Network qualification requires disposable CI.');
@@ -63,6 +63,11 @@ export class QualificationHost {
     // not proof of enforcement and their field spelling varies by API.
     if(this.#identity&&String(info.CgroupVersion)!=='2')throw new Error('Integrated release requires cgroup v2.');
     this.#capacity=hostCapacity(info,policy);
+    this.#policy=Object.freeze({...policy});
+    if(!Array.isArray(essentialContainers)||essentialContainers.length>32||essentialContainers.some(x=>typeof x!=='string'||!containerId.test(x))||new Set(essentialContainers).size!==essentialContainers.length)throw new Error('Invalid essential service IDs.');
+    if(essentialContainers.length&&(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'))throw new Error('Essential service qualification requires disposable CI.');
+    this.#essentials=Object.freeze([...essentialContainers]);
+    if(this.#essentials.length)assertEssentialContainers(this.#essentials.map(inspect),this.#policy);
   }
   #all(){
     const raw=docker(['ps','-aq','--no-trunc','--filter','label='+managedLabel]);
@@ -127,6 +132,12 @@ export class QualificationHost {
       if(!image.Config?.Healthcheck?.Test?.length||image.Config.Healthcheck.Test[0]==='NONE')throw new Error('Image has no health check.');
       if(this.#disk)assertDiskReserve(this.#disk.path,this.#disk.minFreeMiB);
       const used=this.usage();
+      if(this.#identity||this.#essentials.length){
+        // Same local Linux runner only. Conservative admission uses actual
+        // MemAvailable plus all managed reservation maxima; not a VPS SLA.
+        liveMemoryHeadroom(this.#policy.reserveMemoryMiB,used.memoryMiB+spec.memoryMiB);
+        assertEssentialContainers(this.#essentials.map(inspect),this.#policy);
+      }
       if(used.count+1>this.#capacity.count||used.cpuMillis+spec.cpuMillis>this.#capacity.cpuMillis||used.memoryMiB+spec.memoryMiB>this.#capacity.memoryMiB)throw new Error('Host qualification capacity exceeded.');
       id=docker(args);
       if(!containerId.test(id))throw new Error('Invalid container ID.');

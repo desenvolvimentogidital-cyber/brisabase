@@ -1,6 +1,6 @@
 // Qualification only. Explicit operator budgets, never tenant supplied.
 // Docker daemon totals are upper bounds, not a measurement of free resources.
-import {statfsSync} from 'node:fs';
+import {statfsSync,readFileSync} from 'node:fs';
 export function assertDiskReserve(path,minFreeMiB){
   if(typeof path!=='string'||!path.startsWith('/')||!Number.isSafeInteger(minFreeMiB)||minFreeMiB<128||minFreeMiB>1048576)throw new Error('Invalid operator disk policy.');
   const fs=statfsSync(path,{bigint:true});
@@ -38,4 +38,26 @@ export function classifyInventory(containers,group){
     else result.unhealthy.push(c.Id);
   }
   return result;
+}
+
+export function assertMemoryHeadroom(meminfo,reserveMiB,additionalMiB){
+  const match=typeof meminfo==='string'&&/^MemAvailable:\s+([0-9]+)\s+kB$/m.exec(meminfo);
+  const available=match?Number(match[1]):NaN;
+  if(!Number.isSafeInteger(available)||available<0||!Number.isSafeInteger(reserveMiB)||reserveMiB<512||!Number.isSafeInteger(additionalMiB)||additionalMiB<0||available<(reserveMiB+additionalMiB)*1024)throw new Error('Insufficient live host memory headroom.');
+  return Math.floor(available/1024);
+}
+export function liveMemoryHeadroom(reserveMiB,additionalMiB){
+  return assertMemoryHeadroom(readFileSync('/proc/meminfo','utf8'),reserveMiB,additionalMiB);
+}
+export function assertEssentialContainers(containers,policy){
+  if(!Array.isArray(containers)||containers.length>32)throw new Error('Invalid essential service inventory.');
+  const seen=new Set();let cpuMillis=0,memoryMiB=0;
+  for(const c of containers){
+    if(!c||!/^[a-f0-9]{64}$/.test(c.Id)||seen.has(c.Id)||c.State?.Running!==true||c.Config?.Labels?.['io.brisabase.executor.qualification']||c.HostConfig?.Privileged!==false)throw new Error('Essential service unavailable or invalid.');
+    seen.add(c.Id);
+    cpuMillis+=integer(c.HostConfig.NanoCpus/1000000,1,1024000);
+    memoryMiB+=integer(c.HostConfig.Memory/1048576,1);
+  }
+  if(cpuMillis>policy.reserveCpuMillis||memoryMiB>policy.reserveMemoryMiB)throw new Error('Essential service limits exceed reserved capacity.');
+  return {cpuMillis,memoryMiB};
 }

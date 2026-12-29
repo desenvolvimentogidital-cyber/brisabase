@@ -370,10 +370,12 @@ async function run(): Promise<void> {
       await run('docker',['build','--network','none','--tag',gatewayTag,build],{timeout:120000});
       const releaseImage=(await run('docker',['image','inspect','--format','{{.Id}}',releaseTag])).stdout.trim();
       const gatewayImage=(await run('docker',['image','inspect','--format','{{.Id}}',gatewayTag])).stdout.trim();
+      writeFileSync(join(dir,'identity-master.key'),crypto.randomBytes(32),{mode:0o600,flag:'wx'});
       writeFileSync(cliPolicy,JSON.stringify({approved:[releaseImage],gatewayImage,policy:{count:2,cpuMillis:1000,memoryMiB:1024,reserveCpuMillis:500,reserveMemoryMiB:512},diskPolicy:{path:dir,minFreeMiB:128}}),{mode:0o600});
       const integrated=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_integrated_release',image:releaseImage,port:8443},controlHeaders,201);
       try{
         const proof=await invoke('qualify-release-local',cliCredential,cliPolicy);
+        assert.match(proof.stdout,/Release identities restored from authenticated encrypted custody: PASS/);
         assert.match(proof.stdout,/Reserved image, generated identity, scoped gateway, mTLS promotion, data path, revocation and cleanup: PASS/);
         const attempts=await expectStatus(await request(centralPath+'/workloads/'+integrated.id+'/attempts',{headers:controlHeaders}),200,'integrated release receipt');
         assert.equal(attempts.length,1);assert.equal(attempts[0].state,'qualified');

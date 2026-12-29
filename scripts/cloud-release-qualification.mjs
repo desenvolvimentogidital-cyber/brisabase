@@ -3,13 +3,14 @@
 // owned. No deployment persists after this test. Never imported by public API.
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,writeFileSync,readFileSync,chmodSync,rmSync,renameSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {X509Certificate,createHash} from 'node:crypto';
 import {QualificationHost} from './cloud-executor-qualification.mjs';
 import {QualificationRouteController} from './cloud-route-controller.mjs';
 import {createDockerMtlsProbe} from './cloud-docker-mtls-probe.mjs';
 import {beginReleaseJournal,leaseLabel} from './cloud-release-recovery.mjs';
+import {sealIdentity,restoreIdentity} from './cloud-identity-custody.mjs';
 const label='io.brisabase.executor.qualification';
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:10000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']}).trim();
 const pin=cert=>createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');
@@ -32,6 +33,7 @@ export async function qualifyRelease(job,operator,lockPath,lifecycle=null){
   let deadline=Date.parse(job.qualification_lease_until);
   const checkLease=()=>{if(!Number.isFinite(deadline)||deadline-Date.now()<10000)throw new Error('Insufficient remaining lease.');};
   checkLease();
+  const keyFile=join(dirname(lockPath),'identity-master.key');
   const root=beginReleaseJournal(lockPath,job.id,job.qualification_lease_id);
   let network,group,controller,proof=false;
   try{
@@ -40,7 +42,20 @@ export async function qualifyRelease(job,operator,lockPath,lifecycle=null){
     const service=join(root,'service'),client=join(root,'gateway'),config=join(root,'operator');
     mkdirSync(config,{mode:0o755});
     const servername='release-'+job.id+'.internal';
-    const s=issue(service,servername,'serverAuth'),c=issue(client,'gateway-'+job.id+'.internal','clientAuth');
+    const sealed=join(root,'custody');mkdirSync(sealed,{mode:0o700});
+    function issueAndRestore(dir,name,usage,role){
+      const original=issue(dir,name,usage);
+      const context={workload:job.id,lease:job.qualification_lease_id,role,generation:1,fingerprint:original.fingerprint};
+      const file=join(sealed,role+'.sealed');
+      sealIdentity({file,keyFile,context,pair:{cert:original.cert,key:original.key}});
+      rmSync(join(dir,'key.pem'));rmSync(join(dir,'cert.pem'));
+      const restored=restoreIdentity({file,keyFile,context});
+      writeFileSync(join(dir,'key.pem'),restored.key,{mode:0o444,flag:'wx'});
+      writeFileSync(join(dir,'cert.pem'),restored.cert,{mode:0o444,flag:'wx'});
+      return {...restored,fingerprint:context.fingerprint};
+    }
+    const s=issueAndRestore(service,servername,'serverAuth','service'),c=issueAndRestore(client,'gateway-'+job.id+'.internal','clientAuth','gateway');
+    console.log('Release identities restored from authenticated encrypted custody: PASS');
     writeFileSync(join(service,'client-ca.pem'),c.cert,{mode:0o444});
     publish(service,'allowed-pins.json',[c.fingerprint]);
     publish(client,'identity.json',{generation:1,cert:c.cert,key:c.key});

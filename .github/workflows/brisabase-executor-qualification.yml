@@ -17,6 +17,8 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/release-source-manifest.cjs verify
+      - name: Qualify encrypted identity custody and cold restoration
+        run: node scripts/test-cloud-identity-custody.mjs
       - name: Qualify isolated candidate execution and failure preservation
         env:
           BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
