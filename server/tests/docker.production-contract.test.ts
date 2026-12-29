@@ -217,6 +217,12 @@ async function runContract(): Promise<void> {
   // Use a separate disposable credential so the storage restart fixture
   // and other tenant contracts retain their original credentials.
   const rtKey=await json(`/api/projects/${projectA.id}/api-keys`,201,'POST',{name:'Realtime revocation proof',type:'service',environment_id:environmentA.id},scopeA);
+  // Creation returns {apiKey, fullSecretKey}; the public ID belongs to apiKey.
+  const rtKeyId=rtKey.apiKey?.id;
+  assert.ok(typeof rtKeyId==='string'&&rtKeyId.length>0,'API key creation must return apiKey.id.');
+  assert.equal(rtKey.apiKey.project_id,projectA.id);
+  assert.equal(rtKey.apiKey.environment_id,environmentA.id);
+  assert.ok(typeof rtKey.fullSecretKey==='string'&&rtKey.fullSecretKey.length>0,'API key creation must return a usable secret.');
   const rt=new WebSocket(base.replace(/^http/,'ws')+'/realtime/v1/websocket');
   const wait=(predicate:(m:any)=>boolean)=>new Promise<any>((resolve,reject)=>{
     const timer=setTimeout(()=>{rt.off('message',on);reject(new Error('Realtime protocol timeout'));},10000);
@@ -234,7 +240,9 @@ async function runContract(): Promise<void> {
     const denied=wait(m=>m.error?.code==='AUTH_ALREADY_BOUND');
     rt.send(JSON.stringify({type:'connect',apiKey:keyB.fullSecretKey,projectId:projectB.id,environmentId:environmentB.id}));await denied;
     const closed=new Promise<number>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Revoked socket remained open')),15000);rt.once('close',code=>{clearTimeout(timer);resolve(code);});});
-    await json(`/api/api-keys/${rtKey.id}/revoke`,200,'POST',undefined,scopeA);
+    // A foreign organization must not be able to revoke this key.
+    await json(`/api/api-keys/${encodeURIComponent(rtKeyId)}/revoke`,404,'POST',undefined,scopeB);
+    await json(`/api/api-keys/${encodeURIComponent(rtKeyId)}/revoke`,200,'POST',undefined,scopeA);
     assert.equal(await closed,1008);
     console.log('Realtime production: serialized authentication, pipelined join, scope rebinding denied and live key revocation: PASS');
   }finally{rt.terminate();}
