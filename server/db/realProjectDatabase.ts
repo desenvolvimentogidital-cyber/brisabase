@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { postgres } from './postgres';
+import type { PoolClient } from 'pg';
 import { ColumnDef, DbIndexDef, DbRelationshipDef, DbSchemaDef, TableDef } from './projectDatabase';
 import { prepareScopedSql, validateScopedFunctionBody } from './scopedSql';
 import { migrateLegacyProjectMigrationHistory } from './legacy-compat.cjs';
@@ -69,6 +70,52 @@ export class RealProjectDatabase {
     return this.schema(scope);
   }
 
+  private nativeScope():boolean{return process.env.BRISABASE_PROJECT_NATIVE_RLS==='true';}
+  private async bindScope(client:PoolClient,schema:string):Promise<void>{
+    if(!this.nativeScope())return;
+    if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid guarded project schema.');
+    await client.query("SELECT set_config('brisabase.project_schema',$1,true)",[schema]);
+  }
+  private async projectQuery<T=Record<string,unknown>>(schema:string,sql:string,values:unknown[]=[]):Promise<T[]>{
+    if(!this.nativeScope())return postgres.query<T>(sql,values);
+    return postgres.transaction(async client=>{
+      await this.bindScope(client,schema);
+      return (await client.query(sql,values)).rows as T[];
+    });
+  }
+  // Install guards atomically with supported table DDL. FORCE applies to the
+  // table owner; existing application user-level policies remain mandatory.
+  private async guardProjectTables(client:PoolClient,schema:string):Promise<void>{
+    if(!this.nativeScope())return;
+    if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid guarded project schema.');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1),2)",['brisabase-project-guard:'+schema]);
+    const rows=(await client.query<{name:string;enabled:boolean;forced:boolean;scope_policy:boolean;allow_policy:boolean}>(`
+      SELECT c.relname AS name,c.relrowsecurity AS enabled,c.relforcerowsecurity AS forced,
+        EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='__brisabase_project_scope' AND NOT p.polpermissive) AS scope_policy,
+        EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='__brisabase_project_allow' AND p.polpermissive) AS allow_policy
+      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname=$1 AND c.relkind IN ('r','p') AND c.relname<>'__brisabase_migrations'
+      ORDER BY c.relname`,[schema])).rows;
+    for(const row of rows){
+      const table=quote(schema)+'.'+quote(row.name);
+      if(!row.scope_policy)await client.query(`CREATE POLICY "__brisabase_project_scope" ON ${table} AS RESTRICTIVE USING (pg_catalog.current_setting('brisabase.project_schema',true)='${schema}') WITH CHECK (pg_catalog.current_setting('brisabase.project_schema',true)='${schema}')`);
+      if(!row.allow_policy)await client.query(`CREATE POLICY "__brisabase_project_allow" ON ${table} USING (true) WITH CHECK (true)`);
+      if(!row.enabled)await client.query(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
+      if(!row.forced)await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+    }
+  }
+  public async verifyNativeProjectGuards(scope:Scope):Promise<void>{
+    if(!this.nativeScope())return;
+    const schema=await this.schema(scope);
+    const result=await postgres.query<{unsafe:boolean}>(`
+      SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=$1 AND c.relkind IN ('r','p') AND c.relname<>'__brisabase_migrations'
+          AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity
+            OR NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='__brisabase_project_scope' AND NOT p.polpermissive)
+            OR NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='__brisabase_project_allow' AND p.polpermissive))) AS unsafe`,[schema]);
+    if(result[0]?.unsafe!==false)throw new Error('Project native RLS guard is missing.');
+  }
+
   private scopeKey(scope: Scope): string { return `${scope.organizationId}:${scope.projectId}:${scope.environmentId}`; }
 
   private async schema(scope: Scope): Promise<string> {
@@ -98,6 +145,7 @@ export class RealProjectDatabase {
       }
       await postgres.transaction(async (client) => {
         await migrateLegacyProjectMigrationHistory(client, schemaName);
+        await this.guardProjectTables(client,schemaName);
       });
       this.schemaNames.set(lockKey, schemaName);
       return schemaName;
@@ -171,7 +219,7 @@ export class RealProjectDatabase {
   private async tableDefinition(schema: string, tableName: string): Promise<TableDef> {
     const [columns, stats] = await Promise.all([
       this.columns(schema, tableName),
-      postgres.query<{ count: string; size: string }>(`SELECT count(*)::text AS count, pg_total_relation_size($1::regclass)::text AS size FROM ${quote(schema)}.${quote(tableName)}`, [`${schema}.${tableName}`]),
+      this.projectQuery<{ count: string; size: string }>(schema,`SELECT count(*)::text AS count, pg_total_relation_size($1::regclass)::text AS size FROM ${quote(schema)}.${quote(tableName)}`, [`${schema}.${tableName}`]),
     ]);
     return { name: tableName, schema: 'public', columns, rowCount: Number(stats[0]?.count || 0), sizeBytes: Number(stats[0]?.size || 0), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   }
@@ -186,7 +234,10 @@ export class RealProjectDatabase {
     });
     const primaryKeys = input.columns.filter((column) => column.isPrimaryKey).map((column) => quote(column.name));
     if (primaryKeys.length) definitions.push(`PRIMARY KEY (${primaryKeys.join(', ')})`);
-    await postgres.execute(`CREATE TABLE ${quote(schema)}.${quote(input.name)} (${definitions.join(', ')})`);
+    await postgres.transaction(async client=>{
+      await client.query(`CREATE TABLE ${quote(schema)}.${quote(input.name)} (${definitions.join(', ')})`);
+      await this.guardProjectTables(client,schema);
+    });
     return (await this.getTable(scope, input.name))!;
   }
 
@@ -242,8 +293,8 @@ export class RealProjectDatabase {
     values.push(limit, offset);
     const limitPlaceholder = `$${values.length - 1}`; const offsetPlaceholder = `$${values.length}`;
     const [rows, count] = await Promise.all([
-      postgres.query<any>(`SELECT * FROM ${quote(schema)}.${quote(tableName)}${whereSql} ORDER BY ${orderSql} LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`, values),
-      postgres.query<{ count: string }>(`SELECT count(*)::text AS count FROM ${quote(schema)}.${quote(tableName)}${whereSql}`, filterValues),
+      this.projectQuery<any>(schema,`SELECT * FROM ${quote(schema)}.${quote(tableName)}${whereSql} ORDER BY ${orderSql} LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`, values),
+      this.projectQuery<{ count: string }>(schema,`SELECT count(*)::text AS count FROM ${quote(schema)}.${quote(tableName)}${whereSql}`, filterValues),
     ]);
     return { rows, totalCount: Number(count[0]?.count || 0) };
   }
@@ -253,7 +304,7 @@ export class RealProjectDatabase {
     const primaryKeys = table.columns.filter((column) => column.isPrimaryKey);
     if (primaryKeys.length !== 1) throw new Error(primaryKeys.length ? 'Row-by-id operations require a single-column primary key. Composite primary keys must be changed through reviewed SQL.' : 'Row-by-id operations require a primary key.');
     const primary = primaryKeys[0].name;
-    return (await postgres.query<any>(`SELECT * FROM ${quote(schema)}.${quote(tableName)} WHERE ${quote(primary)}=$1`, [id]))[0] || null;
+    return (await this.projectQuery<any>(schema,`SELECT * FROM ${quote(schema)}.${quote(tableName)} WHERE ${quote(primary)}=$1`, [id]))[0] || null;
   }
 
   public async insertRow(scope: Scope, tableName: string, data: Record<string, unknown>): Promise<any> {
@@ -264,7 +315,7 @@ export class RealProjectDatabase {
     const keys = entries.map(([key]) => quote(key));
     const values = entries.map(([, value]) => value);
     const placeholders = values.map((_, index) => `$${index + 1}`);
-    return (await postgres.query<any>(`INSERT INTO ${quote(schema)}.${quote(tableName)} (${keys.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`, values))[0];
+    return (await this.projectQuery<any>(schema,`INSERT INTO ${quote(schema)}.${quote(tableName)} (${keys.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`, values))[0];
   }
 
   public async updateRow(scope: Scope, tableName: string, id: unknown, data: Record<string, unknown>): Promise<any | null> {
@@ -275,7 +326,7 @@ export class RealProjectDatabase {
     const entries = Object.entries(data).filter(([key]) => key !== primary && allowed.has(key));
     if (!entries.length) return this.getRow(scope, tableName, id);
     const values = entries.map(([, value]) => value); const assignments = entries.map(([key], index) => `${quote(key)}=$${index + 1}`);
-    return (await postgres.query<any>(`UPDATE ${quote(schema)}.${quote(tableName)} SET ${assignments.join(', ')} WHERE ${quote(primary)}=$${values.length + 1} RETURNING *`, [...values, id]))[0] || null;
+    return (await this.projectQuery<any>(schema,`UPDATE ${quote(schema)}.${quote(tableName)} SET ${assignments.join(', ')} WHERE ${quote(primary)}=$${values.length + 1} RETURNING *`, [...values, id]))[0] || null;
   }
 
   public async deleteRow(scope: Scope, tableName: string, id: unknown): Promise<boolean> {
@@ -283,7 +334,7 @@ export class RealProjectDatabase {
     const primaryKeys = table.columns.filter((column) => column.isPrimaryKey);
     if (primaryKeys.length !== 1) throw new Error(primaryKeys.length ? 'Visual/API row deletion requires a single-column primary key. Composite keys must be changed through reviewed SQL.' : 'Visual/API row deletion requires a primary key.');
     const primary = primaryKeys[0].name;
-    return (await postgres.query<{ [key: string]: unknown }>(`DELETE FROM ${quote(schema)}.${quote(tableName)} WHERE ${quote(primary)}=$1 RETURNING ${quote(primary)}`, [id])).length > 0;
+    return (await this.projectQuery<{ [key: string]: unknown }>(schema,`DELETE FROM ${quote(schema)}.${quote(tableName)} WHERE ${quote(primary)}=$1 RETURNING ${quote(primary)}`, [id])).length > 0;
   }
 
   public async getRelationships(scope: Scope): Promise<DbRelationshipDef[]> {
@@ -363,7 +414,10 @@ export class RealProjectDatabase {
         await client.query("SET LOCAL lock_timeout = '3000ms'");
         await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
         const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT ${maxRows + 1}` : prepared.sql;
-        return client.query(executable);
+        await this.bindScope(client,schema);
+        const executed=await client.query(executable);
+        if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
+        return executed;
       });
       const truncated = prepared.readOnly && result.rows.length > maxRows;
       const rows = truncated ? result.rows.slice(0, maxRows) : result.rows;
@@ -403,6 +457,7 @@ export class RealProjectDatabase {
         await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
         await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+        await this.bindScope(client,schema);
         return client.query(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`);
       });
       return { queryId, executionTimeMs: Math.round(performance.now() - started), analyze, plan: result.rows[0]?.['QUERY PLAN'] ?? result.rows };
@@ -429,7 +484,9 @@ export class RealProjectDatabase {
         await client.query("SET LOCAL statement_timeout = '10000ms'");
         await client.query("SET LOCAL lock_timeout = '3000ms'");
         await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+        await this.bindScope(client,schema);
         await client.query(preparedUp.sql);
+        if(preparedUp.kind==='ddl')await this.guardProjectTables(client,schema);
       });
     }
     const record = { id, version, name, sqlUp, sqlDown, appliedAt: new Date().toISOString(), executionTimeMs: Math.round(performance.now() - started), status: 'success', checksum: crypto.createHash('sha256').update(sqlUp || '').digest('hex') };
@@ -456,7 +513,9 @@ export class RealProjectDatabase {
       await client.query("SET LOCAL statement_timeout = '30000ms'");
       await client.query("SET LOCAL lock_timeout = '3000ms'");
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+      await this.bindScope(client,schema);
       await client.query(prepared.sql);
+      if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
       await client.query(`UPDATE ${quote(schema)}."__brisabase_migrations" SET status='rolled_back',rolled_back_at=now(),execution_time_ms=$2 WHERE id=$1`, [migrationId, Math.round(performance.now() - started)]);
     });
     return (await this.getMigrations(scope)).find((item) => item.id === migrationId);

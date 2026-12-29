@@ -152,6 +152,9 @@ export class BackupEngine {
     }
     if (!config.databaseUrl) throw new Error('DATABASE_URL is required for real PostgreSQL backups.');
     const schema = await realProjectDatabase.getSchemaName({ organizationId: ctx.organizationId, projectId: ctx.projectId, environmentId: ctx.environmentId });
+    await realProjectDatabase.verifyNativeProjectGuards(ctx);
+    const guarded=process.env.BRISABASE_PROJECT_NATIVE_RLS==='true';
+    if(guarded&&!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid guarded backup schema.');
     const url = new URL(config.databaseUrl);
     const host = url.hostname;
     const port = url.port || '5432';
@@ -165,10 +168,11 @@ export class BackupEngine {
       '--dbname', database,
       '--schema', schema,
       '--format', 'custom',
+      ...(guarded?['--enable-row-security']:[]),
       '--no-owner',
       '--no-privileges',
     ];
-    const env = { ...process.env, PGPASSWORD: password };
+    const env = { ...process.env, PGPASSWORD: password, ...(guarded?{PGOPTIONS:'-c brisabase.project_schema='+schema}:{}) };
     const { stdout } = await execFileAsync('pg_dump', args, { env, maxBuffer: 1024 * 1024 * 1024, encoding: 'buffer' });
     const dump = Buffer.from(stdout);
     const checksum = createHash('sha256').update(dump).digest('hex');
@@ -176,13 +180,17 @@ export class BackupEngine {
   }
 
   /** Restores a pg_dump custom-format archive into the project schema. */
-  private async restorePostgresSchema(ctx: BackupContext, dump: Buffer, schema: string): Promise<void> {
+  private async restorePostgresSchema(ctx: BackupContext, dump: Buffer, schema: string, guardedArchive=false): Promise<void> {
     if (config.testMode) {
       const state = JSON.parse(dump.toString('utf8'));
       projectDbManager.restoreBackupState(ctx.organizationId, ctx.projectId, ctx.environmentId, state);
       return;
     }
     if (!config.databaseUrl) throw new Error('DATABASE_URL is required for real PostgreSQL restores.');
+    const target=await realProjectDatabase.getSchemaName(ctx);
+    if(schema!==target)throw new Error('Invalid backup schema for this project environment.');
+    const guarded=process.env.BRISABASE_PROJECT_NATIVE_RLS==='true';
+    if(guarded&&(!guardedArchive||!/^bb_[a-f0-9]{24}$/.test(schema)))throw new Error('Invalid unguarded archive for native RLS profile.');
     const url = new URL(config.databaseUrl);
     const host = url.hostname;
     const port = url.port || '5432';
@@ -191,7 +199,7 @@ export class BackupEngine {
     const password = url.password;
     const tmpFile = path.join(this.root, `restore_${randomUUID()}.dump`);
     await mkdir(this.root, { recursive: true });
-    await writeFile(tmpFile, dump);
+    await writeFile(tmpFile, dump, {mode:0o600,flag:'wx'});
     try {
       const args = [
         '--host', host,
@@ -203,11 +211,14 @@ export class BackupEngine {
         '--no-privileges',
         '--clean',
         '--if-exists',
+        '--single-transaction',
+        '--exit-on-error',
         tmpFile,
       ];
       const env = { ...process.env, PGPASSWORD: password };
       try {
         await execFileAsync('pg_restore', args, { env, maxBuffer: 1024 * 1024 * 1024 });
+        await realProjectDatabase.verifyNativeProjectGuards(ctx);
       } catch (err: any) {
         // Capture stderr, exit code and command details for internal diagnostics
         const meta: Record<string, unknown> = {
@@ -293,7 +304,7 @@ export class BackupEngine {
     const data: Partial<Record<BackupComponent, unknown>> = {};
     if (components.includes('database')) {
       const { dump, schema, checksum } = await this.dumpPostgresSchema(ctx);
-      data.database = { format: 'pg_dump-custom', schema, dump: dump.toString('base64'), checksum };
+      data.database = { format: 'pg_dump-custom', schema, dump: dump.toString('base64'), checksum, nativeScopeGuard: !config.testMode&&process.env.BRISABASE_PROJECT_NATIVE_RLS==='true' };
     }
     if (components.includes('storage')) {
       const storage = await this.captureStorageObjects(ctx);
@@ -472,8 +483,8 @@ export class BackupEngine {
       const payload = await this.payload(id);
       const components = preview.components;
       if (components.includes('database') && payload.components.database) {
-        const dbComponent = payload.components.database as { dump: string; schema: string };
-        await this.restorePostgresSchema(ctx, Buffer.from(dbComponent.dump, 'base64'), dbComponent.schema);
+        const dbComponent = payload.components.database as { dump: string; schema: string; nativeScopeGuard?:boolean };
+        await this.restorePostgresSchema(ctx, Buffer.from(dbComponent.dump, 'base64'), dbComponent.schema,dbComponent.nativeScopeGuard===true);
       }
       if (components.includes('storage') && payload.components.storage) {
         const storageComponent = payload.components.storage as { objects: Record<string, string>; metadata?: Record<string, unknown> };

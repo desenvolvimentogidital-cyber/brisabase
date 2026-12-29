@@ -30,4 +30,5 @@ services:
         condition: service_completed_successfully
     environment:
       BRISABASE_EXTERNAL_MIGRATIONS: "true"
+      BRISABASE_PROJECT_NATIVE_RLS: "true"
       DATABASE_MIGRATION_URL: ""

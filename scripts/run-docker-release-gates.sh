@@ -160,6 +160,9 @@ PRODUCTION_ENV="$(mktemp "$PROJECT_ROOT/.env.homologation.validation.XXXXXX")"
 sed "s|^BRISABASE_ENV_FILE=.*$|BRISABASE_ENV_FILE=$PRODUCTION_ENV|" .env.homologation.example > "$PRODUCTION_ENV"
 node scripts/lock-container-images.cjs >> "$PRODUCTION_ENV"
 node scripts/validate-production-env.cjs "$PRODUCTION_ENV"
+# Explicit restore certification precondition in the fixed disposable stack only.
+sed -i '/^BACKUP_RESTORE_CERTIFIED=/d' "$PRODUCTION_ENV"
+printf '\nBACKUP_RESTORE_CERTIFIED=true\n' >> "$PRODUCTION_ENV"
 # Generate a disposable distinct migration credential; do not commit or print it.
 printf '\nDATABASE_MIGRATION_USER=brisabase_migrator\nDATABASE_MIGRATION_PASSWORD=%s\n' "$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")" >> "$PRODUCTION_ENV"
 PRODUCTION_COMPOSE=(docker compose --project-name "$PRODUCTION_PROJECT" --env-file "$PRODUCTION_ENV" -f docker-compose.production.yml -f docker-compose.database-roles.yml -f docker-compose.homologation.yml)
@@ -190,6 +193,10 @@ if [[ "$ROLE_FLAGS" != 'false:false:false:false' ]]; then
   printf 'Role da aplicação possui privilégios indevidos: %s\n' "$ROLE_FLAGS" >&2
   exit 1
 fi
+# The fixture authorizes only this disposable exercise, not a real deployment.
+assert_disposable_project "$PRODUCTION_PROJECT"
+"${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "INSERT INTO backup_recovery_drills(id,provider,status,evidence,started_at,completed_at,created_by) VALUES('drill_separate_roles_fixture','local','passed','{\"fixture\":true,\"disposable\":true}'::jsonb,now(),now(),'docker-release-gate')"
+BRISABASE_SEPARATED_ROLE_CONTRACT=true \
 BRISABASE_PRODUCTION_CONTRACT=true \
 BRISABASE_API_URL="$PRODUCTION_API_URL" \
 ADMIN_BOOTSTRAP_TOKEN=ci_bootstrap_2026_homologation_E6u5N8r3T9y2W4m7Q1p0 \
@@ -197,6 +204,7 @@ npm run test:docker:production
 # Prove the actual production-mode runtime has no migration credential.
 "${PRODUCTION_COMPOSE[@]}" exec -T brisabase node -e "if(process.env.DATABASE_MIGRATION_URL||process.env.DATABASE_MIGRATION_PASSWORD||process.env.BRISABASE_EXTERNAL_MIGRATIONS!=='true')process.exit(1)"
 "${PRODUCTION_COMPOSE[@]}" exec -T postgres sh -ec 'PGPASSWORD="$DATABASE_APP_PASSWORD" psql -h 127.0.0.1 -U "$DATABASE_APP_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < scripts/test-production-native-rls.sql
+"${PRODUCTION_COMPOSE[@]}" exec -T postgres sh -ec 'PGPASSWORD="$DATABASE_APP_PASSWORD" psql -h 127.0.0.1 -U "$DATABASE_APP_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < scripts/test-production-project-rls.sql
 # Recreate the application without re-running migrations: readiness must
 # depend on the verified persistent history, not on an owner credential.
 "${PRODUCTION_COMPOSE[@]}" up --detach --no-deps --force-recreate brisabase

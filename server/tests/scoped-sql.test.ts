@@ -60,6 +60,11 @@ expectReject('SELECT current_schema()', /not permitted/i);
 expectReject('SELECT current_schemas(true)', /not permitted/i);
 expectReject("SELECT 'public.users'::regclass", /registry casts/i);
 expectReject('CREATE TABLE copied AS SELECT * FROM notes', /CREATE TABLE AS\/LIKE/i);
+expectReject('ALTER TABLE notes DISABLE ROW LEVEL SECURITY', /protected/i);
+expectReject('ALTER TABLE notes NO FORCE ROW LEVEL SECURITY', /protected/i);
+expectReject('CREATE TABLE copied (id int) INHERITS (notes)', /protected/i);
+expectReject('DROP POLICY "__brisabase_project_scope" ON notes', /protected/i);
+expectReject('SELECT * FROM notes, bb_0123456789abcdef01234567.notes', /protected/i);
 console.log('✓ multi-statement, system catalogs/DDL, physical schema introspection, indirect SQL, sequences, cross-schema and privileged operations are blocked');
 
 {

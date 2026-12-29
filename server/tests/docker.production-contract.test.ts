@@ -132,6 +132,25 @@ async function runContract(): Promise<void> {
   await json(`/rest/v1/${table}?select=id`, 401, 'GET', undefined, { apikey: keyA.fullSecretKey, 'x-project-id': projectB.id, 'x-environment-id': environmentB.id });
   await json(`/rest/v1/${table}?select=id`, 401, 'GET', undefined, { apikey: keyB.fullSecretKey, 'x-project-id': projectA.id, 'x-environment-id': environmentA.id });
 
+  if(process.env.BRISABASE_SEPARATED_ROLE_CONTRACT==='true'){
+    // Same real API and storage-backed encrypted archive as production.
+    const recovery=await json('/api/backups/recovery/status',200,'GET',undefined,scopeA);
+    assert.equal(recovery.restoreCertified,true);
+    const backup=await json('/api/backups',201,'POST',{type:'full',components:['database']},scopeA);
+    assert.equal((await json(`/api/backups/${backup.id}/verify`,200,'GET',undefined,scopeA)).valid,true);
+    await json(`/api/database/tables/${table}?confirm=${encodeURIComponent(table)}`,200,'DELETE',undefined,scopeA);
+    await json(`/api/database/tables/${table}`,404,'GET',undefined,scopeA);
+    await json(`/api/backups/${backup.id}/restore`,200,'POST',{components:['database'],confirm:true},scopeA);
+    const restored=await json(`/api/database/tables/${table}/rows`,200,'GET',undefined,scopeA);
+    const foreign=await json(`/api/database/tables/${table}/rows`,200,'GET',undefined,scopeB);
+    assert.deepEqual(restored.rows.map((row:any)=>row.tenant),['A']);
+    assert.deepEqual(foreign.rows.map((row:any)=>row.tenant),['B']);
+    const sqlRestored=await json('/api/database/sql/execute',200,'POST',{query:`SELECT tenant FROM ${sqlOnlyTable}`},scopeA);
+    assert.deepEqual(sqlRestored.rows.map((row:any)=>row.tenant),['A']);
+    await json('/api/database/sql/execute',400,'POST',{query:`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`},scopeA);
+    console.log('Separate-role full stack: encrypted project backup, destructive restore, SQL-created table recovery and foreign project preservation: PASS');
+  }
+
   const backups = await json('/api/backups', 200, 'GET', undefined, scopeA);
   assert.ok(Array.isArray(backups), 'Production encrypted backup listing must be available when BACKUP_ENABLED=true.');
   const functions = await json('/api/functions', 200, 'GET', undefined, scopeA);

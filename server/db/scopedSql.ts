@@ -75,6 +75,8 @@ function assertNoQualifiedExternalRelations(scrubbed: string): void {
 }
 
 function assertCommonSafety(scrubbed: string): void {
+  // Managed guards and physical schemas are not user SQL surfaces.
+  if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or schema-qualified relations are not permitted.');
   if (PROTECTED_RESOURCE.test(scrubbed) || SYSTEM_SCHEMA.test(scrubbed) || SYSTEM_RELATION.test(scrubbed)) {
     throw new Error('This SQL statement targets a protected BrisaBase or PostgreSQL system resource.');
   }
@@ -124,6 +126,7 @@ export function validateScopedFunctionBody(body: string): string {
   const normalized = String(body || '').trim();
   if (!normalized) throw new Error('Function body is required.');
   const scrubbed = scrubSingleQuotedStrings(normalized);
+  if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or schema-qualified relations are not permitted.');
   if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('Function body comments are not accepted by the scoped Functions editor.');
   if (PROTECTED_RESOURCE.test(scrubbed) || SYSTEM_SCHEMA.test(scrubbed) || SYSTEM_RELATION.test(scrubbed) || DANGEROUS_FUNCTION.test(scrubbed) || PHYSICAL_SCHEMA_INTROSPECTION.test(scrubbed)) {
     throw new Error('Function body targets a protected BrisaBase or PostgreSQL system resource.');
