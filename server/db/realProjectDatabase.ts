@@ -72,13 +72,15 @@ export class RealProjectDatabase {
   private scopeKey(scope: Scope): string { return `${scope.organizationId}:${scope.projectId}:${scope.environmentId}`; }
 
   private async schema(scope: Scope): Promise<string> {
-    const lockKey = `${scope.projectId}:${scope.environmentId}`;
+    const lockKey = this.scopeKey(scope);
     const cached = this.schemaNames.get(lockKey);
     if (cached) return cached;
     const existing = this.schemaCreationPromises.get(lockKey);
     if (existing) return existing;
 
     const promise = (async () => {
+      const valid=await postgres.query<{valid:boolean}>('SELECT EXISTS(SELECT 1 FROM projects p JOIN project_environments e ON e.project_id=p.id WHERE p.organization_id=$1 AND p.id=$2 AND e.id=$3) AS valid',[scope.organizationId,scope.projectId,scope.environmentId]);
+      if(valid[0]?.valid!==true)throw new Error('Invalid project database scope.');
       const rows = await postgres.query<{ schema_name: string }>('SELECT schema_name FROM project_database_registry WHERE project_id=$1 AND environment_id=$2', [scope.projectId, scope.environmentId]);
       const schemaName = rows[0]?.schema_name || stableSchemaName(scope.projectId, scope.environmentId);
       if (!rows[0]) {

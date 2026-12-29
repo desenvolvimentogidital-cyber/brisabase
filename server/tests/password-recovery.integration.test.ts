@@ -199,12 +199,17 @@ async function main(): Promise<void> {
     }), 400, 'reject too-short reset password');
     assert.equal(shortPassword.error?.code, 'PASSWORD_TOO_SHORT');
 
-    const reset = await expectStatus(await request('/api/auth/password-reset/confirm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: resetToken, new_password: newPassword }),
-    }), 200, 'complete password reset with same token');
-    assert.equal(reset.message, 'Password reset completed.');
+    const resetRequest=()=>request('/api/auth/password-reset/confirm',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({token:resetToken,new_password:newPassword}),
+    });
+    const resets=await Promise.all([resetRequest(),resetRequest()]);
+    assert.equal(resets.filter(r=>r.status===200).length,1,'exactly one concurrent reset must commit');
+    assert.ok(resets.every(r=>[200,400,409].includes(r.status)));
+    const reset=await payload(resets.find(r=>r.status===200)!);
+    await payload(resets.find(r=>r.status!==200)!);
+    assert.equal(reset.message,'Password reset completed.');
+    console.log('Concurrent password reset: one commit, atomic password replacement and session revocation: PASS');
 
     const oldSession = await expectStatus(await request('/api/auth/user', {
       headers: { authorization: `Bearer ${oldAccessToken}` },

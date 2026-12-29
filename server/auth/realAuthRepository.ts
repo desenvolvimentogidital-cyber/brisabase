@@ -125,6 +125,22 @@ export class RealAuthRepository {
   public async consumeVerificationToken(tokenHash: string): Promise<any | null> { return (await postgres.query<any>('UPDATE auth_verification_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() RETURNING *', [tokenHash]))[0] || null; }
   public async createPasswordResetToken(userId: string, projectId: string, environmentId: string, tokenHash: string, expiresAt: string): Promise<void> { await postgres.execute('INSERT INTO auth_password_reset_tokens(id,user_id,project_id,environment_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6)', [id('reset'),userId,projectId,environmentId,tokenHash,expiresAt]); }
   public async findPasswordResetToken(tokenHash: string): Promise<any | null> { return (await postgres.query<any>('SELECT * FROM auth_password_reset_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now()', [tokenHash]))[0] || null; }
+  public async completePasswordReset(input:{tokenHash:string;userId:string;projectId:string;environmentId:string;passwordHash:string}):Promise<RealAuthUser|null>{
+    return postgres.transaction(async client=>{
+      // Serialize reset requests for one account, including different tokens.
+      const scope=[input.userId,input.projectId,input.environmentId];
+      const locked=await client.query('SELECT id FROM auth_users WHERE id=$1 AND project_id=$2 AND environment_id=$3 FOR UPDATE',scope);
+      if(locked.rowCount!==1)return null;
+      const token=await client.query('UPDATE auth_password_reset_tokens SET used_at=now() WHERE user_id=$1 AND project_id=$2 AND environment_id=$3 AND token_hash=$4 AND used_at IS NULL AND expires_at>clock_timestamp() RETURNING id',[...scope,input.tokenHash]);
+      if(token.rowCount!==1)return null;
+      const user=(await client.query<RealAuthUser>('UPDATE auth_users SET password_hash=$4,updated_at=now() WHERE id=$1 AND project_id=$2 AND environment_id=$3 RETURNING *',[...scope,input.passwordHash])).rows[0];
+      if(!user)throw new Error('Reset account disappeared.');
+      await client.query('UPDATE auth_password_reset_tokens SET used_at=now() WHERE user_id=$1 AND project_id=$2 AND environment_id=$3 AND used_at IS NULL',scope);
+      await client.query('UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE user_id=$1 AND project_id=$2 AND environment_id=$3 AND revoked_at IS NULL',scope);
+      await client.query('UPDATE auth_refresh_tokens SET revoked_at=now() WHERE user_id=$1 AND project_id=$2 AND environment_id=$3 AND revoked_at IS NULL',scope);
+      return user;
+    });
+  }
   public async consumePasswordResetToken(tokenHash: string): Promise<any | null> { return (await postgres.query<any>('UPDATE auth_password_reset_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now() RETURNING *', [tokenHash]))[0] || null; }
 
   public async countActiveSessions(userId:string):Promise<number>{ const rows=await postgres.query<{count:string}>('SELECT count(*)::text AS count FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now()',[userId]); return Number(rows[0]?.count||0); }

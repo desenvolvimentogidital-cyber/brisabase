@@ -128,6 +128,7 @@ BRISABASE_REAL_E2E=true \
 BRISABASE_DISPOSABLE_ENROLLMENT_EXPIRY_TEST=true \
 ADMIN_BOOTSTRAP_TOKEN=local-bootstrap-token-for-isolated-e2e-only-2026 \
 npm run test:docker
+BRISABASE_DISPOSABLE_DATABASE_ROLES=true node --import tsx server/tests/database-role-separation.integration.test.ts
 BRISABASE_LOAD_SMOKE=true \
 ADMIN_BOOTSTRAP_TOKEN=local-bootstrap-token-for-isolated-e2e-only-2026 \
 npm run test:docker:load
