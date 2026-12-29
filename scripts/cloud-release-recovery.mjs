@@ -1,7 +1,8 @@
 // Operator-only recovery of disposable release qualifications. Never imported
 // by the API. No global prune, no arbitrary path, no ambiguous lock breaking.
 import {execFileSync} from 'node:child_process';
-import {mkdirSync,lstatSync,realpathSync,readFileSync,writeFileSync,openSync,closeSync,fsyncSync,rmdirSync,rmSync,unlinkSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {mkdirSync,lstatSync,realpathSync,readFileSync,writeFileSync,openSync,closeSync,fsyncSync,rmdirSync,rmSync,unlinkSync,linkSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 export const leaseLabel='io.brisabase.executor.lease';
 const groupLabel='io.brisabase.executor.qualification',uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -21,6 +22,42 @@ function persist(file,data){
   try{writeFileSync(fd,JSON.stringify(data)+'\n');fsyncSync(fd);}finally{closeSync(fd);}
   const d=openSync(dirname(file),'r');try{fsyncSync(d);}finally{closeSync(d);}
 }
+function emptyInventory(group){
+  return !docker(['ps','-aq','--filter','label='+groupLabel+'='+group])&&!docker(['network','ls','-q','--filter','label='+groupLabel+'='+group]);
+}
+function receiptPath(root,group,lease){return join(dirname(root),'recovered-'+group+'-'+lease+'.json');}
+function readReceipt(file,group,lease){
+  const st=lstatSync(file);
+  if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid recovery receipt.');
+  const value=JSON.parse(readFileSync(file,'utf8'));
+  if(!value||Object.keys(value).sort().join(',')!=='containers,group,lease,networks,recoveredAt'||value.group!==group||value.lease!==lease||!Number.isInteger(value.containers)||value.containers<0||value.containers>2||!Number.isInteger(value.networks)||value.networks<0||value.networks>1||typeof value.recoveredAt!=='string'||!Number.isFinite(Date.parse(value.recoveredAt)))throw new Error('Invalid recovery receipt identity.');
+  return value;
+}
+function durableReceipt(file,data){
+  // Publish complete contents atomically without overwriting an existing receipt.
+  const temp=file+'.'+randomUUID()+'.tmp';
+  try{
+    persist(temp,data);
+    linkSync(temp,file);
+    const d=openSync(dirname(file),'r');try{fsyncSync(d);}finally{closeSync(d);}
+  }finally{try{unlinkSync(temp);}catch(e){if(e.code!=='ENOENT')throw e;}}
+}
+function removeJournal(root){
+  rmSync(root,{recursive:true,force:true});
+  const d=openSync(dirname(root),'r');try{fsyncSync(d);}finally{closeSync(d);}
+}
+export function recordReleaseCleanup(lockPath,group,lease){
+  guard();
+  if(!uuid.test(lease))throw new Error('Explicit lease required.');
+  const root=rootFor(lockPath,group);privateDir(root);
+  const st=lstatSync(join(root,'journal.json'));
+  if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid cleanup journal.');
+  const j=JSON.parse(readFileSync(join(root,'journal.json'),'utf8'));
+  if(!j||j.version!==1||j.group!==group||j.lease!==lease||j.pid!==process.pid||j.boot!==readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim())throw new Error('Cleanup journal identity mismatch.');
+  if(!emptyInventory(group))throw new Error('Release cleanup not confirmed.');
+  durableReceipt(receiptPath(root,group,lease),{group,lease,containers:0,networks:0,recoveredAt:new Date().toISOString()});
+  removeJournal(root);
+}
 export function beginReleaseJournal(lockPath,group,lease){
   guard();
   if(!uuid.test(lease))throw new Error('Invalid release lease.');
@@ -34,13 +71,11 @@ export function recoverRelease(lockPath,group,expectedLease){
   guard();
   if(!uuid.test(expectedLease))throw new Error('Explicit lease required.');
   const root=rootFor(lockPath,group);
-  const receipt=join(dirname(root),'recovered-'+group+'-'+expectedLease+'.json');
+  const receipt=receiptPath(root,group,expectedLease);
   try{privateDir(root);}catch(e){
     if(e.code!=='ENOENT')throw e;
-    const st=lstatSync(receipt);
-    if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid recovery receipt.');
-    const previous=JSON.parse(readFileSync(receipt,'utf8'));
-    if(previous.group!==group||previous.lease!==expectedLease||docker(['ps','-aq','--filter','label='+groupLabel+'='+group])||docker(['network','ls','-q','--filter','label='+groupLabel+'='+group]))throw new Error('Recovery receipt does not match empty inventory.');
+    const previous=readReceipt(receipt,group,expectedLease);
+    if(!emptyInventory(group))throw new Error('Recovery receipt does not match empty inventory.');
     return {containers:previous.containers,networks:previous.networks};
   }
   const journalFile=join(root,'journal.json'),st=lstatSync(journalFile);
@@ -71,6 +106,15 @@ export function recoverRelease(lockPath,group,expectedLease){
     }
   }finally{rmdirSync(recoveryLock);}
   try{
+    // A crash after receipt publication but before journal removal may leave
+    // both files. Only a valid receipt and empty inventory permit cleanup.
+    let previous;
+    try{previous=readReceipt(receipt,group,expectedLease);}catch(e){if(e.code!=='ENOENT')throw e;}
+    if(previous){
+      if(!emptyInventory(group))throw new Error('Recovery receipt does not match empty inventory.');
+      removeJournal(root);
+      return {containers:previous.containers,networks:previous.networks};
+    }
     const ids=docker(['ps','-aq','--no-trunc','--filter','label='+groupLabel+'='+group]).split('\n').filter(Boolean);
     const nets=docker(['network','ls','-q','--no-trunc','--filter','label='+groupLabel+'='+group]).split('\n').filter(Boolean);
     const containers=ids.map(id=>JSON.parse(docker(['inspect','--type','container',id]))[0]);
@@ -83,8 +127,8 @@ export function recoverRelease(lockPath,group,expectedLease){
     for(const n of networks)docker(['network','rm',n.Id]);
     if(docker(['ps','-aq','--filter','label='+groupLabel+'='+group])||docker(['network','ls','-q','--filter','label='+groupLabel+'='+group]))throw new Error('Recovery cleanup not confirmed.');
     // Retain only non-secret evidence in the operator directory.
-    persist(receipt,{group,lease:expectedLease,containers:ids.length,networks:nets.length,recoveredAt:new Date().toISOString()});
-    rmSync(root,{recursive:true,force:true});
+    durableReceipt(receipt,{group,lease:expectedLease,containers:ids.length,networks:nets.length,recoveredAt:new Date().toISOString()});
+    removeJournal(root);
     return {containers:ids.length,networks:nets.length};
   }finally{rmdirSync(lockPath);}
 }

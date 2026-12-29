@@ -9,7 +9,7 @@ import {X509Certificate,createHash} from 'node:crypto';
 import {QualificationHost} from './cloud-executor-qualification.mjs';
 import {QualificationRouteController} from './cloud-route-controller.mjs';
 import {createDockerMtlsProbe} from './cloud-docker-mtls-probe.mjs';
-import {beginReleaseJournal,leaseLabel} from './cloud-release-recovery.mjs';
+import {beginReleaseJournal,leaseLabel,recordReleaseCleanup} from './cloud-release-recovery.mjs';
 import {sealIdentity,restoreIdentity} from './cloud-identity-custody.mjs';
 const label='io.brisabase.executor.qualification';
 const docker=args=>execFileSync('docker',args,{encoding:'utf8',timeout:10000,maxBuffer:1024*1024,stdio:['ignore','pipe','pipe']}).trim();
@@ -106,7 +106,10 @@ export async function qualifyRelease(job,operator,lockPath,lifecycle=null){
     if(group)for(const c of group.inventory())group.remove(c.Id);
     if(group&&group.inventory().length)throw new Error('Release cleanup not confirmed.');
     if(network)docker(['network','rm',network]);
-    rmSync(root,{recursive:true,force:true});
+    // A transport failure after local cleanup must not strand the SQL session.
+    // Persist non-secret proof before destroying the journal and credentials.
+    if(lifecycle)recordReleaseCleanup(lockPath,job.id,job.qualification_lease_id);
+    else rmSync(root,{recursive:true,force:true});
   }
   if(!proof)throw new Error('Release qualification failed.');
   console.log('Reserved image, generated identity, scoped gateway, mTLS promotion, data path, revocation and cleanup: PASS');

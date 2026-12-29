@@ -421,6 +421,67 @@ async function run(): Promise<void> {
           await live.catch(()=>undefined);
         }
       }finally{await jsonRequest(centralPath+'/workloads/'+integrated.id+'/cancel','POST',{},controlHeaders);}
+      // Lose the finish request BEFORE the API commits, after successful
+      // local cleanup. Recovery must use durable proof, not restart Docker.
+      const lostFinish=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_lost_session_finish',image:releaseImage,port:8443},controlHeaders,201);
+      const finishPath=centralPath+'/workloads/'+lostFinish.id;
+      let finishLease='',finishPosts=0;
+      const lifecycleProxy=createServer(async(req,res)=>{
+        try{
+          if(req.method!=='POST'||![protocol+'/session-claim',protocol+'/session-renew',protocol+'/session-finish'].includes(req.url||'')){res.writeHead(404);res.end();return;}
+          const chunks:Buffer[]=[];let bytes=0;
+          for await(const chunk of req){const b=Buffer.from(chunk);bytes+=b.length;if(bytes>65536){res.writeHead(413);res.end();return;}chunks.push(b);}
+          const body=Buffer.concat(chunks).toString('utf8');
+          if(req.url===protocol+'/session-finish'){finishPosts++;finishLease=JSON.parse(body).leaseId;res.destroy();return;}
+          const reply=await fetch(origin.origin+req.url,{method:'POST',headers:{'content-type':'application/json',authorization:req.headers.authorization||''},body,signal:AbortSignal.timeout(10000),redirect:'error'});
+          res.writeHead(reply.status,{'content-type':'application/json'});res.end(await reply.text());
+        }catch{if(!res.destroyed){res.writeHead(502);res.end();}}
+      });
+      try{
+        await invoke('qualify-release-local',cliCredential,cliPolicy);
+        const session=await jsonRequest(finishPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        await new Promise<void>((resolve,reject)=>{lifecycleProxy.once('error',reject);lifecycleProxy.listen(0,'127.0.0.1',()=>resolve());});
+        const address=lifecycleProxy.address();assert.ok(address&&typeof address!=='string');
+        const live=invokeAt('http://127.0.0.1:'+address.port,'serve-release-local',cliCredential,cliPolicy,session.id);
+        live.catch(()=>undefined);
+        try{
+          let state:any;
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(finishPath+'/session',{headers:controlHeaders}),200,'lost finish lifecycle readiness');
+            if(state.state==='running')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'running');
+          await jsonRequest(finishPath+'/cancel','POST',{},controlHeaders);
+          await assert.rejects(()=>live);
+          assert.equal(finishPosts,1);assert.match(finishLease,/^[a-f0-9-]{36}$/);
+          assert.equal(existsSync(join(dir,'release-'+lostFinish.id)),false);
+          const receipt=join(dir,'recovered-'+lostFinish.id+'-'+finishLease+'.json');
+          assert.equal(statSync(receipt).mode&0o777,0o600);
+          assert.equal(JSON.parse(readFileSync(receipt,'utf8')).lease,finishLease);
+          assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
+          assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
+          const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'lost finish quota held');
+          assert.ok(held.usage.workloads>=1);
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(finishPath+'/session',{headers:controlHeaders}),200,'lost finish expired lease');
+            if(state.state==='recovery_required')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'recovery_required');
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 1/);
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
+          const stopped=await expectStatus(await request(finishPath+'/session',{headers:controlHeaders}),200,'lost finish recovered');
+          assert.equal(stopped.state,'stopped');assert.ok(stopped.recovered_at);
+          const released=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'lost finish quota released');
+          assert.equal(released.usage.workloads,held.usage.workloads-1);
+          console.log('Lost session finish before commit, durable local cleanup proof, fencing and quota release: PASS');
+        }finally{await jsonRequest(finishPath+'/stop-session','POST',{},controlHeaders);await live.catch(()=>undefined);}
+      }finally{
+        lifecycleProxy.closeAllConnections();
+        if(lifecycleProxy.listening)await new Promise<void>(resolve=>lifecycleProxy.close(()=>resolve()));
+        await jsonRequest(finishPath+'/cancel','POST',{},controlHeaders);
+      }
       // Exercise crash recovery for a persistent session rather than only a
       // specification lease. The database expiration is the recovery fence.
       const crashSessionWork=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_session_recovery',image:releaseImage,port:8443},controlHeaders,201);
