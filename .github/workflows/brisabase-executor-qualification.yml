@@ -1,0 +1,39 @@
+name: BrisaBase isolated executor qualification
+on:
+  push:
+    branches: [hardening/brisabase-cloud-phase-02]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-executor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: node scripts/release-source-manifest.cjs verify
+      - name: Qualify encrypted identity custody and cold restoration
+        run: node scripts/test-cloud-identity-custody.mjs
+      - name: Qualify isolated candidate execution and failure preservation
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-cloud-executor-qualification.mjs
+      - name: Qualify local HTTP release promotion and recovery
+        run: node scripts/test-cloud-local-release-router.mjs
+      - name: Qualify Docker internal network HTTP routing and rollback
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-cloud-docker-routing.mjs
+      - name: Qualify direct streaming HTTP gateway without Docker socket
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-cloud-scoped-gateway.mjs
+      - name: Qualify authenticated internal HTTPS release identities
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-cloud-gateway-tls.mjs

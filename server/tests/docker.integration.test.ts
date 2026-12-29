@@ -1,3 +1,10 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import { promisify } from 'node:util';
+import { mkdtempSync, mkdirSync, rmdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /*
  * Integration proof for docker-compose.local.yml.
  *
@@ -103,6 +110,485 @@ async function run(): Promise<void> {
   controlHeaders = { authorization: `Bearer ${adminLogin.access_token}`, 'x-organization-id': 'org_local_1', 'x-project-id': projectId, 'x-environment-id': environmentId, 'content-type': 'application/json' };
   await expectStatus(await request('/api/database/overview', { headers: serviceHeaders }), 403, 'data-plane service key must not enter the control plane');
   await expectStatus(await request('/api/functions', { headers: serviceHeaders }), 403, 'data-plane service key must not manage Functions');
+
+  // Cloud central: real scoped persistence and idempotency; no Docker execution.
+  const centralPath='/api/infrastructure/central';
+  await expectStatus(await request(centralPath,{headers:serviceHeaders}),403,'data-plane cannot access central');
+  const central=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'central overview');
+  assert.equal(central.executionEnabled,false);
+  assert.equal(central.externalProvisioningEnabled,false);
+  const workload={requestKey:runId+'_workload',name:'proof-app',image:'nginx@sha256:'+'a'.repeat(64),cpuMillis:500,memoryMiB:512,port:8080};
+  const reservation=await jsonRequest(centralPath+'/workloads','POST',workload,controlHeaders,201);
+  assert.equal(reservation.status,'pending_worker');
+  assert.equal((await jsonRequest(centralPath+'/workloads','POST',workload,controlHeaders)).id,reservation.id);
+  await jsonRequest(centralPath+'/workloads','POST',{...workload,memoryMiB:1024},controlHeaders,409);
+  await jsonRequest(centralPath+'/workloads','POST',{...workload,requestKey:runId+'_bad_image',image:'nginx:latest'},controlHeaders,400);
+  const pending=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'central persisted reservation');
+  assert.ok(pending.workloads.some((w:any)=>w.id===reservation.id));
+  assert.equal(pending.usage.workloads,1);
+  const workerPath=centralPath+'/workers';
+  const enrolled=await jsonRequest(workerPath,'POST',{name:'proof-worker'},controlHeaders,201);
+  const protocol='/internal/cloud-workers';
+  const workerProtocolHeaders={'content-type':'application/json'};
+  await jsonRequest(protocol+'/heartbeat','POST',{},workerProtocolHeaders,401);
+  const enrollPayload={id:enrolled.id,enrollmentToken:enrolled.enrollmentToken};
+  const enrollResults=await Promise.all([request(protocol+'/enroll',{method:'POST',headers:workerProtocolHeaders,body:JSON.stringify(enrollPayload)}),request(protocol+'/enroll',{method:'POST',headers:workerProtocolHeaders,body:JSON.stringify(enrollPayload)})]);
+  assert.deepEqual(enrollResults.map(r=>r.status).sort(),[200,401]);
+  const enrolledWorker=await body(enrollResults.find(r=>r.status===200)!);
+  const workerHeaders={...workerProtocolHeaders,authorization:'Bearer '+enrolledWorker.workerToken};
+  assert.equal((await jsonRequest(protocol+'/heartbeat','POST',{},workerHeaders)).executionEnabled,false);
+  const claims=await Promise.all([jsonRequest(protocol+'/claim','POST',{},workerHeaders),jsonRequest(protocol+'/claim','POST',{},workerHeaders)]);
+  assert.equal(claims.filter(c=>c.job).length,1);
+  const job=claims.find(c=>c.job).job;
+  assert.equal(job.id,reservation.id);
+  const qualification={id:job.id,leaseId:job.qualification_lease_id,accepted:true};
+  await jsonRequest(protocol+'/result','POST',{...qualification,leaseId:crypto.randomUUID()},workerHeaders,409);
+  assert.equal((await jsonRequest(protocol+'/result','POST',qualification,workerHeaders)).qualification_status,'qualified');
+  await jsonRequest(protocol+'/result','POST',qualification,workerHeaders,409);
+  const receipt=await jsonRequest(protocol+'/result-status','POST',{id:job.id,leaseId:job.qualification_lease_id},workerHeaders);
+  assert.equal(receipt.qualification_status,'qualified');
+  const historyPath=centralPath+'/workloads/'+reservation.id+'/attempts';
+  const history=await expectStatus(await request(historyPath,{headers:controlHeaders}),200,'durable attempt history');
+  assert.equal(history.length,1);assert.equal(history[0].state,'qualified');
+  assert.ok(!JSON.stringify(history).includes(job.qualification_lease_id));
+  await expectStatus(await request(historyPath,{headers:serviceHeaders}),403,'data-plane cannot inspect worker history');
+  const centralQualified=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'qualified reservation visible');
+  assert.equal(centralQualified.workloads.find((w:any)=>w.id===reservation.id)?.qualification_status,'qualified');
+  const workerList=await expectStatus(await request(workerPath,{headers:controlHeaders}),200,'worker inventory');
+  assert.ok(workerList.some((w:any)=>w.id===enrolled.id));
+  assert.ok(!JSON.stringify(workerList).includes(enrolledWorker.workerToken));
+  assert.ok(!JSON.stringify(workerList).includes(enrolled.enrollmentToken));
+  assert.ok(!Object.keys(workerList.find((w:any)=>w.id===enrolled.id)).some(key=>key.includes('hash')));
+  const rotatedWorker=await jsonRequest(workerPath+'/'+enrolled.id+'/rotate','POST',{},controlHeaders);
+  await jsonRequest(protocol+'/heartbeat','POST',{},workerHeaders,401);
+  const replacement=await jsonRequest(protocol+'/enroll','POST',{id:enrolled.id,enrollmentToken:rotatedWorker.enrollmentToken},workerProtocolHeaders);
+  await jsonRequest(workerPath+'/'+enrolled.id+'/revoke','POST',{},controlHeaders);
+  await jsonRequest(protocol+'/heartbeat','POST',{}, {...workerProtocolHeaders,authorization:'Bearer '+replacement.workerToken},401);
+  const cancelled=await jsonRequest(centralPath+'/workloads/'+reservation.id+'/cancel','POST',{},controlHeaders);
+  assert.equal(cancelled.status,'cancelled');
+  assert.equal((await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'released reservation')).usage.workloads,0);
+
+  // Test actual server-clock lease expiry, cross-worker fencing and environment
+  // isolation through HTTP only. No clock override, SQL mutation or short TTL.
+  if(process.env.GITHUB_ACTIONS==='true'){
+    const otherEnv=await jsonRequest('/api/projects/'+projectId+'/environments','POST',{name:'Worker isolation '+runId,type:'staging'},controlHeaders,201);
+    assert.notEqual(otherEnv.id,environmentId);
+    const otherHeaders={...controlHeaders,'x-environment-id':otherEnv.id};
+    const registrations:Array<{id:string;headers:Record<string,string>}>=[]; 
+    const reservations:Array<{id:string;headers:Record<string,string>}>=[]; 
+    const register=async(name:string,headers:Record<string,string>)=>{
+      const reg=await jsonRequest(workerPath,'POST',{name},headers,201);
+      registrations.push({id:reg.id,headers});
+      const cred=await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:reg.enrollmentToken},workerProtocolHeaders);
+      return {id:reg.id,headers:{...workerProtocolHeaders,authorization:'Bearer '+cred.workerToken}};
+    };
+    const reserve=async(suffix:string,headers:Record<string,string>)=>{
+      const row=await jsonRequest(centralPath+'/workloads','POST',{...workload,requestKey:runId+suffix,cpuMillis:250,memoryMiB:128},headers,201);
+      reservations.push({id:row.id,headers});return row;
+    };
+    const claim=async(headers:Record<string,string>)=>(await jsonRequest(protocol+'/claim','POST',{},headers)).job;
+    const result=(j:any)=>({id:j.id,leaseId:j.qualification_lease_id,accepted:true});
+    try{
+      const a=await register('lease-worker-a',controlHeaders),b=await register('lease-worker-b',controlHeaders),foreign=await register('lease-worker-foreign',otherHeaders);
+      const local=await reserve('_lease_retry',controlHeaders),remote=await reserve('_lease_foreign',otherHeaders);
+      const localOverview=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'local environment inventory');
+      assert.ok(localOverview.workloads.some((w:any)=>w.id===local.id));
+      assert.ok(!localOverview.workloads.some((w:any)=>w.id===remote.id));
+      const foreignOverview=await expectStatus(await request(centralPath,{headers:otherHeaders}),200,'foreign environment inventory');
+      assert.ok(foreignOverview.workloads.some((w:any)=>w.id===remote.id));
+      assert.ok(!foreignOverview.workloads.some((w:any)=>w.id===local.id));
+      await jsonRequest(workerPath+'/'+a.id+'/rotate','POST',{},otherHeaders,404);
+      await jsonRequest(centralPath+'/workloads/'+local.id+'/cancel','POST',{},otherHeaders,404);
+      const first=await claim(a.headers);assert.equal(first.id,local.id);
+      assert.equal(await claim(b.headers),null,'Live lease must not be stolen');
+      // Even spoofed scope headers cannot change a worker's enrolled scope.
+      const foreignJob=await claim({...foreign.headers,'x-project-id':projectId,'x-environment-id':environmentId});
+      assert.equal(foreignJob.id,remote.id);
+      await jsonRequest(protocol+'/result','POST',result(first),b.headers,409);
+      await jsonRequest(protocol+'/result','POST',result(first),foreign.headers,409);
+      await jsonRequest(protocol+'/result-status','POST',{id:first.id,leaseId:first.qualification_lease_id},foreign.headers,404);
+      await expectStatus(await request(centralPath+'/workloads/'+local.id+'/attempts',{headers:otherHeaders}),404,'foreign attempt history denied');
+      await jsonRequest(protocol+'/result','POST',result(foreignJob),a.headers,409);
+      await jsonRequest(protocol+'/result','POST',result(foreignJob),foreign.headers);
+      assert.equal(await claim(foreign.headers),null);
+      // Wait for the actual two-minute lease, then fence the expired worker.
+      const expires=Date.parse(first.qualification_lease_until);
+      assert.ok(Number.isFinite(expires)&&expires-Date.now()>90000&&expires-Date.now()<=125000);
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+1500)));
+      await jsonRequest(protocol+'/result','POST',result(first),a.headers,409);
+      const second=await claim(b.headers);assert.equal(second.id,local.id);
+      assert.notEqual(second.qualification_lease_id,first.qualification_lease_id);
+      await jsonRequest(protocol+'/result','POST',result(first),a.headers,409);
+      // Administrative rotation interrupts a live lease; a third worker claim
+      // uses a fresh fence. Revocation on attempt 3 exhausts the retry budget.
+      const rotated=await jsonRequest(workerPath+'/'+b.id+'/rotate','POST',{},controlHeaders);
+      await jsonRequest(protocol+'/result','POST',result(second),b.headers,401);
+      const replacement=await jsonRequest(protocol+'/enroll','POST',{id:b.id,enrollmentToken:rotated.enrollmentToken},workerProtocolHeaders);
+      const replacementHeaders={...workerProtocolHeaders,authorization:'Bearer '+replacement.workerToken};
+      const third=await claim(a.headers);assert.equal(third.id,local.id);
+      assert.notEqual(third.qualification_lease_id,second.qualification_lease_id);
+      await jsonRequest(protocol+'/result','POST',result(second),replacementHeaders,409);
+      await jsonRequest(workerPath+'/'+a.id+'/revoke','POST',{},controlHeaders);
+      await jsonRequest(protocol+'/result','POST',result(third),a.headers,401);
+      assert.equal(await claim(replacementHeaders),null);
+      const exhausted=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'exhausted qualification');
+      const row=exhausted.workloads.find((w:any)=>w.id===local.id);
+      assert.equal(row.qualification_status,'exhausted');assert.equal(row.qualification_attempts,3);
+      const attempts=await expectStatus(await request(centralPath+'/workloads/'+local.id+'/attempts',{headers:controlHeaders}),200,'three durable attempts');
+      assert.deepEqual(attempts.map((x:any)=>x.attempt_no),[1,2,3]);
+      assert.deepEqual(attempts.map((x:any)=>x.state),['expired','invalidated','invalidated']);
+      assert.ok(attempts.every((x:any)=>x.finished_at));
+      console.log('Real two-minute lease expiry, fresh fencing, cross-worker/environment denial, rotation and three-attempt exhaustion: PASS');
+    }finally{
+      for(const row of reservations)await jsonRequest(centralPath+'/workloads/'+row.id+'/cancel','POST',{},row.headers);
+      for(const worker of registrations)await jsonRequest(workerPath+'/'+worker.id+'/revoke','POST',{},worker.headers);
+    }
+  }
+
+  // Test the normal 15-minute enrollment issuance and the expired-token
+  // predicate against a disposable real PostgreSQL fixture, without waiting
+  // 15 minutes or introducing a test bypass in the public API.
+  if(process.env.GITHUB_ACTIONS==='true'&&process.env.BRISABASE_DISPOSABLE_ENROLLMENT_EXPIRY_TEST==='true'){
+    const reg=await jsonRequest(workerPath,'POST',{name:'expired-enrollment-proof'},controlHeaders,201);
+    try{
+      assert.equal(reg.expiresInSeconds,900);
+      assert.match(reg.id,/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+      const list=await expectStatus(await request(workerPath,{headers:controlHeaders}),200,'enrollment expiration inventory');
+      const issued=Date.parse(list.find((w:any)=>w.id===reg.id).enrollment_expires_at);
+      assert.ok(issued-Date.now()>870000&&issued-Date.now()<=905000);
+      const run=promisify(execFile);
+      const localOrigin=new URL(apiUrl);assert.equal(localOrigin.hostname,'127.0.0.1');
+      const sql="UPDATE cloud_workers SET enrollment_expires_at=now()-interval '1 second' WHERE id='"+reg.id+"' AND name='expired-enrollment-proof' AND enrolled_at IS NULL RETURNING id";
+      const changed=await run('docker',['compose','--project-name','brisabase-release-local','-f','docker-compose.local.yml','exec','-T','postgres','psql','-U','brisabase','-d','brisabase','-v','ON_ERROR_STOP=1','-tA','-c',sql],{timeout:10000});
+      assert.ok(changed.stdout.includes(reg.id),'Only the disposable enrollment fixture may be expired');
+      await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:reg.enrollmentToken},workerProtocolHeaders,401);
+      const rotated=await jsonRequest(workerPath+'/'+reg.id+'/rotate','POST',{},controlHeaders);
+      await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:reg.enrollmentToken},workerProtocolHeaders,401);
+      await jsonRequest(protocol+'/enroll','POST',{id:reg.id,enrollmentToken:rotated.enrollmentToken},workerProtocolHeaders);
+      console.log('Real 15-minute enrollment issuance, expired database fixture denied, old token fenced and rotated token accepted: PASS');
+    }finally{await jsonRequest(workerPath+'/'+reg.id+'/revoke','POST',{},controlHeaders);}
+  }
+
+  // Run the real agent CLI against the real API, on a disposable CI Docker host.
+  // No Docker socket in the API. The agent alone receives an operator allowlist.
+  if(process.env.GITHUB_ACTIONS==='true'){
+    const run=promisify(execFile);
+    const dir=mkdtempSync(join(tmpdir(),'bb-worker-e2e-'));
+    const tag='bb-worker-e2e:'+crypto.randomUUID();
+    const releaseTag='bb-worker-release:'+crypto.randomUUID(),gatewayTag='bb-worker-gateway:'+crypto.randomUUID();
+    const origin=new URL(apiUrl);
+    if(origin.hostname==='localhost')origin.hostname='127.0.0.1';
+    assert.equal(origin.hostname,'127.0.0.1');
+    const cliEnrollment=join(dir,'enrollment.json'),cliCredential=join(dir,'worker.json'),cliPolicy=join(dir,'policy.json');
+    const cliWorker=await jsonRequest(workerPath,'POST',{name:'cli-proof-worker'},controlHeaders,201);
+    const invokeAt=(target:string,command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,target,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
+    const invoke=(command:string,...args:string[])=>invokeAt(origin.origin,command,...args);
+    try{
+      writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600});
+      const occupied=join(dir,'occupied.json'),linked=join(dir,'linked.json'),unsafe=join(dir,'unsafe.json'),replay=join(dir,'replay.json');
+      writeFileSync(occupied,'preserve me',{mode:0o600});
+      symlinkSync(cliEnrollment,linked);
+      writeFileSync(unsafe,readFileSync(cliEnrollment),{mode:0o600});
+      chmodSync(unsafe,0o644);
+      await assert.rejects(()=>invoke('enroll',cliEnrollment,occupied));
+      assert.equal(readFileSync(occupied,'utf8'),'preserve me');
+      await assert.rejects(()=>invoke('enroll',linked,cliCredential));
+      await assert.rejects(()=>invoke('enroll',unsafe,cliCredential));
+      assert.equal(existsSync(cliCredential),false);
+      // All local failures occurred before the one-time token was consumed.
+      await invoke('enroll',cliEnrollment,cliCredential);
+      assert.equal(statSync(cliCredential).mode&0o777,0o600);
+      await assert.rejects(()=>invoke('enroll',cliEnrollment,replay));
+      assert.equal(existsSync(replay),false);
+      console.log('Worker enrollment output reservation, symlink/permission denial, token preservation and failed enrollment cleanup: PASS');
+      // Pin the same immutable fixture base previously qualified by the executor.
+      const base='node@sha256:752ea8a2f758c34002a0461bd9f1cee4f9a3c36d48494586f60ffce1fc708e0e';
+      await run('docker',['pull',base],{timeout:120000});
+      writeFileSync(join(dir,'Dockerfile'),['FROM '+base,'HEALTHCHECK --interval=1s --timeout=2s --retries=2 CMD ["node","-e","process.exit(0)"]','CMD ["node","-e","setInterval(()=>{},1000)"]',''].join('\n'));
+      writeFileSync(join(dir,'.dockerignore'),'**\n!Dockerfile\n!.dockerignore\n');
+      await run('docker',['build','--network','none','--tag',tag,dir],{timeout:120000});
+      const image=(await run('docker',['image','inspect','--format','{{.Id}}',tag])).stdout.trim();
+      assert.match(image,/^sha256:[a-f0-9]{64}$/);
+      // Ensure credential files are excluded from the build context.
+      writeFileSync(cliPolicy,JSON.stringify({approved:[image],policy:{count:2,cpuMillis:1000,memoryMiB:1024,reserveCpuMillis:500,reserveMemoryMiB:512}}),{mode:0o600});
+      const localSpec={...workload,requestKey:runId+'_local_fixture',image,cpuMillis:250,memoryMiB:128};
+      const localReservation=await jsonRequest(centralPath+'/workloads','POST',localSpec,controlHeaders,201);
+      await invoke('qualify-local',cliCredential,cliPolicy);
+      const qualified=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'CLI Docker qualification result');
+      assert.equal(qualified.workloads.find((w:any)=>w.id===localReservation.id)?.qualification_status,'qualified');
+      const remaining=await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+localReservation.id]);
+      assert.equal(remaining.stdout.trim(),'');
+      await jsonRequest(centralPath+'/workloads/'+localReservation.id+'/cancel','POST',{},controlHeaders);
+      const denied=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_unapproved',image:'sha256:'+'f'.repeat(64)},controlHeaders,201);
+      await invoke('qualify-local',cliCredential,cliPolicy);
+      const rejected=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'CLI allowlist rejection');
+      assert.equal(rejected.workloads.find((w:any)=>w.id===denied.id)?.qualification_status,'rejected');
+      await jsonRequest(centralPath+'/workloads/'+denied.id+'/cancel','POST',{},controlHeaders);
+      console.log('Real worker CLI, local allowlist, Docker healthcheck, cleanup and API result: PASS');
+      // Forward one genuine qualification, then drop its successful result
+      // response AFTER the real API commits. The CLI must read the receipt,
+      // not replay the result. The proxy is local, disposable and path-limited.
+      const lost=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_lost_response'},controlHeaders,201);
+      let resultPosts=0,receiptPosts=0,dropped=false;
+      const allowed=new Set(['heartbeat','claim','result','result-status'].map(x=>protocol+'/'+x));
+      const faultProxy=createServer(async(req,res)=>{
+        try{
+          if(req.method!=='POST'||!allowed.has(req.url||'')){res.writeHead(404);res.end();return;}
+          const chunks:Buffer[]=[];let bytes=0;
+          for await(const chunk of req){const b=Buffer.from(chunk);bytes+=b.length;if(bytes>65536){res.writeHead(413);res.end();return;}chunks.push(b);}
+          const reply=await fetch(origin.origin+req.url,{method:'POST',headers:{'content-type':'application/json',authorization:req.headers.authorization||''},body:Buffer.concat(chunks).toString('utf8'),signal:AbortSignal.timeout(10000),redirect:'error'});
+          const payload=await reply.text();
+          if(req.url===protocol+'/result'){resultPosts++;if(reply.ok&&!dropped){dropped=true;res.destroy();return;}}
+          if(req.url===protocol+'/result-status')receiptPosts++;
+          res.writeHead(reply.status,{'content-type':'application/json'});res.end(payload);
+        }catch{if(!res.destroyed){res.writeHead(502);res.end();}}
+      });
+      try{
+        await new Promise<void>((resolve,reject)=>{faultProxy.once('error',reject);faultProxy.listen(0,'127.0.0.1',()=>resolve());});
+        const address=faultProxy.address();
+        assert.ok(address&&typeof address!=='string');
+        const proof=await invokeAt('http://127.0.0.1:'+address.port,'qualify-local',cliCredential,cliPolicy);
+        assert.match(proof.stdout,/Committed result recovered from durable receipt/);
+        assert.equal(resultPosts,1);assert.equal(receiptPosts,1);assert.equal(dropped,true);
+        const persisted=await expectStatus(await request(centralPath+'/workloads/'+lost.id+'/attempts',{headers:controlHeaders}),200,'lost result durable history');
+        assert.equal(persisted.length,1);assert.equal(persisted[0].state,'qualified');
+        assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+lost.id])).stdout.trim(),'');
+        console.log('Real API committed result, dropped transport response, authenticated receipt and no duplicate execution: PASS');
+      }finally{
+        faultProxy.closeAllConnections();
+        await new Promise<void>(resolve=>faultProxy.close(()=>resolve()));
+        await jsonRequest(centralPath+'/workloads/'+lost.id+'/cancel','POST',{},controlHeaders);
+      }
+      // Full flow using the actual API reservation and CLI lease. Build in a
+      // separate context that contains no credential files.
+      const build=join(dir,'release-build');mkdirSync(build);
+      for(const file of ['cloud-release-fixture-service.mjs','cloud-release-fixture-gateway.mjs','cloud-scoped-gateway.mjs','cloud-mtls-health-probe.mjs'])copyFileSync(join('scripts',file),join(build,file==='cloud-mtls-health-probe.mjs'?'health-probe.mjs':file));
+      const tcpHealth=(port:number)=>'HEALTHCHECK --interval=1s --timeout=2s --retries=3 CMD ["node","-e","const s=require(\'net\').connect('+port+',\'127.0.0.1\');s.on(\'connect\',()=>process.exit(0));s.on(\'error\',()=>process.exit(1))"]';
+      writeFileSync(join(build,'Dockerfile'),['FROM '+base,'WORKDIR /app','COPY cloud-release-fixture-service.mjs ./',tcpHealth(8443),'CMD ["node","cloud-release-fixture-service.mjs"]',''].join('\n'));
+      await run('docker',['build','--network','none','--tag',releaseTag,build],{timeout:120000});
+      writeFileSync(join(build,'Dockerfile'),['FROM '+base,'WORKDIR /app','COPY cloud-release-fixture-gateway.mjs cloud-scoped-gateway.mjs health-probe.mjs ./',tcpHealth(8080),'CMD ["node","cloud-release-fixture-gateway.mjs"]',''].join('\n'));
+      await run('docker',['build','--network','none','--tag',gatewayTag,build],{timeout:120000});
+      const releaseImage=(await run('docker',['image','inspect','--format','{{.Id}}',releaseTag])).stdout.trim();
+      const gatewayImage=(await run('docker',['image','inspect','--format','{{.Id}}',gatewayTag])).stdout.trim();
+      writeFileSync(join(dir,'identity-master.key'),crypto.randomBytes(32),{mode:0o600,flag:'wx'});
+      writeFileSync(cliPolicy,JSON.stringify({approved:[releaseImage],gatewayImage,policy:{count:2,cpuMillis:1000,memoryMiB:1024,reserveCpuMillis:500,reserveMemoryMiB:512},diskPolicy:{path:dir,minFreeMiB:128}}),{mode:0o600});
+      const integrated=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_integrated_release',image:releaseImage,port:8443},controlHeaders,201);
+      try{
+        const proof=await invoke('qualify-release-local',cliCredential,cliPolicy);
+        assert.match(proof.stdout,/Release identities restored from authenticated encrypted custody: PASS/);
+        assert.match(proof.stdout,/Reserved image, generated identity, scoped gateway, mTLS promotion, data path, revocation and cleanup: PASS/);
+        const attempts=await expectStatus(await request(centralPath+'/workloads/'+integrated.id+'/attempts',{headers:controlHeaders}),200,'integrated release receipt');
+        assert.equal(attempts.length,1);assert.equal(attempts[0].state,'qualified');
+        assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
+        assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
+        console.log('Real API reservation through worker, scoped Docker release, mTLS gateway and durable receipt: PASS');
+        // Explicit authorization is required even for a qualified reservation.
+        const sessionPath=centralPath+'/workloads/'+integrated.id;
+        await jsonRequest(protocol+'/session-claim','POST',{id:crypto.randomUUID()},workerProtocolHeaders,401);
+        const session=await jsonRequest(sessionPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        const again=await jsonRequest(sessionPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        assert.equal(again.id,session.id);
+        const live=invoke('serve-release-local',cliCredential,cliPolicy,session.id);
+        // Attach a handler immediately to avoid an unhandled rejection while polling.
+        live.catch(()=>undefined);
+        try{
+          let state:any;
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'authorized lifecycle state');
+            if(state.state==='running')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'running');
+          assert.match(state.service_fingerprint,/^[a-f0-9]{64}$/);assert.match(state.gateway_fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(state.service_fingerprint,state.gateway_fingerprint);
+          const firstRenewal=Date.parse(state.last_renewed_at);
+          await assert.rejects(()=>invoke('recover-session-local',cliCredential,cliPolicy,session.id));
+          await new Promise(resolve=>setTimeout(resolve,12000));
+          state=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'renewed lifecycle state');
+          assert.equal(state.state,'running');
+          assert.ok(Date.parse(state.last_renewed_at)>firstRenewal);
+          const ids=(await run('docker',['ps','-q','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim().split('\n').filter(Boolean);
+          assert.equal(ids.length,2);
+          await jsonRequest(sessionPath+'/stop-session','POST',{},controlHeaders);
+          const result=await live;
+          assert.match(result.stdout,/Authorized lifecycle stopped with durable cleanup receipt: PASS/);
+          const stopped=await expectStatus(await request(sessionPath+'/session',{headers:controlHeaders}),200,'stopped lifecycle receipt');
+          assert.equal(stopped.state,'stopped');assert.ok(stopped.stopped_at);
+          assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+integrated.id])).stdout.trim(),'');
+          await assert.rejects(()=>invoke('serve-release-local',cliCredential,cliPolicy,session.id));
+          console.log('Explicit lifecycle authorization, sustained authenticated session, lease renewal, operator stop and durable cleanup receipt: PASS');
+        }finally{
+          await jsonRequest(sessionPath+'/stop-session','POST',{},controlHeaders);
+          await live.catch(()=>undefined);
+        }
+      }finally{await jsonRequest(centralPath+'/workloads/'+integrated.id+'/cancel','POST',{},controlHeaders);}
+      // Lose the finish request BEFORE the API commits, after successful
+      // local cleanup. Recovery must use durable proof, not restart Docker.
+      const lostFinish=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_lost_session_finish',image:releaseImage,port:8443},controlHeaders,201);
+      const finishPath=centralPath+'/workloads/'+lostFinish.id;
+      let finishLease='',finishPosts=0;
+      const lifecycleProxy=createServer(async(req,res)=>{
+        try{
+          if(req.method!=='POST'||![protocol+'/session-claim',protocol+'/session-renew',protocol+'/session-finish'].includes(req.url||'')){res.writeHead(404);res.end();return;}
+          const chunks:Buffer[]=[];let bytes=0;
+          for await(const chunk of req){const b=Buffer.from(chunk);bytes+=b.length;if(bytes>65536){res.writeHead(413);res.end();return;}chunks.push(b);}
+          const body=Buffer.concat(chunks).toString('utf8');
+          if(req.url===protocol+'/session-finish'){finishPosts++;finishLease=JSON.parse(body).leaseId;res.destroy();return;}
+          const reply=await fetch(origin.origin+req.url,{method:'POST',headers:{'content-type':'application/json',authorization:req.headers.authorization||''},body,signal:AbortSignal.timeout(10000),redirect:'error'});
+          res.writeHead(reply.status,{'content-type':'application/json'});res.end(await reply.text());
+        }catch{if(!res.destroyed){res.writeHead(502);res.end();}}
+      });
+      try{
+        await invoke('qualify-release-local',cliCredential,cliPolicy);
+        const session=await jsonRequest(finishPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        await new Promise<void>((resolve,reject)=>{lifecycleProxy.once('error',reject);lifecycleProxy.listen(0,'127.0.0.1',()=>resolve());});
+        const address=lifecycleProxy.address();assert.ok(address&&typeof address!=='string');
+        const live=invokeAt('http://127.0.0.1:'+address.port,'serve-release-local',cliCredential,cliPolicy,session.id);
+        live.catch(()=>undefined);
+        try{
+          let state:any;
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(finishPath+'/session',{headers:controlHeaders}),200,'lost finish lifecycle readiness');
+            if(state.state==='running')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'running');
+          await jsonRequest(finishPath+'/cancel','POST',{},controlHeaders);
+          await assert.rejects(()=>live);
+          assert.equal(finishPosts,1);assert.match(finishLease,/^[a-f0-9-]{36}$/);
+          assert.equal(existsSync(join(dir,'release-'+lostFinish.id)),false);
+          const receipt=join(dir,'recovered-'+lostFinish.id+'-'+finishLease+'.json');
+          assert.equal(statSync(receipt).mode&0o777,0o600);
+          assert.equal(JSON.parse(readFileSync(receipt,'utf8')).lease,finishLease);
+          assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
+          assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
+          const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'lost finish quota held');
+          assert.ok(held.usage.workloads>=1);
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(finishPath+'/session',{headers:controlHeaders}),200,'lost finish expired lease');
+            if(state.state==='recovery_required')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'recovery_required');
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 1/);
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
+          const stopped=await expectStatus(await request(finishPath+'/session',{headers:controlHeaders}),200,'lost finish recovered');
+          assert.equal(stopped.state,'stopped');assert.ok(stopped.recovered_at);
+          const released=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'lost finish quota released');
+          assert.equal(released.usage.workloads,held.usage.workloads-1);
+          console.log('Lost session finish before commit, durable local cleanup proof, fencing and quota release: PASS');
+        }finally{await jsonRequest(finishPath+'/stop-session','POST',{},controlHeaders);await live.catch(()=>undefined);}
+      }finally{
+        lifecycleProxy.closeAllConnections();
+        if(lifecycleProxy.listening)await new Promise<void>(resolve=>lifecycleProxy.close(()=>resolve()));
+        await jsonRequest(finishPath+'/cancel','POST',{},controlHeaders);
+      }
+      // Exercise crash recovery for a persistent session rather than only a
+      // specification lease. The database expiration is the recovery fence.
+      const crashSessionWork=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_session_recovery',image:releaseImage,port:8443},controlHeaders,201);
+      const crashPath=centralPath+'/workloads/'+crashSessionWork.id;
+      try{
+        await invoke('qualify-release-local',cliCredential,cliPolicy);
+        const session=await jsonRequest(crashPath+'/authorize-session','POST',{workerId:cliWorker.id},controlHeaders,201);
+        // Obtain a running session, then kill the actual child process.
+        const child=execFile(process.execPath,['scripts/cloud-worker.mjs','serve-release-local',origin.origin,cliCredential,cliPolicy,session.id],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
+        const ended=new Promise<void>((resolve)=>child.once('close',()=>resolve()));
+        try{
+          let state:any;
+          for(let i=0;i<50;i++){
+            state=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'crash session readiness');
+            if(state.state==='running')break;
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.equal(state.state,'running');
+          child.kill('SIGKILL');await ended;
+          await jsonRequest(crashPath+'/cancel','POST',{},controlHeaders);
+          const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'cancelled session still reserved');
+          assert.ok(held.usage.workloads>=1);
+          await assert.rejects(()=>invoke('recover-session-local',cliCredential,cliPolicy,session.id));
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
+          // Start the supervisor before natural expiry. It must discover
+          // and fence the session without an operator supplying its ID.
+          const supervisorLock=join(dir,'recovery-supervisor.lock');
+          mkdirSync(supervisorLock,{mode:0o700});
+          try{
+            await assert.rejects(()=>invoke('supervise-sessions-local',cliCredential,cliPolicy));
+            assert.ok(existsSync(supervisorLock));
+          }finally{rmdirSync(supervisorLock);}
+          const recovered=await invoke('supervise-sessions-local',cliCredential,cliPolicy);
+          assert.match(recovered.stdout,/Expired session fenced, recovered and durably stopped: PASS/);
+          assert.match(recovered.stdout,/Supervisor rounds: (?:[2-9]|[1-9][0-9]+); recovered sessions: 1/);
+          assert.equal(existsSync(supervisorLock),false);
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
+          const stopped=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'recovered session');
+          assert.equal(stopped.state,'stopped');assert.ok(stopped.recovered_at);
+          assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+crashSessionWork.id])).stdout.trim(),'');
+          const released=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'recovered quota released');
+          assert.equal(released.usage.workloads,held.usage.workloads-1);
+          console.log('Persistent session SIGKILL, held quota, natural expiry, server-authorized recovery, durable identities and quota release: PASS');
+        }finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');await ended;}
+      }finally{await jsonRequest(crashPath+'/cancel','POST',{},controlHeaders);}
+      // Crash with host lock held, after Docker start returned successfully.
+      // A wrong lease or missing checkpoint must never retire the lock.
+      const locked=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_locked_start',image:releaseImage,port:8443},controlHeaders,201);
+      const lockDir=join(dir,'executor.lock'),checkpointPath=join(lockDir,'completed-start.json');
+      try{
+        await assert.rejects(()=>run(process.execPath,['scripts/cloud-worker.mjs','qualify-release-local',origin.origin,cliCredential,cliPolicy],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true',BRISABASE_TEST_KILL_AFTER_DOCKER_START:'true'}}),(error:any)=>error.signal==='SIGKILL');
+        const journal=JSON.parse(readFileSync(join(dir,'release-'+locked.id,'journal.json'),'utf8'));
+        const checkpoint=readFileSync(checkpointPath);
+        assert.equal(JSON.parse(checkpoint.toString('utf8')).lease,journal.lease);
+        await jsonRequest(centralPath+'/workloads/'+locked.id+'/cancel','POST',{},controlHeaders);
+        await assert.rejects(()=>invoke('recover-release-local',cliPolicy,locked.id,crypto.randomUUID()));
+        rmSync(checkpointPath);
+        await assert.rejects(()=>invoke('recover-release-local',cliPolicy,locked.id,journal.lease));
+        assert.ok(existsSync(lockDir));
+        assert.ok((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+locked.id])).stdout.trim());
+        // Restore the exact recorded proof only in this test fixture.
+        writeFileSync(checkpointPath,checkpoint,{mode:0o600,flag:'wx'});
+        await invoke('recover-release-local',cliPolicy,locked.id,journal.lease);
+        assert.equal(existsSync(lockDir),false);
+        assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+locked.id])).stdout.trim(),'');
+        assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+locked.id])).stdout.trim(),'');
+        console.log('Actual SIGKILL with completed Docker start, ambiguous lock denial, scoped checkpoint recovery and cleanup: PASS');
+      }finally{await jsonRequest(centralPath+'/workloads/'+locked.id+'/cancel','POST',{},controlHeaders);}
+      // Actual process death after authenticated promotion, followed by an
+      // explicit recovery. Cancel in the real API first to fence the lease.
+      const interrupted=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_interrupted_release',image:releaseImage,port:8443},controlHeaders,201);
+      const groupLabel='io.brisabase.executor.qualification';
+      const foreignGroup=crypto.randomUUID();
+      let unrelated:string|undefined;
+      try{
+        await assert.rejects(()=>run(process.execPath,['scripts/cloud-worker.mjs','qualify-release-local',origin.origin,cliCredential,cliPolicy],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true',BRISABASE_TEST_KILL_RELEASE_AFTER_PROMOTION:'true'}}),(error:any)=>error.signal==='SIGKILL');
+        const journalPath=join(dir,'release-'+interrupted.id,'journal.json');
+        const journal=JSON.parse(readFileSync(journalPath,'utf8'));
+        assert.equal(journal.group,interrupted.id);assert.match(journal.lease,/^[a-f0-9-]{36}$/);
+        const leftovers=(await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim().split('\n').filter(Boolean);
+        assert.equal(leftovers.length,2);
+        // Create the foreign-group fixture only after the crash, so it cannot
+        // consume the two reserved slots while the release is starting.
+        unrelated=(await run('docker',['create','--network','none','--cpus','0.25','--memory','128m','--label',groupLabel+'='+foreignGroup,releaseImage])).stdout.trim();
+        await jsonRequest(centralPath+'/workloads/'+interrupted.id+'/cancel','POST',{},controlHeaders);
+        await assert.rejects(()=>invoke('recover-release-local',cliPolicy,interrupted.id,crypto.randomUUID()));
+        assert.equal((await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim().split('\n').length,2);
+        const recovered=await invoke('recover-release-local',cliPolicy,interrupted.id,journal.lease);
+        assert.match(recovered.stdout,/Interrupted qualification recovered/);
+        assert.equal(existsSync(journalPath),false);
+        assert.equal((await run('docker',['ps','-aq','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim(),'');
+        assert.equal((await run('docker',['network','ls','-q','--filter','label='+groupLabel+'='+interrupted.id])).stdout.trim(),'');
+        assert.equal(JSON.parse(readFileSync(join(dir,'recovered-'+interrupted.id+'-'+journal.lease+'.json'),'utf8')).containers,2);
+        assert.ok((await run('docker',['inspect','--format','{{.Id}}',unrelated])).stdout.trim()===unrelated);
+        const attempts=await expectStatus(await request(centralPath+'/workloads/'+interrupted.id+'/attempts',{headers:controlHeaders}),200,'cancelled interrupted attempt');
+        assert.equal(attempts.length,1);assert.equal(attempts[0].state,'cancelled');
+        console.log('Actual worker SIGKILL, API fencing, lease-scoped recovery, durable receipt and unrelated container preservation: PASS');
+      }finally{
+        if(unrelated)await run('docker',['rm','-f',unrelated]).catch(()=>undefined);
+        await jsonRequest(centralPath+'/workloads/'+interrupted.id+'/cancel','POST',{},controlHeaders);
+      }
+    }finally{
+      await jsonRequest(workerPath+'/'+cliWorker.id+'/revoke','POST',{},controlHeaders);
+      for(const imageTag of [tag,releaseTag,gatewayTag])await run('docker',['image','rm',imageTag]).catch(()=>undefined);
+      rmSync(dir,{recursive:true,force:true});
+    }
+  }
 
   // AUTH: signup, login/JWT, get user, refresh rotation and logout use
   // PostgreSQL session/token records and Redis-backed rate limiting.

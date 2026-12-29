@@ -65,11 +65,13 @@ async function run(): Promise<void> {
   const p50 = latencies[Math.floor(latencies.length * 0.50)] || 0;
   const p95 = latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))] || 0;
   const elapsed = performance.now() - startedAt;
+  const totalRequests = requests * rounds;
+  // Always record complete timing evidence, including failed performance gates.
+  console.log(JSON.stringify({ gate: 'load-smoke', requests: totalRequests, rounds, concurrency, failures: failures.length, p50Ms: Number(p50.toFixed(1)), p95Ms: Number(p95.toFixed(1)), p95BudgetMs, durationMs: Number(elapsed.toFixed(1)), requestsPerSecond: Number((totalRequests / (elapsed / 1000)).toFixed(1)), passed: failures.length === 0 && p95 <= p95BudgetMs }));
+  assert.equal(latencies.length, totalRequests, 'Every load request must be measured.');
   assert.deepEqual(failures.slice(0, 10), [], `${failures.length} load requests failed.`);
   assert.ok(p95 <= p95BudgetMs, `p95 ${p95.toFixed(1)}ms exceeded ${p95BudgetMs}ms budget.`);
   await json(`/api/database/tables/${table}?confirm=${encodeURIComponent(table)}`, 200, 'DELETE', undefined, control);
-  const totalRequests = requests * rounds;
-  console.log(JSON.stringify({ gate: 'load-smoke', requests: totalRequests, rounds, concurrency, failures: failures.length, p50Ms: Number(p50.toFixed(1)), p95Ms: Number(p95.toFixed(1)), durationMs: Number(elapsed.toFixed(1)), requestsPerSecond: Number((totalRequests / (elapsed / 1000)).toFixed(1)) }));
 }
 
 run().catch((error) => { console.error('Docker load smoke failed:', error); process.exit(1); });

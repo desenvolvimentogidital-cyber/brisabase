@@ -75,12 +75,20 @@ async function run(): Promise<void> {
   // Database SQL Editor proof against a real PostgreSQL tenant schema.
   const sqlCreate = await request('/api/database/sql/execute', {
     method: 'POST', headers: controlHeaders,
-    body: JSON.stringify({ query: `CREATE TABLE ${sqlTable} (id text PRIMARY KEY, note text NOT NULL);` }),
+    body: JSON.stringify({ query: `CREATE TABLE ${sqlTable} (id text PRIMARY KEY, note text NOT NULL, reference text UNIQUE);` }),
   });
   await assertStatus(sqlCreate, 200, 'scoped SQL CREATE TABLE failed');
   const sqlCreateJson = await json(sqlCreate);
   assert.equal(sqlCreateJson.rowCount, 0);
   assert.deepEqual(sqlCreateJson.columns, []);
+  const metadataResponse = await request(`/api/database/tables/${sqlTable}`, { headers: controlHeaders });
+  await assertStatus(metadataResponse, 200, 'catalog constraint metadata failed');
+  const metadata = await json(metadataResponse);
+  assert.equal(metadata.columns.find((column: any) => column.name === 'id')?.isPrimaryKey, true);
+  assert.equal(metadata.columns.find((column: any) => column.name === 'reference')?.isUnique, true);
+  assert.equal(metadata.columns.find((column: any) => column.name === 'note')?.isPrimaryKey, false);
+  assert.equal(metadata.columns.find((column: any) => column.name === 'note')?.isUnique, false);
+  assert.equal(metadata.columns.find((column: any) => column.name === 'note')?.isNullable, false);
 
   const sqlInsert = await request('/api/database/sql/execute', {
     method: 'POST', headers: controlHeaders,
@@ -99,6 +107,10 @@ async function run(): Promise<void> {
   const sqlSelectJson = await json(sqlSelect);
   assert.equal(sqlSelectJson.rows?.[0]?.note, 'created by SQL Editor');
   assert.deepEqual(sqlSelectJson.columns, ['id', 'note']);
+  const catalogRead = await request(`/rest/v1/${sqlTable}?select=id,note&order=note.desc&limit=1`, { headers });
+  await assertStatus(catalogRead, 200, 'optimized scoped REST read failed');
+  assert.deepEqual(await json(catalogRead), [{ id: 'sql-row', note: 'created by SQL Editor' }]);
+  console.log('Scoped catalog primary/unique/nullability metadata and real filtered REST read: PASS');
 
   const blockedCatalog = await request('/api/database/sql/execute', {
     method: 'POST', headers: controlHeaders,
