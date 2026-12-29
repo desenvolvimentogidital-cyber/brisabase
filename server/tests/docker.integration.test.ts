@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /*
@@ -445,16 +445,18 @@ async function run(): Promise<void> {
           assert.ok(held.usage.workloads>=1);
           await assert.rejects(()=>invoke('recover-session-local',cliCredential,cliPolicy,session.id));
           assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
-          // Natural expiration of the 20-second renewal lease.
-          for(let i=0;i<50;i++){
-            state=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'expired session');
-            if(state.state==='recovery_required')break;
-            await new Promise(resolve=>setTimeout(resolve,500));
-          }
-          assert.equal(state.state,'recovery_required');
-          const recovered=await invoke('reconcile-sessions-local',cliCredential,cliPolicy);
+          // Start the supervisor before natural expiry. It must discover
+          // and fence the session without an operator supplying its ID.
+          const supervisorLock=join(dir,'recovery-supervisor.lock');
+          mkdirSync(supervisorLock,{mode:0o700});
+          try{
+            await assert.rejects(()=>invoke('supervise-sessions-local',cliCredential,cliPolicy));
+            assert.ok(existsSync(supervisorLock));
+          }finally{rmdirSync(supervisorLock);}
+          const recovered=await invoke('supervise-sessions-local',cliCredential,cliPolicy);
           assert.match(recovered.stdout,/Expired session fenced, recovered and durably stopped: PASS/);
-          assert.match(recovered.stdout,/Reconciled sessions: 1/);
+          assert.match(recovered.stdout,/Supervisor rounds: (?:[2-9]|[1-9][0-9]+); recovered sessions: 1/);
+          assert.equal(existsSync(supervisorLock),false);
           assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
           const stopped=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'recovered session');
           assert.equal(stopped.state,'stopped');assert.ok(stopped.recovered_at);
