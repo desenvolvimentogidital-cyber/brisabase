@@ -50,6 +50,11 @@ async function invokeStorage(headers: Record<string, string>): Promise<Captured>
 async function main(): Promise<void> {
   const state = generateRandomToken(32);
   assert.equal(matchesOAuthState(state, state), true);
+  const consumeFixture = 'oauth-consume-regression:' + generateRandomToken(16);
+  await redisClient.set(consumeFixture, { marker: 'single-use' }, 60);
+  const consumed = await Promise.all([redisClient.consume<{ marker: string }>(consumeFixture), redisClient.consume<{ marker: string }>(consumeFixture)]);
+  assert.equal(consumed.filter(value => value?.marker === 'single-use').length, 1, 'OAuth state must be consumed exactly once');
+  assert.equal(await redisClient.consume(consumeFixture), null, 'Consumed OAuth state must not be reusable');
   const different = (state[0] === 'a' ? 'b' : 'a') + state.slice(1);
   assert.equal(matchesOAuthState(state, different), false);
   for (const invalid of ['', state.slice(1), state + 'a', [state], { state }, null, undefined, 42, 'g'.repeat(64)]) {

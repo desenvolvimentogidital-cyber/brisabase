@@ -6,6 +6,16 @@ assert.match(route,/ACCOUNT_LINK_REQUIRED/);assert.match(route,/oauth\/:provider
 assert.match(route,/deletePendingMfaFactors/);assert.match(route,/deleteOtherMfaFactors/);assert.match(route,/revokeUserSessionsExcept\(auth\.user\.id,auth\.payload\.session_id\)/);console.log('✓ MFA replacement and password changes preserve the current session safely');
 assert.match(route,/passwordlessResult/);assert.doesNotMatch(route,/issue\([^\n]*settings\.require_mfa/);console.log('✓ passwordless login cannot falsely assert MFA');
 const webauthn=read('server/auth/webauthn.ts');for(const token of ['data.challenge!==challenge','expectedOrigins().includes(data.origin)','timingSafeEqual(authData.subarray(0,32),expected)','flags&0x04','crypto.verify','counter<=stored.signCount'])assert.ok(webauthn.includes(token),`missing WebAuthn control: ${token}`);console.log('✓ passkeys verify challenge, origin, RP, UV, signature and counter');
+const callback=route.split('\n').find(line=>line.startsWith("realAuthRouter.get('/api/auth/oauth/:provider/callback'"));
+assert.ok(callback,'OAuth callback route must remain registered');
+assert.match(callback,/await rate\(`oauth-callback:/,'OAuth callback must use shared rate limiting');
+assert.match(callback,/redisClient\.consume<OAuthCallbackState>/,'OAuth state must be consumed atomically');
+assert.match(callback,/typeof code!==['"]string['"]/,'OAuth authorization code must be a single string');
+assert.doesNotMatch(callback,/req\.query\.mfa_code/,'MFA secrets must not be accepted in the callback URL');
+assert.match(callback,/if\(settings\.require_mfa\|\|factor\)\{return void res\.json\(/,'MFA must finish through the existing challenge or enrollment route');
+assert.match(callback,/actor\.status!==['"]active['"]/,'Inactive linking account must be rejected');
+assert.match(callback,/linkSession\.environment_id!==state\.environmentId/,'Linking session must match the environment');
+console.log('✓ OAuth callback rate limiting, one-time state, account scope and POST-only MFA');
 const oauth=read('server/auth/oauth.ts');for(const provider of ['google','github','microsoft','discord','apple'])assert.ok(oauth.includes(`case'${provider}'`));assert.match(oauth,/verifier\.verify/);console.log('✓ all five OAuth providers are implemented and Apple tokens are signature-checked');
 const migrationNames=fs.readdirSync(path.join(root,'server/db/migrations')).filter(f=>/^\d+_.*\.sql$/.test(f));const prefixes=migrationNames.map(f=>f.split('_')[0]);assert.equal(new Set(prefixes).size,prefixes.length,'migration prefixes must be unique');console.log('✓ migration sequence has unique numeric prefixes');
 console.log('AUTH PHASE 3 CONTRACT PASS');

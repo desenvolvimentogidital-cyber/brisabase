@@ -43,6 +43,19 @@ class RedisRuntime {
     else await this.requireClient().set(prefixed, payload);
   }
 
+  /** Consume a short-lived value atomically; simultaneous requests cannot replay it. */
+  public async consume<T>(key: string): Promise<T | null> {
+    const prefixed = this.key(key);
+    if (config.testMode && !this.client) {
+      const item = this.testCache.get(prefixed);
+      this.testCache.delete(prefixed);
+      if (!item || (item.expiresAt !== undefined && item.expiresAt <= Date.now())) return null;
+      return JSON.parse(item.value) as T;
+    }
+    const value = await this.requireClient().getDel(prefixed);
+    return value === null ? null : JSON.parse(String(value)) as T;
+  }
+
   public async del(key: string): Promise<void> {
     const prefixed = this.key(key);
     if (config.testMode && !this.client) { this.testCache.delete(prefixed); return; }
