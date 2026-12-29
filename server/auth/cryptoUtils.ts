@@ -71,6 +71,13 @@ export function generateRandomToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+/** Compare the 256-bit browser-bound OAuth state without string coercion. */
+export function matchesOAuthState(received: unknown, expected: unknown): boolean {
+  if (typeof received !== 'string' || typeof expected !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(received) || !/^[a-f0-9]{64}$/.test(expected)) return false;
+  return crypto.timingSafeEqual(Buffer.from(received, 'hex'), Buffer.from(expected, 'hex'));
+}
+
 /**
  * Hash token using SHA-256 for secure database lookup
  */

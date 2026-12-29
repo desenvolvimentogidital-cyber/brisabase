@@ -6,6 +6,7 @@ import { ApiGateway, type ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { db } from '../db/database';
 import { classifyFunctionRoute } from '../functions/routePlane';
 import { redisClient } from '../redis';
+import { generateRandomToken, matchesOAuthState } from '../auth/cryptoUtils';
 import { storageGateway } from '../routes/realStorage';
 
 type Captured = { statusCode: number; body?: unknown; nextCalled: boolean };
@@ -47,6 +48,14 @@ async function invokeStorage(headers: Record<string, string>): Promise<Captured>
 }
 
 async function main(): Promise<void> {
+  const state = generateRandomToken(32);
+  assert.equal(matchesOAuthState(state, state), true);
+  const different = (state[0] === 'a' ? 'b' : 'a') + state.slice(1);
+  assert.equal(matchesOAuthState(state, different), false);
+  for (const invalid of ['', state.slice(1), state + 'a', [state], { state }, null, undefined, 42, 'g'.repeat(64)]) {
+    assert.equal(matchesOAuthState(invalid, state), false, 'Malformed OAuth state must be rejected');
+    assert.equal(matchesOAuthState(state, invalid), false, 'Malformed OAuth cookie state must be rejected');
+  }
   assert.equal(roleAllows('owner', 'admin'), true);
   assert.equal(roleAllows('admin', 'billing'), true);
   assert.equal(roleAllows('developer', 'write'), true);
@@ -91,6 +100,12 @@ async function main(): Promise<void> {
   const targetEnvironment = db.getEnvironmentsByProject(targetProjectId).find((environment) => environment.type === 'production');
   assert.ok(sourceEnvironment && targetEnvironment, 'The isolated fixture must include production environments for both projects.');
   const serviceKey = db.createApiKey(sourceProjectId, { name: 'scope-regression', type: 'service', environment_id: sourceEnvironment.id });
+  const identity = db.findApiKeyByRawKey(serviceKey.fullSecretKey);
+  assert.ok(identity, 'Valid service credential must resolve its authorization identity');
+  assert.equal(identity.project_id, sourceProjectId);
+  assert.equal(identity.environment_id, sourceEnvironment.id);
+  assert.equal(Object.hasOwn(identity, 'key_hash'), false, 'Authorization identity must never include the credential verifier');
+  assert.equal(JSON.stringify(identity).includes(serviceKey.fullSecretKey), false, 'Authorization identity must never include the bearer credential');
   const apiKeyScopeMismatch = await invokeDataPlane({
     apikey: serviceKey.fullSecretKey,
     'x-project-id': targetProjectId,
