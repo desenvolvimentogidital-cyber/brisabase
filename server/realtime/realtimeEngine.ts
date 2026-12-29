@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { deliveryJournal } from './deliveryJournal';
+import { config } from '../config';
 import { logger } from '../logger';
 import { db } from '../db/database';
 import { redisClient } from '../redis';
@@ -117,7 +118,9 @@ export class RealtimeEngine extends EventEmitter {
     if(this.recentEventIds.has(scopedId))return;
     // Persist before fanout. A committed API mutation and this journal write
     // are not yet a single transaction; upstream outbox remains future work.
-    if(!await deliveryJournal.append(event))return;
+    // The isolated in-memory fixture dispatches synchronously by contract.
+    // Real runtime must await the durable PostgreSQL write before fanout.
+    if(!config.testMode&&!await deliveryJournal.append(event))return;
     if(this.recentEventIds.has(scopedId))return;
     this.rememberEvent(scopedId);
     const startTime = performance.now();

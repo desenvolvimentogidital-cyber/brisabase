@@ -21,13 +21,27 @@ async function main(){
     for(const {request} of clients)await request({type:'join',channel:'private:service:recovery'},m=>m.type==='joined');
     const {request}=clients[0],channel='private:service:recovery';
     await request({type:'subscribe',channel,schema:'public',table:f.table,event:'*',durable:true,cursor:'0'},m=>m.type==='subscribed');
-    const batch=await request({type:'replay',channel,cursor:'0'},m=>m.type==='replay_batch');
-    const again=await request({type:'replay',channel,cursor:'0'},m=>m.type==='replay_batch');
-    assert.deepEqual(again.payload,batch.payload);
-    assert.ok(batch.payload.events.some((m:any)=>m.payload.new?.id==='replay-before-restart'));
-    await request({type:'ack',channel,cursor:batch.payload.cursor},m=>m.type==='acked');
-    const next=await request({type:'replay',channel,cursor:batch.payload.cursor},m=>m.type==='replay_batch');
-    assert.ok(!next.payload.events.some((m:any)=>m.payload.new?.id==='replay-before-restart'));
+    // A journal page can contain unrelated events in the same environment.
+    // Walk pages to exhaustion without assuming a particular fixture order.
+    let cursor='0',seen=0;
+    const ids=new Set<string>();
+    for(let page=0;page<=1250;page++){
+      const batch=await request({type:'replay',channel,cursor},m=>m.type==='replay_batch');
+      const again=await request({type:'replay',channel,cursor},m=>m.type==='replay_batch');
+      assert.deepEqual(again.payload,batch.payload,'An unacknowledged batch must be repeatable.');
+      for(const event of batch.payload.events){
+        assert.ok(!ids.has(event.eventId),'Acknowledged events must not reappear.');
+        ids.add(event.eventId);
+        if(event.payload.new?.id==='replay-before-restart')seen++;
+      }
+      const next=String(batch.payload.cursor);
+      assert.ok(BigInt(next)>=BigInt(cursor));
+      await request({type:'ack',channel,cursor:next},m=>m.type==='acked');
+      if(next===cursor)break;
+      cursor=next;
+      assert.ok(page<1250,'Replay exceeded the bounded journal.');
+    }
+    assert.equal(seen,1,'The persisted pre-restart event must be delivered exactly once across acknowledged pages.');
     console.log('Realtime durable replay: 12 concurrent connections, persisted event after restart, repeat before ACK and no replay after ACK: PASS');
   }finally{for(const ws of sockets)ws.terminate();}
 }
