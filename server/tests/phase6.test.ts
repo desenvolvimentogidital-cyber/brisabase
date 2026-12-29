@@ -132,6 +132,20 @@ export async function runPhase6Tests() {
         expect(denied, 'Local adapter must reject unsafe path: ' + unsafe);
       }
       expect((await fs.readdir(outside)).length === 0, 'Local adapter must not create files or directories outside its root');
+      // Existing links must not allow reads or writes of another file.
+      const sentinel = path.join(outside, 'sentinel.bin');
+      await fs.writeFile(sentinel, 'unchanged');
+      await fs.link(sentinel, path.join(tempDir, 'hardlink.bin'));
+      await adapter.putObject('safe/source.bin', Buffer.from('source'), 'application/octet-stream');
+      await assert.rejects(adapter.putObject('hardlink.bin', Buffer.from('denied'), 'application/octet-stream'));
+      await assert.rejects(adapter.getObject('hardlink.bin'));
+      await assert.rejects(adapter.copyObject('safe/source.bin', 'hardlink.bin'));
+      await assert.rejects(adapter.moveObject('safe/source.bin', 'linked/escape.bin'));
+      expect((await fs.readFile(sentinel, 'utf8')) === 'unchanged', 'External file must remain unchanged');
+      expect((await adapter.getObject('safe/source.bin'))?.toString() === 'source', 'Rejected move must preserve source');
+      expect(!(await adapter.listObjects('')).includes('hardlink.bin'), 'Unsafe links must not be listed');
+      await adapter.putObject('root.bin', Buffer.from('root'), 'application/octet-stream');
+      expect((await adapter.getObject('root.bin'))?.toString() === 'root', 'Root-level legitimate uploads must still work');
     } finally { await fs.rm(outside, { recursive: true, force: true }); }
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });

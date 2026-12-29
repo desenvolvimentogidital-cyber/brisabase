@@ -34,7 +34,7 @@ export class LocalStorageAdapter implements StorageAdapter {
     for (const segment of segments) {
       current = path.join(current, segment);
       const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-      if (stat?.isSymbolicLink()) throw new Error('Symlink storage path denied.');
+      if (stat?.isSymbolicLink() || (stat?.isFile() && stat.nlink !== 1) || (stat && !stat.isDirectory() && !stat.isFile())) throw new Error('Unsafe storage path denied.');
     }
     return resolved;
   }
@@ -43,9 +43,14 @@ export class LocalStorageAdapter implements StorageAdapter {
     if (!Buffer.isBuffer(data) || typeof storageKey !== 'string' || typeof _mimeType !== 'string') throw new Error('Invalid binary storage input.');
     const fullPath = this.resolveKey(storageKey);
     if (fullPath === this.rootDir) throw new Error('Invalid storage object path.');
-    const parent = path.dirname(fullPath);
-    if (parent !== this.rootDir && !parent.startsWith(this.rootDir + path.sep)) throw new Error('Invalid storage directory.');
-    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const root = this.rootDir;
+    const parent = path.resolve(path.dirname(fullPath));
+    if (parent !== root) {
+      const relative = path.relative(root, parent);
+      if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('Invalid storage directory.');
+      if (!parent.startsWith(root + path.sep)) throw new Error('Invalid storage directory.');
+      fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    }
     if (fs.realpathSync(parent) !== parent) throw new Error('Symlink storage directory denied.');
     if (!fullPath.startsWith(this.rootDir + path.sep)) throw new Error('Invalid storage object path.');
     const fd = fs.openSync(fullPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
@@ -117,9 +122,10 @@ export class LocalStorageAdapter implements StorageAdapter {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
       for (const entry of entries) {
         const fullPath = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
           walk(fullPath);
-        } else {
+        } else if (entry.isFile() && fs.lstatSync(fullPath).nlink === 1) {
           results.push(path.relative(this.rootDir, fullPath).replace(/\\/g, '/'));
         }
       }
