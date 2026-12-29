@@ -160,6 +160,11 @@ async function runContract(): Promise<void> {
   const bucketName='multipart-'+run;
   await json('/api/storage/buckets',201,'POST',{name:bucketName,fileSizeLimit:20*1024*1024},scopeA);
   await json('/api/security/policies',201,'POST',{name:'Multipart proof',resourceType:'storage',resource:bucketName+'/*',operation:'*',condition:'true'},scopeA);
+  for (const malformed of [12, true, ['invalid'], {length:32}]) {
+    const rejected=await json(`/api/storage/buckets/${bucketName}/upload`,400,'POST',{base64:malformed},{...scopeA,'x-storage-path':'invalid-type.bin'});
+    assert.equal(rejected.error.code,'INVALID_INPUT');
+  }
+  await expect(`/api/storage/buckets/${bucketName}/download/invalid-type.bin`,404,{headers:scopeA});
   const mp=await json(`/api/storage/buckets/${bucketName}/multipart`,201,'POST',{path:'large.bin',mimeType:'application/octet-stream'},scopeA);
   const mpPath=`/api/storage/multipart/${mp.id}`;
   const first=Buffer.alloc(6*1024*1024,17),second=Buffer.alloc(6*1024*1024,29);

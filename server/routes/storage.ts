@@ -199,7 +199,7 @@ function parseMultipart(body: Buffer, contentType: string): { path?: string; mim
   const boundary = /boundary=([^;]+)/i.exec(contentType)?.[1]?.replace(/^"|"$/g, '');
   if (!boundary) return {};
   const chunks = body.toString('latin1').split(`--${boundary}`);
-  const fields: Record<string, string> = {};
+  const fields: Record<string, string> = Object.create(null);
   let data: Buffer | undefined;
   let mimeType: string | undefined;
   for (const chunk of chunks) {
@@ -238,12 +238,23 @@ async function uploadFromRequest(req: StorageRequest, res: Response, bucket: str
     const rawMetadata = req.headers['x-storage-metadata'];
     try { metadata = rawMetadata ? JSON.parse(String(rawMetadata)) : undefined; } catch { return void sendError(res, 'INVALID_METADATA', 'x-storage-metadata must contain JSON.'); }
   } else if (req.body && typeof req.body === 'object') {
-    path = path || req.body.path;
-    mimeType = req.body.mimeType || mimeType;
+    const bodyPath: unknown = req.body.path;
+    const bodyMime: unknown = req.body.mimeType;
+    const base64: unknown = req.body.base64;
+    const bytes: unknown = req.body.data;
+    if ((bodyPath !== undefined && typeof bodyPath !== 'string') || (bodyMime !== undefined && typeof bodyMime !== 'string')) return void sendError(res, 'INVALID_INPUT', 'Invalid upload path or MIME type.');
+    path = path || (typeof bodyPath === 'string' ? bodyPath : undefined);
+    mimeType = typeof bodyMime === 'string' && bodyMime ? bodyMime : mimeType;
     metadata = req.body.metadata;
-    data = req.body.base64 ? Buffer.from(req.body.base64, 'base64') : req.body.data ? Buffer.from(req.body.data) : undefined;
+    if (base64 !== undefined) {
+      if (typeof base64 !== 'string') return void sendError(res, 'INVALID_INPUT', 'Base64 content must be a string.');
+      data = Buffer.from(base64, 'base64');
+    } else if (typeof bytes === 'string') data = Buffer.from(bytes);
+    else if (Array.isArray(bytes) && bytes.every(value => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255)) data = Buffer.from(bytes);
+    else if (bytes !== undefined) return void sendError(res, 'INVALID_INPUT', 'Content must be a string or byte array.');
   }
-  if (!path || !data) return void sendError(res, 'INVALID_INPUT', 'A file path and file content are required.');
+  if (typeof bucket !== 'string' || typeof path !== 'string' || !path || typeof mimeType !== 'string' || !Buffer.isBuffer(data)) return void sendError(res, 'INVALID_INPUT', 'A valid file path and file content are required.');
+  if (metadata !== undefined && (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata))) return void sendError(res, 'INVALID_METADATA', 'Metadata must be an object.');
   const result = await storageEngine.uploadObject(context(req), bucket, path, data, mimeType, {
     metadata,
     cacheControl: req.headers['cache-control'] as string | undefined,

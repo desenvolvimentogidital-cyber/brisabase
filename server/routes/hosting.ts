@@ -46,6 +46,11 @@ hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/start',asyn
 hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentId/files', raw({type:'application/octet-stream',limit:'10mb'}), async(req,res)=>{
   try {
     const content: unknown = req.body;
+    const siteId: unknown = req.params.siteId;
+    const deploymentId: unknown = req.params.deploymentId;
+    if (typeof siteId !== 'string' || !siteId || typeof deploymentId !== 'string' || !deploymentId) {
+      return res.status(400).json({error:{code:'INVALID_UPLOAD_SCOPE',message:'Valid site and deployment identifiers are required.'}});
+    }
     const filePath = req.query.path;
     const mime = req.headers['x-file-mime'];
     const cacheControl = req.headers['x-cache-control'];
@@ -58,7 +63,7 @@ hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentI
     if ((mime !== undefined && typeof mime !== 'string') || (cacheControl !== undefined && typeof cacheControl !== 'string')) {
       return res.status(400).json({error:{code:'INVALID_UPLOAD_HEADERS',message:'Upload headers must be strings.'}});
     }
-    return res.status(201).json(await hostingEngine.uploadDeploymentFile(context(req),req.params.siteId,req.params.deploymentId,filePath,content,typeof mime === 'string' ? mime : undefined,typeof cacheControl === 'string' ? cacheControl : undefined));
+    return res.status(201).json(await hostingEngine.uploadDeploymentFile(context(req),siteId,deploymentId,filePath,content,typeof mime === 'string' ? mime : undefined,typeof cacheControl === 'string' ? cacheControl : undefined));
   } catch(e) {return fail(res,e);}
 });
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/finalize',async(req,res)=>{try{return res.json(await hostingEngine.finalizeDeployment(context(req),req.params.siteId,req.params.deploymentId,req.body?.activate!==false));}catch(e){return fail(res,e);}});

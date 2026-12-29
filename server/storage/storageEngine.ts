@@ -436,6 +436,10 @@ export class StorageEngine {
     options: StorageUploadOptions = {},
   ): Promise<{ success: boolean; data?: StorageObjectDef; error?: { code: string; message: string } }> {
     try {
+      if (typeof bucketName !== 'string' || typeof filePath !== 'string' || typeof mimeType !== 'string' || !Buffer.isBuffer(data)) {
+        return { success: false, error: { code: 'INVALID_INPUT', message: 'Invalid storage upload parameter types.' } };
+      }
+      const fileSize = Buffer.byteLength(data);
       const normalizedPath = StoragePathUtils.normalizePath(filePath);
       if (!normalizedPath) {
         return { success: false, error: { code: 'INVALID_PATH', message: 'Caminho inválido para upload.' } };
@@ -466,7 +470,7 @@ export class StorageEngine {
       }
 
       // Size validation
-      const sizeCheck = StoragePermissionEngine.validateFileSize(bucket.fileSizeLimit, data.length);
+      const sizeCheck = StoragePermissionEngine.validateFileSize(bucket.fileSizeLimit, fileSize);
       if (!sizeCheck.allowed) {
         return { success: false, error: { code: 'FILE_TOO_LARGE', message: sizeCheck.reason || 'Arquivo excede o limite permitido.' } };
       }
@@ -501,7 +505,7 @@ export class StorageEngine {
         name: StoragePathUtils.getFileName(normalizedPath),
         extension: StoragePathUtils.getExtension(normalizedPath),
         mimeType,
-        size: data.length,
+        size: fileSize,
         etag: putResult.etag,
         checksum: createHash('sha256').update(data).digest('hex'),
         storageKey,
@@ -525,14 +529,14 @@ export class StorageEngine {
 
       // Update bucket stats
       if (existingObj) {
-        bucket.sizeBytes = Math.max(0, bucket.sizeBytes - existingObj.size + data.length);
+        bucket.sizeBytes = Math.max(0, bucket.sizeBytes - existingObj.size + fileSize);
       } else {
         bucket.fileCount += 1;
-        bucket.sizeBytes += data.length;
+        bucket.sizeBytes += fileSize;
       }
       bucket.updatedAt = now;
       this.buckets.set(bucket.id, bucket);
-      this.incrementUsage(ctx, 'upload', data.length);
+      this.incrementUsage(ctx, 'upload', fileSize);
 
       db.logAudit({
         organization_id: ctx.organizationId,
@@ -542,7 +546,7 @@ export class StorageEngine {
         action: existingObj ? 'storage.file_updated' : 'storage.file_uploaded',
         resource_type: 'object',
         resource_id: object.id,
-        metadata: { bucket: bucket.name, path: normalizedPath, size: data.length, checksum: object.checksum, requestId: ctx.requestId },
+        metadata: { bucket: bucket.name, path: normalizedPath, size: fileSize, checksum: object.checksum, requestId: ctx.requestId },
         ip_address: ctx.ip,
         user_agent: ctx.userAgent,
       });
