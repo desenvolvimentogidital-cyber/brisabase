@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { config } from '../config';
+import { apiKeyDigest, previousApiKeyDigests, legacyApiKeyDigest, validApiKeyInput } from '../auth/apiKeyDigest';
 import { logger } from '../logger';
 import { observability } from '../observability';
 
@@ -96,7 +97,7 @@ export interface AuditLogRow {
 }
 
 export function hashApiKey(secretKey: string): string {
-  return crypto.createHash('sha256').update(secretKey).digest('hex');
+  return apiKeyDigest(secretKey);
 }
 
 class DatabaseEngine {
@@ -393,8 +394,8 @@ class DatabaseEngine {
     });
 
     // Auto-create initial API keys
-    const rawPublic = `bb_pub_${project.slug}_${Math.random().toString(36).substring(2, 10)}`;
-    const rawSecret = `bb_sec_${project.slug}_${Math.random().toString(36).substring(2, 10)}`;
+    const rawPublic = `bb_pub_${crypto.randomBytes(24).toString('base64url')}`;
+    const rawSecret = `bb_sec_${crypto.randomBytes(24).toString('base64url')}`;
 
     const pubKey: ApiKeyRow = {
       id: `key_${project.id}_pub`,
@@ -523,15 +524,22 @@ class DatabaseEngine {
   }
 
   public findApiKeyByRawKey(rawKey: string): ApiKeyRow | undefined {
+    if (!validApiKeyInput(rawKey)) return undefined;
     const hash = hashApiKey(rawKey);
-    return Array.from(this.apiKeysMap.values()).find((k) => k.key_hash === hash && !k.revoked_at);
+    const active = (k: ApiKeyRow) => !k.revoked_at && (!k.expires_at || Date.parse(k.expires_at) > Date.now());
+    const current = Array.from(this.apiKeysMap.values()).find(k => k.key_hash === hash && active(k));
+    if (current) return current;
+    const candidates = [...previousApiKeyDigests(rawKey), legacyApiKeyDigest(rawKey)];
+    const old = Array.from(this.apiKeysMap.values()).find(k => candidates.includes(k.key_hash) && active(k));
+    if (old) { old.key_hash = hash; this.apiKeysMap.set(old.id, old); }
+    return old;
   }
 
   public createApiKey(projectId: string, data: { name: string; type: 'public' | 'secret' | 'service'; environment_id?: string }): { apiKey: ApiKeyRow; fullSecretKey: string } {
     const proj = this.getProjectById(projectId);
     const pid = proj ? proj.id : projectId;
     const prefix = data.type === 'public' ? 'bb_pub_' : data.type === 'service' ? 'bb_srv_' : 'bb_sec_';
-    const randomBody = crypto.randomBytes(16).toString('hex');
+    const randomBody = crypto.randomBytes(24).toString('base64url');
     const fullSecretKey = `${prefix}${randomBody}`;
 
     const apiKey: ApiKeyRow = {

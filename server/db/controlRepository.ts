@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { postgres } from './postgres';
+import { apiKeyDigest, previousApiKeyDigests, legacyApiKeyDigest, validApiKeyInput } from '../auth/apiKeyDigest';
 import { ApiKeyRow, AuditLogRow, EnvironmentRow, OrganizationMemberRow, OrganizationRow, ProjectRow, ProjectSettingRow, UserRow } from './database';
 
 const now = () => new Date().toISOString();
@@ -82,10 +83,26 @@ export class ControlRepository {
   public async createEnvironment(projectId: string, data: { name: string; type: EnvironmentRow['type'] }): Promise<EnvironmentRow> { const record: EnvironmentRow = { id: `env_${projectId}_${data.type}_${crypto.randomUUID().slice(0, 8)}`, project_id: projectId, name: data.name, slug: data.type, type: data.type, status: 'active', created_at: now(), updated_at: now() }; return (await postgres.query<EnvironmentRow>('INSERT INTO project_environments(id,project_id,name,slug,type,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [record.id,record.project_id,record.name,record.slug,record.type,record.status,record.created_at,record.updated_at]))[0]; }
   public async updateEnvironment(environmentId: string, updates: Partial<Pick<EnvironmentRow, 'name' | 'status'>>): Promise<EnvironmentRow | null> { const current = await this.getEnvironment(environmentId); if (!current) return null; return (await postgres.query<EnvironmentRow>('UPDATE project_environments SET name=$2,status=$3,updated_at=$4 WHERE id=$1 RETURNING *', [environmentId,updates.name ?? current.name,updates.status ?? current.status,now()]))[0] || null; }
 
-  public async findApiKeyByRawKey(rawKey: string): Promise<ApiKeyRow | null> { const hash = crypto.createHash('sha256').update(rawKey).digest('hex'); return (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE key_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [hash]))[0] || null; }
+  public async findApiKeyByRawKey(rawKey: string): Promise<ApiKeyRow | null> {
+    if (!validApiKeyInput(rawKey)) return null;
+    const current = apiKeyDigest(rawKey);
+    const active = 'revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())';
+    const find = async (digest: string) => (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE key_hash=$1 AND ' + active, [digest]))[0] || null;
+    const currentRow = await find(current);
+    if (currentRow) return currentRow;
+    for (const candidate of [...previousApiKeyDigests(rawKey), legacyApiKeyDigest(rawKey)]) {
+      const old = await find(candidate);
+      if (!old) continue;
+      const migrated = (await postgres.query<ApiKeyRow>('UPDATE api_keys SET key_hash=$1 WHERE id=$2 AND key_hash=$3 AND ' + active + ' RETURNING *', [current, old.id, candidate]))[0];
+      if (migrated) return migrated;
+      // Concurrent rotation is safe; a concurrent revocation remains denied.
+      return (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE id=$1 AND key_hash=$2 AND ' + active, [old.id, current]))[0] || null;
+    }
+    return null;
+  }
   public async getApiKey(keyId: string): Promise<ApiKeyRow | null> { return (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE id=$1', [keyId]))[0] || null; }
   public async listApiKeys(projectId: string): Promise<ApiKeyRow[]> { return postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE project_id=$1 ORDER BY created_at DESC', [projectId]); }
-  public async createApiKey(projectId: string, data: { name: string; type: ApiKeyRow['type']; environment_id?: string }): Promise<{ apiKey: ApiKeyRow; fullSecretKey: string }> { const raw = `bb_${data.type === 'public' ? 'pub' : data.type === 'service' ? 'srv' : 'sec'}_${crypto.randomBytes(24).toString('base64url')}`; const record: ApiKeyRow = { id: id('key'), project_id: projectId, environment_id: data.environment_id, name: data.name, type: data.type, key_prefix: raw.slice(0, 7), key_hash: crypto.createHash('sha256').update(raw).digest('hex'), created_at: now() }; const apiKey = (await postgres.query<ApiKeyRow>('INSERT INTO api_keys(id,project_id,environment_id,name,type,key_prefix,key_hash,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [record.id,record.project_id,record.environment_id || null,record.name,record.type,record.key_prefix,record.key_hash,record.created_at]))[0]; return { apiKey, fullSecretKey: raw }; }
+  public async createApiKey(projectId: string, data: { name: string; type: ApiKeyRow['type']; environment_id?: string }): Promise<{ apiKey: ApiKeyRow; fullSecretKey: string }> { const raw = `bb_${data.type === 'public' ? 'pub' : data.type === 'service' ? 'srv' : 'sec'}_${crypto.randomBytes(24).toString('base64url')}`; const record: ApiKeyRow = { id: id('key'), project_id: projectId, environment_id: data.environment_id, name: data.name, type: data.type, key_prefix: raw.slice(0, 7), key_hash: apiKeyDigest(raw), created_at: now() }; const apiKey = (await postgres.query<ApiKeyRow>('INSERT INTO api_keys(id,project_id,environment_id,name,type,key_prefix,key_hash,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [record.id,record.project_id,record.environment_id || null,record.name,record.type,record.key_prefix,record.key_hash,record.created_at]))[0]; return { apiKey, fullSecretKey: raw }; }
   public async revokeApiKey(keyId: string): Promise<boolean> { const rows = await postgres.query<{ id: string }>('UPDATE api_keys SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING id', [keyId]); return rows.length > 0; }
   public async deleteApiKey(keyId: string): Promise<boolean> { const rows = await postgres.query<{ id: string }>('DELETE FROM api_keys WHERE id=$1 RETURNING id', [keyId]); return rows.length > 0; }
 

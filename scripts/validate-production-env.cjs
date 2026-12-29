@@ -192,7 +192,7 @@ if (billingProvider === 'paddle') {
 }
 
 if (env.COOKIE_SECURE !== 'true' || env.COOKIE_HTTP_ONLY !== 'true' || !['lax', 'strict', 'none'].includes(env.COOKIE_SAME_SITE || 'lax')) failures.push('Production cookies require COOKIE_SECURE=true, COOKIE_HTTP_ONLY=true, and a valid COOKIE_SAME_SITE value');
-if (env.API_KEY_HASH_ALGORITHM && env.API_KEY_HASH_ALGORITHM.toLowerCase() !== 'sha256') failures.push('API_KEY_HASH_ALGORITHM must be sha256');
+if (env.API_KEY_HASH_ALGORITHM && !['hmac-sha256', 'sha256'].includes(env.API_KEY_HASH_ALGORITHM.toLowerCase())) failures.push('API_KEY_HASH_ALGORITHM must be hmac-sha256 (sha256 is a legacy configuration alias)');
 
 const database = postgresConnection('DATABASE_URL', env.DATABASE_URL);
 if (database && weak(decodeURIComponent(database.password), 16)) failures.push('DATABASE_URL password must be at least 16 bytes and must not use a placeholder or default');

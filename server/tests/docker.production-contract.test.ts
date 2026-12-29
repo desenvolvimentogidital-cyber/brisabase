@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {writeFile} from 'node:fs/promises';
+import {writeRestartFixture} from './restartFixture';
 import {createClient} from '../../developer/sdk/client';
 import {WebSocket} from 'ws';
 
@@ -131,6 +131,9 @@ async function runContract(): Promise<void> {
 
   const keyA = await json(`/api/projects/${projectA.id}/api-keys`, 201, 'POST', { name: 'Contract A service', type: 'service', environment_id: environmentA.id }, scopeA);
   const keyB = await json(`/api/projects/${projectB.id}/api-keys`, 201, 'POST', { name: 'Contract B service', type: 'service', environment_id: environmentB.id }, scopeB);
+  assert.equal(keyA.apiKey.key_hash,undefined,'API response must not disclose stored digest');
+  const keysA=await json(`/api/projects/${projectA.id}/api-keys`,200,'GET',undefined,scopeA);
+  assert.ok(keysA.every((key:any)=>key.key_hash===undefined),'API key listing must not disclose digests');
   await json('/api/projects', 403, 'GET', undefined, { apikey: keyA.fullSecretKey, 'x-project-id': projectA.id, 'x-environment-id': environmentA.id });
   await json('/api/projects', 403, 'GET', undefined, { apikey: keyB.fullSecretKey, 'x-project-id': projectB.id, 'x-environment-id': environmentB.id });
   await json(`/rest/v1/${table}?select=id`, 401, 'GET', undefined, { apikey: keyA.fullSecretKey, 'x-project-id': projectB.id, 'x-environment-id': environmentB.id });
@@ -239,7 +242,7 @@ async function runContract(): Promise<void> {
     assert.equal(validUpload.path,'index.html');
     assert.equal(validUpload.size,Buffer.byteLength('<!doctype html><title>Contract</title>'));
     console.log('Hosting binary upload: malformed body and path denied, valid upload accepted: PASS');
-    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
+    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
 

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readRestartFixture} from './restartFixture';
 import {WebSocket} from 'ws';
 async function main(){
   const base=String(process.env.BRISABASE_API_URL||'');assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
-  const f=JSON.parse(await readFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!,'utf8'));
+  const f=await readRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!);
   const sockets:WebSocket[]=[];
   async function connect(){
     const ws=new WebSocket(base.replace(/^http/,'ws')+'/realtime/v1/websocket');sockets.push(ws);

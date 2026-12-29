@@ -4,13 +4,16 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { StorageAdapter } from './storageAdapter';
 import { logger } from '../logger';
+import { config } from '../config';
 
 export class LocalStorageAdapter implements StorageAdapter {
   private rootDir: string;
 
   constructor(storageDir?: string) {
+    if (!config.testMode) throw new Error('Local filesystem adapter is restricted to isolated tests.');
     this.rootDir = storageDir || path.join(process.cwd(), 'server', 'storage', 'data');
-    fs.mkdirSync(this.rootDir, { recursive: true });
+    fs.mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
+    this.rootDir = fs.realpathSync(this.rootDir);
     logger.info(`Local Storage Adapter initialized at ${this.rootDir}`);
   }
 
@@ -26,9 +29,20 @@ export class LocalStorageAdapter implements StorageAdapter {
   }
 
   public async putObject(storageKey: string, data: Buffer, _mimeType: string): Promise<{ etag?: string }> {
+    if (!Buffer.isBuffer(data) || typeof storageKey !== 'string' || typeof _mimeType !== 'string') throw new Error('Invalid binary storage input.');
     const fullPath = this.resolveKey(storageKey);
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    fs.writeFileSync(fullPath, data);
+    if (fullPath === this.rootDir) throw new Error('Invalid storage object path.');
+    const parent = path.dirname(fullPath);
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    if (fs.realpathSync(parent) !== parent) throw new Error('Symlink storage directory denied.');
+    const fd = fs.openSync(fullPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+    try {
+      const info = fs.fstatSync(fd);
+      if (!info.isFile() || info.nlink !== 1) throw new Error('Storage object must be a regular private file.');
+      fs.fchmodSync(fd, 0o600);
+      fs.ftruncateSync(fd, 0);
+      fs.writeFileSync(fd, data);
+    } finally { fs.closeSync(fd); }
     const etag = crypto.createHash('md5').update(data).digest('hex');
     return { etag };
   }

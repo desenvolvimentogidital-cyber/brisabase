@@ -1,4 +1,5 @@
 import { db, hashApiKey } from '../db/database';
+import { legacyApiKeyDigest } from '../auth/apiKeyDigest';
 import { validateEmail, validateProjectName, validateSlug, ValidationError } from '../validators';
 
 function assert(condition: boolean, message: string) {
@@ -36,7 +37,14 @@ export async function runPhase1Tests() {
 
   assert(!!keyResult.fullSecretKey, 'Chave secreta completa deve ser retornada no momento da criação');
   assert(keyResult.apiKey.key_hash !== keyResult.fullSecretKey, 'A chave NÃO deve ser armazenada em texto puro');
-  assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'Hash SHA-256 deve ser armazenado corretamente');
+  assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'HMAC deve ser armazenado corretamente');
+  assert(/^hmac-v1\\$[a-f0-9]{64}$/.test(keyResult.apiKey.key_hash), 'Digest versionado obrigatório');
+  assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.id === keyResult.apiKey.id, 'Chave nova deve autenticar');
+  keyResult.apiKey.key_hash = legacyApiKeyDigest(keyResult.fullSecretKey);
+  assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve autenticar e migrar');
+  assert(!db.findApiKeyByRawKey(keyResult.fullSecretKey + 'x'), 'Chave incorreta deve ser negada');
+  db.revokeApiKey(keyResult.apiKey.id);
+  assert(!db.findApiKeyByRawKey(keyResult.fullSecretKey), 'Chave revogada deve ser negada');
   console.log('✅ Teste 3: Segurança de API Keys (Segredo mostrado 1 vez e salvo apenas HASH) validado.');
 
   // Test 4: Member Management

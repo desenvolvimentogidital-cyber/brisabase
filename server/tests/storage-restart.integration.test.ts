@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {readRestartFixture} from './restartFixture';
 import {createClient,BrisaBaseError} from '../../developer/sdk/client';
 
 async function main(){
   const base=String(process.env.BRISABASE_API_URL||'');
   assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
-  const fixture=JSON.parse(await readFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!,'utf8'));
+  const fixture=await readRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!);
   const sdk=createClient({url:base,projectId:fixture.projectId,environmentId:fixture.environmentId,apiKey:fixture.apiKey});
   const status=await sdk.storage.multipartStatus(fixture.uploadId);
   assert.deepEqual(status.parts.map(p=>p.partNumber),[1,2]);assert.equal(status.uploadedBytes,56*1024*1024);
