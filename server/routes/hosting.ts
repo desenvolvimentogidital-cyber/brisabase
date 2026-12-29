@@ -58,7 +58,7 @@ hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentI
     if ((mime !== undefined && typeof mime !== 'string') || (cacheControl !== undefined && typeof cacheControl !== 'string')) {
       return res.status(400).json({error:{code:'INVALID_UPLOAD_HEADERS',message:'Upload headers must be strings.'}});
     }
-    return res.status(201).json(await hostingEngine.uploadDeploymentFile(context(req),req.params.siteId,req.params.deploymentId,filePath,content,mime,cacheControl));
+    return res.status(201).json(await hostingEngine.uploadDeploymentFile(context(req),req.params.siteId,req.params.deploymentId,filePath,content,typeof mime === 'string' ? mime : undefined,typeof cacheControl === 'string' ? cacheControl : undefined));
   } catch(e) {return fail(res,e);}
 });
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/finalize',async(req,res)=>{try{return res.json(await hostingEngine.finalizeDeployment(context(req),req.params.siteId,req.params.deploymentId,req.body?.activate!==false));}catch(e){return fail(res,e);}});

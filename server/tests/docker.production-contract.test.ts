@@ -229,6 +229,7 @@ async function runContract(): Promise<void> {
     const repeatedPath=await expect(`${uploadRoute}?path=index.html&path=other.html`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
     assert.equal(repeatedPath.error.code,'INVALID_UPLOAD_PATH');
     await expect(`${uploadRoute}?path=${encodeURIComponent('../index.html')}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
+    for(const reservedPath of ['__proto__','constructor','prototype','nested/../index.html']) await expect(`${uploadRoute}?path=${encodeURIComponent(reservedPath)}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
     const validUpload=await expect(`${uploadRoute}?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:'<!doctype html><title>Contract</title>'});
     assert.equal(validUpload.path,'index.html');
     assert.equal(validUpload.size,Buffer.byteLength('<!doctype html><title>Contract</title>'));
