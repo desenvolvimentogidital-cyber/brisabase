@@ -6,6 +6,7 @@ LOCAL_PROJECT="brisabase-release-local"
 PRODUCTION_PROJECT="brisabase-release-production"
 LOCAL_COMPOSE=(docker compose --project-name "$LOCAL_PROJECT" -f docker-compose.local.yml)
 PRODUCTION_ENV=""
+STORAGE_RESTART_FIXTURE=""
 PRODUCTION_COMPOSE=()
 LOCAL_STARTED=false
 PRODUCTION_STARTED=false
@@ -20,11 +21,23 @@ cleanup() {
   local exit_code=$?
   set +e
   if [[ "$PRODUCTION_STARTED" == "true" && ${#PRODUCTION_COMPOSE[@]} -gt 0 ]]; then
+    if [[ $exit_code -ne 0 ]]; then
+      # Capture only container state/exit/OOM/restarts, not environment,
+      # application logs or fixture credentials in the release evidence.
+      "${PRODUCTION_COMPOSE[@]}" ps --all
+      for service in brisabase minio postgres redis; do
+        cid="$("${PRODUCTION_COMPOSE[@]}" ps --all --quiet "$service")"
+        if [[ -n "$cid" ]]; then
+          docker inspect --format 'container={{.Name}} status={{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "$cid"
+        fi
+      done
+    fi
     "${PRODUCTION_COMPOSE[@]}" down --volumes --remove-orphans
   fi
   if [[ "$LOCAL_STARTED" == "true" ]]; then
     "${LOCAL_COMPOSE[@]}" down --volumes --remove-orphans
   fi
+  if [[ -n "$STORAGE_RESTART_FIXTURE" ]]; then rm -f -- "$STORAGE_RESTART_FIXTURE"; fi
   if [[ -n "$PRODUCTION_ENV" && -f "$PRODUCTION_ENV" ]]; then
     rm -f -- "$PRODUCTION_ENV"
   fi
@@ -165,6 +178,9 @@ sed -i '/^BACKUP_RESTORE_CERTIFIED=/d' "$PRODUCTION_ENV"
 printf '\nBACKUP_RESTORE_CERTIFIED=true\n' >> "$PRODUCTION_ENV"
 # Generate a disposable distinct migration credential; do not commit or print it.
 printf '\nDATABASE_MIGRATION_USER=brisabase_migrator\nDATABASE_MIGRATION_PASSWORD=%s\n' "$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")" >> "$PRODUCTION_ENV"
+# Fixed isolated fixture cap: includes both staged and final bytes.
+printf '\nBRISABASE_STORAGE_PHYSICAL_CAP_BYTES=268435456\nBRISABASE_STORAGE_ORPHAN_GRACE_SECONDS=0\n' >> "$PRODUCTION_ENV"
+STORAGE_RESTART_FIXTURE="$(mktemp)"
 PRODUCTION_COMPOSE=(docker compose --project-name "$PRODUCTION_PROJECT" --env-file "$PRODUCTION_ENV" -f docker-compose.production.yml -f docker-compose.database-roles.yml -f docker-compose.homologation.yml)
 PRODUCTION_IMAGES="$("${PRODUCTION_COMPOSE[@]}" config --images)"
 printf '%s\n' "$PRODUCTION_IMAGES"
@@ -196,6 +212,7 @@ fi
 # The fixture authorizes only this disposable exercise, not a real deployment.
 assert_disposable_project "$PRODUCTION_PROJECT"
 "${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "INSERT INTO backup_recovery_drills(id,provider,status,evidence,started_at,completed_at,created_by) VALUES('drill_separate_roles_fixture','local','passed','{\"fixture\":true,\"disposable\":true}'::jsonb,now(),now(),'docker-release-gate')"
+BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" \
 BRISABASE_SEPARATED_ROLE_CONTRACT=true \
 BRISABASE_PRODUCTION_CONTRACT=true \
 BRISABASE_API_URL="$PRODUCTION_API_URL" \
@@ -212,6 +229,12 @@ if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'runtime restr
   "${PRODUCTION_COMPOSE[@]}" logs brisabase
   exit 1
 fi
+
+# Age only the disposable fixtures, then exercise lifecycle and resume by SDK.
+"${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "UPDATE storage_multipart_uploads SET created_at=now()-interval '2 days' WHERE path LIKE 'old%/pending'; UPDATE storage_objects SET updated_at=now()-interval '2 days' WHERE path IN ('old_%/expire.txt','old_X/keep.txt')"
+BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts
+rm -f -- "$STORAGE_RESTART_FIXTURE"
+STORAGE_RESTART_FIXTURE=""
 
 printf '\n[8/8] Encerramento limpo dos ambientes descartáveis\n'
 "${PRODUCTION_COMPOSE[@]}" down --volumes --remove-orphans

@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {createClient,BrisaBaseError} from '../../developer/sdk/client';
+
+async function main(){
+  const base=String(process.env.BRISABASE_API_URL||'');
+  assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
+  const fixture=JSON.parse(await readFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!,'utf8'));
+  const sdk=createClient({url:base,projectId:fixture.projectId,environmentId:fixture.environmentId,apiKey:fixture.apiKey});
+  const status=await sdk.storage.multipartStatus(fixture.uploadId);
+  assert.deepEqual(status.parts.map(p=>p.partNumber),[1,2]);assert.equal(status.uploadedBytes,56*1024*1024);
+  const chunk=Buffer.alloc(28*1024*1024,71);
+  const checksum=createHash('sha256').update(chunk).digest('hex');
+  await sdk.storage.uploadPart(fixture.uploadId,2,chunk,checksum);
+  await Promise.all([sdk.storage.uploadPart(fixture.uploadId,3,chunk,checksum),sdk.storage.uploadPart(fixture.uploadId,4,chunk,checksum)]);
+  const whole=createHash('sha256');for(let i=0;i<4;i++)whole.update(chunk);const expected=whole.digest('hex');
+  const completed=await sdk.storage.completeMultipart(fixture.uploadId,expected);
+  assert.equal(completed.size,112*1024*1024);assert.equal(completed.checksum,expected);
+  const response=await fetch(base+'/storage/v1/object/'+encodeURIComponent(fixture.bucket)+'/restart.bin',{headers:{apikey:fixture.apiKey}});
+  assert.equal(response.status,200);const hash=createHash('sha256');let count=0;
+  for await(const bytes of response.body as any){hash.update(bytes);count+=bytes.length;}
+  assert.equal(count,112*1024*1024);assert.equal(hash.digest('hex'),expected);
+  // The final object plus staged parts would exceed the 256 MiB physical cap.
+  const pressure=await sdk.storage.initiateMultipart(fixture.bucket,'pressure.bin');
+  for(let n=1;n<=4;n++)await sdk.storage.uploadPart(pressure.id,n,chunk,checksum);
+  await assert.rejects(()=>sdk.storage.completeMultipart(pressure.id,expected),(e:any)=>e instanceof BrisaBaseError&&e.status===429);
+  assert.equal((await sdk.storage.multipartStatus(pressure.id)).status,'pending');
+  await sdk.storage.abortMultipart(pressure.id);
+  const login=await fetch(base+'/api/admin/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'admin.a@homologation.invalid',password:'ProductionContractPassword-2026!'})});
+  assert.equal(login.status,200);const auth=await login.json();
+  const headers={authorization:'Bearer '+auth.access_token,'x-organization-id':fixture.organizationId,'x-project-id':fixture.projectId,'x-environment-id':fixture.environmentId};
+  const lifecycle=await fetch(base+'/api/storage/buckets/'+fixture.bucket+'/lifecycle/run',{method:'POST',headers});assert.equal(lifecycle.status,200);
+  const outcome=await lifecycle.json();assert.equal(outcome.expiredObjects,1);assert.equal(outcome.abortedMultipart,1);
+  assert.equal((await sdk.storage.multipartStatus(fixture.oldSession)).status,'aborted');
+  assert.equal((await sdk.storage.multipartStatus(fixture.otherSession)).status,'pending');
+  await sdk.storage.abortMultipart(fixture.otherSession);
+  const cleanup=await fetch(base+'/api/storage/reconcile',{method:'POST',headers});assert.equal(cleanup.status,200);
+  assert.ok((await cleanup.json()).deleted>=1);
+  assert.equal(await (await sdk.storage.download(fixture.bucket,'orphan.txt')).text(),'new');
+  assert.equal(await (await sdk.storage.download(fixture.bucket,'old_X/keep.txt')).text(),'keep');
+  await assert.rejects(()=>sdk.storage.download(fixture.bucket,'old_%/expire.txt'),(e:any)=>e.status===404);
+  console.log('SDK resumed 112 MiB after runtime recreation; SHA-256, physical cap, lifecycle literal prefix, orphan cleanup and preservation: PASS');
+}
+main().catch(e=>{console.error('Storage restart qualification failed:',e instanceof Error?e.message:String(e));process.exitCode=1;});

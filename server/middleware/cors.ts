@@ -11,7 +11,7 @@ export function applyCors(req: Request, res: Response): boolean {
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, apikey, x-apikey, x-organization-id, x-project-id, x-environment-id, x-request-id, x-brisabase-service-bypass');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, apikey, x-apikey, x-organization-id, x-project-id, x-environment-id, x-request-id, x-brisabase-service-bypass, x-content-sha256');
   res.setHeader('Access-Control-Expose-Headers', 'X-Request-ID, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
   return true;
 }

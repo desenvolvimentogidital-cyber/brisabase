@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {Readable} from 'node:stream';
 import { S3StorageAdapter } from '../storage/s3StorageAdapter';
 
 const endpoint = process.env.BRISABASE_S3_TEST_ENDPOINT;
@@ -41,6 +43,21 @@ async function main() {
   assert.equal(unsigned.status, 403, 'Anonymous object access must be denied');
   await assert.rejects(() => outside.putObject('forbidden', payload, 'text/plain'), /403/);
   await assert.rejects(() => outside.listObjects(''), /403/);
+  const chunk=Buffer.alloc(1024*1024,83),hash=createHash('sha256');
+  for(let i=0;i<12;i++)hash.update(chunk);
+  const checksum=hash.digest('hex');
+  await app.putObjectStream('qualification/streamed',Readable.from((function*(){for(let i=0;i<12;i++)yield chunk;})()),'application/octet-stream',12*chunk.length,checksum);
+  assert.equal((await app.headObject('qualification/streamed'))?.size,12*chunk.length);
+  const streamed=await app.getObjectStream('qualification/streamed');assert.ok(streamed);
+  const actual=createHash('sha256');for await(const bytes of streamed)actual.update(bytes);
+  assert.equal(actual.digest('hex'),checksum);
+  await app.deleteObject('qualification/streamed');
+  console.log('RustFS signed fixed-length streaming PUT/GET and SHA-256: PASS');
+  const listed:string[]=[];
+  for await(const entry of app.inventory('qualification/',1))listed.push(entry.key);
+  assert.ok(listed.includes('qualification/persistent')&&listed.includes('qualification/copy'));
+  assert.equal(new Set(listed).size,listed.length);
+  console.log('RustFS paginated inventory with signed continuation token: PASS');
   await app.deleteObject('qualification/copy');
   assert.equal(await app.getObject('qualification/copy'), null);
   await backup.putObject('qualification/persistent', payload, 'text/plain');

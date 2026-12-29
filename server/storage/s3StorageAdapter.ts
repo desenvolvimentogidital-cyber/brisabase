@@ -26,7 +26,10 @@ export class S3StorageAdapter implements StorageAdapter {
     const endpoint = this.options.endpoint.replace(/\/$/, '');
     const [rawPath, rawQuery] = key.split('?', 2);
     const url = new URL(`${endpoint}/${encodeURIComponent(this.options.bucket)}/${rawPath.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`);
-    if (rawQuery) url.search = rawQuery;
+    if(rawQuery){
+      const encode=(v:string)=>encodeURIComponent(v).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+      url.search=[...new URLSearchParams(rawQuery)].map(([k,v])=>[encode(k),encode(v)]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0).map(([k,v])=>k+'='+v).join('&');
+    }
     return url;
   }
 
@@ -34,13 +37,14 @@ export class S3StorageAdapter implements StorageAdapter {
     return crypto.createHmac('sha256', key).update(value).digest();
   }
 
-  private async request(method: string, key = '', body?: Buffer, headers: Record<string, string> = {}): Promise<Response> {
+  private async request(method: string, key = '', body?: Buffer | Readable, headers: Record<string, string> = {}, knownHash?:string): Promise<Response> {
     if (!this.configured()) throw new Error('S3 storage requires S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY and S3_SECRET_KEY.');
     const url = this.endpointFor(key);
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
-    const payloadHash = crypto.createHash('sha256').update(body || Buffer.alloc(0)).digest('hex');
+    const payloadHash = knownHash || crypto.createHash('sha256').update(Buffer.isBuffer(body)?body:Buffer.alloc(0)).digest('hex');
+    if(body instanceof Readable&&!/^[a-f0-9]{64}$/.test(knownHash||''))throw new Error('Streaming S3 uploads require a known SHA-256.');
     const host = url.host;
     const merged = {
       host,
@@ -50,7 +54,7 @@ export class S3StorageAdapter implements StorageAdapter {
     };
     const signedHeaderNames = Object.keys(merged).sort();
     const canonicalHeaders = signedHeaderNames.map((name) => `${name}:${merged[name as keyof typeof merged].trim()}\n`).join('');
-    const canonicalRequest = [method, url.pathname, url.searchParams.toString(), canonicalHeaders, signedHeaderNames.join(';'), payloadHash].join('\n');
+    const canonicalRequest = [method, url.pathname, url.search.slice(1), canonicalHeaders, signedHeaderNames.join(';'), payloadHash].join('\n');
     const scope = `${dateStamp}/${this.options.region}/s3/aws4_request`;
     const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, crypto.createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
     const dateKey = this.hmac(`AWS4${this.options.secretKey}`, dateStamp);
@@ -59,7 +63,9 @@ export class S3StorageAdapter implements StorageAdapter {
     const signingKey = this.hmac(serviceKey, 'aws4_request');
     const signature = this.hmac(signingKey, stringToSign).toString('hex');
     const authorization = `AWS4-HMAC-SHA256 Credential=${this.options.accessKey}/${scope}, SignedHeaders=${signedHeaderNames.join(';')}, Signature=${signature}`;
-    return fetch(url, { method, headers: { ...merged, Authorization: authorization }, body: body as BodyInit | undefined });
+    const init:RequestInit & {duplex?:'half'}={method,headers:{...merged,Authorization:authorization},body:body as unknown as BodyInit|undefined,redirect:'error'};
+    if(body instanceof Readable)init.duplex='half';
+    return fetch(url,init);
   }
 
   private async expect(response: Response): Promise<void> {
@@ -72,6 +78,13 @@ export class S3StorageAdapter implements StorageAdapter {
     const response = await this.request('PUT', storageKey, data, { 'content-type': mimeType });
     await this.expect(response);
     return { etag: response.headers.get('etag')?.replaceAll('"', '') || undefined };
+  }
+
+  public async putObjectStream(storageKey:string,source:Readable,mimeType:string,size:number,checksum:string):Promise<{etag?:string}>{
+    if(!Number.isSafeInteger(size)||size<0||!/^[a-f0-9]{64}$/.test(checksum))throw new Error('Invalid streaming object size or checksum.');
+    const response=await this.request('PUT',storageKey,source,{'content-type':mimeType,'content-length':String(size)},checksum);
+    await this.expect(response);
+    return {etag:response.headers.get('etag')?.replaceAll('"','')||undefined};
   }
 
   public async getObject(storageKey: string): Promise<Buffer | null> {
@@ -116,11 +129,35 @@ export class S3StorageAdapter implements StorageAdapter {
     return { size: Number(response.headers.get('content-length') || 0), etag: response.headers.get('etag')?.replaceAll('"', '') || undefined };
   }
 
-  public async listObjects(prefix: string): Promise<string[]> {
-    const response = await this.request('GET', `?list-type=2&prefix=${encodeURIComponent(prefix)}`);
-    await this.expect(response);
-    const xml = await response.text();
-    return [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((match) => match[1]);
+  public async *inventory(prefix:string,pageSize=1000):AsyncGenerator<{key:string;size:number;lastModified:number}>{
+    if(!Number.isInteger(pageSize)||pageSize<1||pageSize>1000)throw new Error('Invalid S3 page size.');
+    const decode=(s:string)=>s.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,m=>{
+      const named:Record<string,string>={'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'"};
+      return named[m]??String.fromCodePoint(m.startsWith('&#x')?parseInt(m.slice(3,-1),16):parseInt(m.slice(2,-1),10));
+    });
+    let cursor:string|undefined;const seen=new Set<string>();
+    do{
+      const query=new URLSearchParams({'list-type':'2','max-keys':String(pageSize),prefix});
+      if(cursor)query.set('continuation-token',cursor);
+      const response=await this.request('GET','?'+query.toString());await this.expect(response);
+      const xml=await response.text();
+      const field=(source:string,tag:string)=>source.match(new RegExp('<'+tag+'>([^<]*)</'+tag+'>'))?.[1];
+      if(!/<ListBucketResult[\s>]/.test(xml))throw new Error('Invalid S3 inventory response.');
+      for(const match of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)){
+        const key=decode(field(match[1],'Key')??''),size=Number(field(match[1],'Size')),lastModified=Date.parse(field(match[1],'LastModified')??'');
+        if(!key.startsWith(prefix)||!Number.isSafeInteger(size)||size<0||!Number.isFinite(lastModified))throw new Error('Invalid S3 inventory entry.');
+        yield {key,size,lastModified};
+      }
+      const truncated=field(xml,'IsTruncated');
+      if(truncated!=='true'&&truncated!=='false')throw new Error('Invalid S3 pagination response.');
+      if(truncated==='false')return;
+      const next=decode(field(xml,'NextContinuationToken')??'');
+      if(!next||seen.has(next))throw new Error('S3 pagination did not advance.');
+      seen.add(next);cursor=next;
+    }while(cursor);
+  }
+  public async listObjects(prefix:string):Promise<string[]>{
+    const keys:string[]=[];for await(const item of this.inventory(prefix))keys.push(item.key);return keys;
   }
 
   public async createSignedUrl(storageKey: string, _expiresInSeconds: number): Promise<string> {

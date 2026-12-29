@@ -2,9 +2,9 @@ name: BrisaBase CodeQL
 
 on:
   push:
-    branches: [main, hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03]
+    branches: [main, hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03, hardening/brisabase-cloud-phase-04]
   pull_request:
-    branches: [main, hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03]
+    branches: [main, hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03, hardening/brisabase-cloud-phase-04]
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:
