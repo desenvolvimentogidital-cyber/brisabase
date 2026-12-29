@@ -59,16 +59,19 @@ export class PostgresRuntime {
 
   public async transaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.requirePool().connect();
+    let discard = false;
     try {
       await client.query('BEGIN');
       const result = await callback(client);
       await client.query('COMMIT');
       return result;
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
+      try { await client.query('ROLLBACK'); }
+      catch { discard = true; }
       throw error;
     } finally {
-      client.release();
+      // A broken transaction must never return an uncertain connection to the pool.
+      client.release(discard);
     }
   }
 

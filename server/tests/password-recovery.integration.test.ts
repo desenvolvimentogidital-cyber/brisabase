@@ -118,6 +118,24 @@ async function main(): Promise<void> {
     recoveryUserId = created.id;
     assert.ok(recoveryUserId);
 
+    // Two simultaneous uses of the same refresh token must not create two
+    // successors. Reuse invalidates even the winning session.
+    const concurrentLogin=await expectStatus(await request('/api/auth/login',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({email:recoveryEmail,password:oldPassword,project_id:projectId,environment_id:environmentId}),
+    }),200,'login for concurrent refresh');
+    const refreshRequest=(token:string)=>request('/api/auth/refresh',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({refresh_token:token})});
+    const original=concurrentLogin.session.refresh_token as string;
+    assert.ok(original);
+    const concurrent=await Promise.all([refreshRequest(original),refreshRequest(original)]);
+    assert.deepEqual(concurrent.map(r=>r.status).sort((a,b)=>a-b),[200,401]);
+    const winner=await payload(concurrent.find(r=>r.status===200)!);
+    await payload(concurrent.find(r=>r.status===401)!);
+    assert.ok(winner.access_token&&winner.refresh_token);
+    await expectStatus(await request('/api/auth/user',{headers:{authorization:`Bearer ${winner.access_token}`}}),401,'concurrent refresh reuse revokes winning session');
+    await expectStatus(await refreshRequest(winner.refresh_token),401,'concurrent refresh reuse revokes successor');
+    console.log('Concurrent refresh rotation: exactly one successor, replay revokes session and successor: PASS');
+
     const loginBefore = await expectStatus(await request('/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -126,6 +144,31 @@ async function main(): Promise<void> {
     const oldAccessToken = loginBefore.session?.access_token as string;
     const oldRefreshToken = loginBefore.session?.refresh_token as string;
     assert.ok(oldAccessToken && oldRefreshToken, 'pre-reset login must issue access and refresh tokens');
+
+    // A real email OTP is exhausted by five concurrent wrong attempts. A
+    // correct code after the shared budget is spent must still be rejected.
+    const otpScope={email:recoveryEmail,project_id:projectId,environment_id:environmentId};
+    const otpRequest=(path:string,body:unknown)=>request('/api/auth/email-otp/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    await expectStatus(await otpRequest('request',otpScope),200,'request email OTP');
+    let otp='';
+    for(let i=0;i<50&&!otp;i++){
+      const response=await fetch(`${mailpitUrl}/api/v1/search?query=${encodeURIComponent('to:"'+recoveryEmail+'"')}&limit=20`);
+      if(response.ok){
+        const result=await response.json() as {messages?:Array<{ID?:string;Subject?:string}>};
+        const item=result.messages?.find(m=>m.ID&&/Código de acesso/i.test(String(m.Subject||'')));
+        if(item?.ID){
+          const detail=await fetch(`${mailpitUrl}/api/v1/message/${encodeURIComponent(item.ID)}`);
+          if(detail.ok){const message=await detail.json() as any;otp=String(message.Text||message.HTML||'').match(/\b[0-9]{6}\b/)?.[0]||'';}
+        }
+      }
+      if(!otp)await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.match(otp,/^[0-9]{6}$/);
+    const wrong=otp==='000000'?'111111':'000000';
+    const rejected=await Promise.all(Array.from({length:5},()=>otpRequest('verify',{...otpScope,code:wrong})));
+    for(const response of rejected)await expectStatus(response,400,'concurrent invalid OTP');
+    await expectStatus(await otpRequest('verify',{...otpScope,code:otp}),400,'correct OTP denied after shared attempt budget');
+    console.log('Real email OTP concurrent attempt budget and rejection after exhaustion: PASS');
 
     // Unknown and existing accounts intentionally return the exact same public
     // response, preventing account discovery through this endpoint.

@@ -101,6 +101,23 @@ export class RealAuthRepository {
   public async createRefreshToken(input: { session_id: string; user_id: string; project_id: string; environment_id: string; token_hash: string; family_id: string; expires_at: string }): Promise<void> { await postgres.execute('INSERT INTO auth_refresh_tokens(id,session_id,user_id,project_id,environment_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [id('rt'),input.session_id,input.user_id,input.project_id,input.environment_id,input.token_hash,input.family_id,input.expires_at]); }
   public async findRefreshToken(tokenHash: string): Promise<any | null> { return (await postgres.query<any>('SELECT * FROM auth_refresh_tokens WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at > now()', [tokenHash]))[0] || null; }
   public async findRefreshTokenAny(tokenHash: string): Promise<any | null> { return (await postgres.query<any>('SELECT * FROM auth_refresh_tokens WHERE token_hash=$1', [tokenHash]))[0] || null; }
+  // Consume and replace the exact refresh token in one transaction. Concurrent
+  // requests cannot both issue a successor; failed insertion rolls back consumption.
+  public async rotateRefreshToken(input:{id:string;session_id:string;user_id:string;project_id:string;environment_id:string;family_id:string;token_hash:string;expires_at:string}):Promise<boolean>{
+    return postgres.transaction(async client=>{
+      const consumed=await client.query(`UPDATE auth_refresh_tokens t SET revoked_at=now()
+        WHERE t.id=$1 AND t.session_id=$2 AND t.user_id=$3 AND t.project_id=$4 AND t.environment_id=$5 AND t.family_id=$6
+          AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+          AND EXISTS(SELECT 1 FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id
+            WHERE s.id=t.session_id AND s.user_id=t.user_id AND s.project_id=t.project_id AND s.environment_id=t.environment_id
+              AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND u.status='active'
+              AND u.project_id=t.project_id AND u.environment_id=t.environment_id)
+        RETURNING t.id`,[input.id,input.session_id,input.user_id,input.project_id,input.environment_id,input.family_id]);
+      if(consumed.rowCount!==1)return false;
+      await client.query('INSERT INTO auth_refresh_tokens(id,session_id,user_id,project_id,environment_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id('rt'),input.session_id,input.user_id,input.project_id,input.environment_id,input.token_hash,input.family_id,input.expires_at]);
+      return true;
+    });
+  }
   public async revokeRefreshToken(tokenId: string): Promise<void> { await postgres.execute('UPDATE auth_refresh_tokens SET revoked_at=now() WHERE id=$1', [tokenId]); }
   public async revokeRefreshFamily(familyId: string): Promise<void> { await postgres.execute('UPDATE auth_refresh_tokens SET revoked_at=now() WHERE family_id=$1 AND revoked_at IS NULL', [familyId]); }
 
@@ -121,7 +138,20 @@ export class RealAuthRepository {
   public async deleteIdentity(userId:string,identityId:string):Promise<boolean>{ return (await postgres.query<{id:string}>('DELETE FROM auth_identities WHERE id=$1 AND user_id=$2 RETURNING id',[identityId,userId])).length>0; }
 
   public async createOneTimeCode(input:{project_id:string;environment_id:string;user_id?:string;purpose:string;destination:string;code_hash:string;redirect_url?:string;expires_at:string;max_attempts?:number}):Promise<void>{ await postgres.execute('INSERT INTO auth_one_time_codes(id,project_id,environment_id,user_id,purpose,destination,code_hash,redirect_url,expires_at,max_attempts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id('otc'),input.project_id,input.environment_id,input.user_id||null,input.purpose,input.destination,input.code_hash,input.redirect_url||null,input.expires_at,input.max_attempts||5]); }
-  public async consumeOneTimeCode(projectId:string,environmentId:string,purpose:string,destination:string,codeHash:string):Promise<any|null>{ const current=(await postgres.query<any>('SELECT * FROM auth_one_time_codes WHERE project_id=$1 AND environment_id=$2 AND purpose=$3 AND destination=$4 AND used_at IS NULL AND expires_at>now() ORDER BY created_at DESC LIMIT 1',[projectId,environmentId,purpose,destination]))[0]; if(!current) return null; if(current.attempts>=current.max_attempts) return null; if(current.code_hash!==codeHash){ await postgres.execute('UPDATE auth_one_time_codes SET attempts=attempts+1 WHERE id=$1',[current.id]); return null; } return (await postgres.query<any>('UPDATE auth_one_time_codes SET used_at=now() WHERE id=$1 AND used_at IS NULL RETURNING *',[current.id]))[0]||null; }
+  public async consumeOneTimeCode(projectId:string,environmentId:string,purpose:string,destination:string,codeHash:string):Promise<any|null>{
+    return postgres.transaction(async client=>{
+      // Select the latest issued code even if it has been consumed or expired:
+      // older codes must never become usable again after a newer code is used.
+      // Lock the row so wrong and correct concurrent attempts share one budget.
+      const current=(await client.query('SELECT * FROM auth_one_time_codes WHERE project_id=$1 AND environment_id=$2 AND purpose=$3 AND destination=$4 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE',[projectId,environmentId,purpose,destination])).rows[0];
+      if(!current||current.used_at||current.attempts>=current.max_attempts)return null;
+      if(current.code_hash!==codeHash){
+        await client.query('UPDATE auth_one_time_codes SET attempts=attempts+1 WHERE id=$1 AND used_at IS NULL AND attempts<max_attempts AND expires_at>clock_timestamp()',[current.id]);
+        return null;
+      }
+      return (await client.query('UPDATE auth_one_time_codes SET used_at=now() WHERE id=$1 AND used_at IS NULL AND attempts<max_attempts AND expires_at>clock_timestamp() RETURNING *',[current.id])).rows[0]||null;
+    });
+  }
 
   public async createMfaFactor(userId:string,projectId:string,environmentId:string,type:string,secretEncrypted:string):Promise<any>{ return (await postgres.query<any>('INSERT INTO auth_mfa_factors(id,user_id,project_id,environment_id,type,secret_encrypted) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[id('mfa'),userId,projectId,environmentId,type,secretEncrypted]))[0]; }
   public async getVerifiedMfaFactor(userId:string):Promise<any|null>{ return (await postgres.query<any>('SELECT * FROM auth_mfa_factors WHERE user_id=$1 AND verified_at IS NOT NULL ORDER BY created_at DESC LIMIT 1',[userId]))[0]||null; }
