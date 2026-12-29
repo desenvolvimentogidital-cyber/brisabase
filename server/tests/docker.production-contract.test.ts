@@ -165,6 +165,7 @@ async function runContract(): Promise<void> {
   const hash=(v:Buffer)=>createHash('sha256').update(v).digest('hex');
   const part=(n:number,bytes:Buffer,checksum=hash(bytes))=>expect(mpPath+'/parts/'+n,201,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream','x-content-sha256':checksum},body:bytes as unknown as BodyInit});
   await expect(mpPath+'/parts/1',400,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream','x-content-sha256':'0'.repeat(64)},body:first as unknown as BodyInit});
+  await expect(mpPath+'/parts/1',400,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream','content-encoding':'gzip'},body:Buffer.from('not compressed') as unknown as BodyInit});
   await Promise.all([part(2,second),part(1,first)]);
   await part(1,first);
   const resume=await json(mpPath,200,'GET',undefined,scopeA);
@@ -194,7 +195,12 @@ async function runContract(): Promise<void> {
     const resumed=await sdk.storage.initiateMultipart(bucketName,'restart.bin');
     const chunk=Buffer.alloc(28*1024*1024,71);
     const checksum=createHash('sha256').update(chunk).digest('hex');
+    console.log('SDK multipart fixture: streaming two concurrent 28 MiB parts.');
     await Promise.all([sdk.storage.uploadPart(resumed.id,1,chunk,checksum),sdk.storage.uploadPart(resumed.id,2,chunk,checksum)]);
+    console.log('SDK multipart fixture: both 28 MiB part requests committed.');
+    const beforeRestart=await sdk.storage.multipartStatus(resumed.id);
+    assert.equal(beforeRestart.uploadedBytes,56*1024*1024);
+    assert.deepEqual(beforeRestart.parts.map(p=>p.partNumber),[1,2]);
     const oldSession=await sdk.storage.initiateMultipart(bucketName,'old_%/pending');
     const otherSession=await sdk.storage.initiateMultipart(bucketName,'old_X/pending');
     await sdk.storage.uploadPart(oldSession.id,1,Buffer.from('expired'));

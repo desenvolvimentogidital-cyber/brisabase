@@ -226,29 +226,65 @@ export class RealStorageEngine {
     const row=(await postgres.query<any>('SELECT m.*,b.name AS bucket_name FROM storage_multipart_uploads m JOIN storage_buckets b ON b.id=m.bucket_id AND b.project_id=m.project_id AND b.environment_id=m.environment_id WHERE m.id=$1 AND m.project_id=$2 AND m.environment_id=$3 AND (m.created_by IS NOT DISTINCT FROM $4 OR $5)',[uploadId,ctx.projectId,ctx.environmentId,ctx.userId||null,ctx.bypassRls===true&&ctx.role==='service']))[0];
     return row?{id:row.id,bucketId:row.bucket_id,bucketName:row.bucket_name,projectId:row.project_id,environmentId:row.environment_id,path:row.path,mimeType:row.mime_type,status:row.status,expiresAt:row.expires_at,createdAt:row.created_at,createdBy:row.created_by,parts:(row.parts||[]).map((p:any)=>({partNumber:p.partNumber,size:p.size,etag:p.etag,checksum:p.checksum})),uploadedBytes:Number(row.uploaded_bytes||0)}:null;
   }
+  private activePartReceivers=0;
   public async uploadMultipartPart(ctx:StorageOpContext,uploadId:string,partNumber:number,content:Buffer,expectedChecksum?:string):Promise<{partNumber:number;size:number;etag?:string;checksum:string}>{
-    if(!Number.isInteger(partNumber)||partNumber<1||partNumber>10000||!content.length||content.length>MAX_PART_BYTES)throw new Error('Invalid multipart part or size.');
-    const checksum=createHash('sha256').update(content).digest('hex');
-    if(expectedChecksum!==undefined&&(!/^[a-f0-9]{64}$/i.test(expectedChecksum)||expectedChecksum.toLowerCase()!==checksum))throw new Error('Multipart part checksum mismatch.');
+    return this.receiveMultipartPart(ctx,uploadId,partNumber,Readable.from([content]),expectedChecksum,content.length);
+  }
+  // Authenticate at the route before consuming the request body. Bound disk
+  // staging and concurrency before reading, and hash while streaming.
+  public async receiveMultipartPart(ctx:StorageOpContext,uploadId:string,partNumber:number,source:Readable,expectedChecksum?:string,declaredSize?:number):Promise<{partNumber:number;size:number;etag?:string;checksum:string}>{
+    if(!Number.isInteger(partNumber)||partNumber<1||partNumber>10000)throw new Error('Invalid multipart part number.');
+    if(declaredSize!==undefined&&(!Number.isSafeInteger(declaredSize)||declaredSize<=0||declaredSize>MAX_PART_BYTES))throw Object.assign(new Error('Multipart part size exceeds allowed limit or is empty.'),{code:declaredSize>MAX_PART_BYTES?'PART_TOO_LARGE':'INVALID_PART'});
+    if(expectedChecksum!==undefined&&!/^[a-f0-9]{64}$/i.test(expectedChecksum))throw new Error('Invalid multipart checksum.');
+    if(this.activePartReceivers>=4)throw Object.assign(new Error('Too many active multipart part receivers; retry this part.'),{code:'PART_RECEIVERS_BUSY'});
+    this.activePartReceivers++;
+    let dir:string|undefined;
+    try{
+      const disk=await statfs(tmpdir());
+      if(disk.bavail*disk.bsize<4*MAX_PART_BYTES+64*1024*1024)throw new Error('Insufficient multipart staging disk capacity.');
+      dir=await mkdtemp(path.join(tmpdir(),'brisabase-part-'));
+      const file=path.join(dir,'part');
+      const handle=await open(file,'wx',0o600);
+      const hash=createHash('sha256');let size=0;
+      try{
+        // Stop reading on oversize without automatically destroying the
+        // HTTP socket, so the route can return an explicit 413 response.
+        for await(const chunk of source.iterator({destroyOnReturn:false})){
+          const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+          size+=bytes.length;
+          if(size>MAX_PART_BYTES||(declaredSize!==undefined&&size>declaredSize))throw Object.assign(new Error('Multipart part exceeds allowed size.'),{code:'PART_TOO_LARGE'});
+          hash.update(bytes);
+          await handle.writeFile(bytes);
+        }
+      }finally{await handle.close();}
+      if(size===0||(declaredSize!==undefined&&size!==declaredSize))throw new Error('Multipart part is empty or incomplete.');
+      const checksum=hash.digest('hex');
+      if(expectedChecksum!==undefined&&expectedChecksum.toLowerCase()!==checksum)throw new Error('Multipart part checksum mismatch.');
+      return await this.commitMultipartPart(ctx,uploadId,partNumber,file,size,checksum);
+    }finally{
+      try{if(dir)await rm(dir,{recursive:true,force:true});}finally{this.activePartReceivers--;}
+    }
+  }
+  private async commitMultipartPart(ctx:StorageOpContext,uploadId:string,partNumber:number,file:string,size:number,checksum:string):Promise<{partNumber:number;size:number;etag?:string;checksum:string}>{
     return postgres.transaction(async client=>{
       await this.lockOrganization(client,ctx);
       const row=await this.lockedMultipart(client,ctx,uploadId);
       if(!row||row.status!=='pending'||new Date(row.expires_at).getTime()<=Date.now())throw new Error('Multipart upload not found or expired.');
       const parts:any[]=row.parts||[],previous=parts.find(p=>Number(p.partNumber)===partNumber);
-      if(previous?.checksum===checksum&&Number(previous.size)===content.length)return {partNumber,size:content.length,etag:previous.etag||undefined,checksum};
-      const uploaded=Number(row.uploaded_bytes||0)-Number(previous?.size||0)+content.length;
+      if(previous?.checksum===checksum&&Number(previous.size)===size)return {partNumber,size:size,etag:previous.etag||undefined,checksum};
+      const uploaded=Number(row.uploaded_bytes||0)-Number(previous?.size||0)+size;
       if(uploaded>Math.min(Number(row.file_size_limit),MAX_MULTIPART_BYTES))throw new Error('Multipart upload exceeds the bucket or staging size limit.');
       // Replaced bytes are retained until terminal cleanup; count them against
       // the quota as well. Identical retries do not create new bytes.
-      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,content.length);
+      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,size);
       const key=`${row.storage_key}/part-${String(partNumber).padStart(5,'0')}-${randomUUID()}`;
-      await this.assertPhysicalCapacity(content.length);
-      const result=await adapter.putObject(key,content,'application/octet-stream');
+      await this.assertPhysicalCapacity(size);
+      const result=await adapter.putObjectStream(key,createReadStream(file),'application/octet-stream',size,checksum);
       const next=parts.filter(p=>Number(p.partNumber)!==partNumber);
-      next.push({partNumber,size:content.length,etag:result.etag||null,checksum,storageKey:key});next.sort((a,b)=>a.partNumber-b.partNumber);
+      next.push({partNumber,size:size,etag:result.etag||null,checksum,storageKey:key});next.sort((a,b)=>a.partNumber-b.partNumber);
       const obsolete=[...(row.obsolete_parts||[]),...(previous?[previous.storageKey]:[])];
       await client.query('UPDATE storage_multipart_uploads SET parts=$2,uploaded_bytes=$3,obsolete_parts=$4,obsolete_bytes=obsolete_bytes+$5,updated_at=now() WHERE id=$1',[uploadId,JSON.stringify(next),uploaded,JSON.stringify(obsolete),Number(previous?.size||0)]);
-      return {partNumber,size:content.length,etag:result.etag,checksum};
+      return {partNumber,size:size,etag:result.etag,checksum};
     });
   }
   public async completeMultipart(ctx:StorageOpContext,uploadId:string,expectedChecksum?:string):Promise<StorageObjectDef>{

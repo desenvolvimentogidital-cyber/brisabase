@@ -21,6 +21,17 @@ cleanup() {
   local exit_code=$?
   set +e
   if [[ "$PRODUCTION_STARTED" == "true" && ${#PRODUCTION_COMPOSE[@]} -gt 0 ]]; then
+    if [[ $exit_code -ne 0 ]]; then
+      # Capture only container state/exit/OOM/restarts, not environment,
+      # application logs or fixture credentials in the release evidence.
+      "${PRODUCTION_COMPOSE[@]}" ps --all
+      for service in brisabase minio postgres redis; do
+        cid="$("${PRODUCTION_COMPOSE[@]}" ps --all --quiet "$service")"
+        if [[ -n "$cid" ]]; then
+          docker inspect --format 'container={{.Name}} status={{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' "$cid"
+        fi
+      done
+    fi
     "${PRODUCTION_COMPOSE[@]}" down --volumes --remove-orphans
   fi
   if [[ "$LOCAL_STARTED" == "true" ]]; then

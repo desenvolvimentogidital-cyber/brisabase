@@ -116,7 +116,9 @@ async function multipartAccess(req:StorageRequest,res:Response,write:boolean):Pr
   return status;
 }
 function multipartFailure(res:Response,error:any):void{
-  failure(res,error?.code==='PLAN_LIMIT_EXCEEDED'?429:400,error?.code==='PLAN_LIMIT_EXCEEDED'?'PLAN_LIMIT_EXCEEDED':'MULTIPART_ERROR',error instanceof Error?error.message:'Multipart operation failed.');
+  const code=error?.code;
+  const status=code==='PLAN_LIMIT_EXCEEDED'||code==='PART_RECEIVERS_BUSY'?429:code==='PART_TOO_LARGE'?413:400;
+  failure(res,status,['PLAN_LIMIT_EXCEEDED','PART_RECEIVERS_BUSY','PART_TOO_LARGE'].includes(code)?code:'MULTIPART_ERROR',error instanceof Error?error.message:'Multipart operation failed.');
 }
 realStorageRouter.post(['/api/storage/buckets/:bucket/multipart','/storage/v1/multipart/buckets/:bucket'],async(req:StorageRequest,res)=>{try{
   const objectPath=String(req.body?.path||'');const current=await realStorageEngine.object(ctx(req),req.params.bucket,objectPath);
@@ -124,13 +126,18 @@ realStorageRouter.post(['/api/storage/buckets/:bucket/multipart','/storage/v1/mu
   res.status(201).json(await realStorageEngine.initiateMultipart(ctx(req),req.params.bucket,objectPath,String(req.body?.mimeType||'application/octet-stream'),{metadata:req.body?.metadata,cacheControl:req.body?.cacheControl,contentDisposition:req.body?.contentDisposition},Number(req.body?.expiresIn)||86400));
 }catch(error){multipartFailure(res,error);}});
 realStorageRouter.get(['/api/storage/multipart/:uploadId','/storage/v1/multipart/:uploadId'],async(req:StorageRequest,res)=>{try{const value=await multipartAccess(req,res,false);if(value)res.json(value);}catch(error){multipartFailure(res,error);}});
-realStorageRouter.put(['/api/storage/multipart/:uploadId/parts/:partNumber','/storage/v1/multipart/:uploadId/parts/:partNumber'],express.raw({type:()=>true,limit:'32mb'}),async(req:StorageRequest,res)=>{try{
+realStorageRouter.put(['/api/storage/multipart/:uploadId/parts/:partNumber','/storage/v1/multipart/:uploadId/parts/:partNumber'],async(req:StorageRequest,res)=>{try{
   if(!await multipartAccess(req,res,true))return;
-  if(!Buffer.isBuffer(req.body))return failure(res,400,'INVALID_INPUT','Raw multipart part bytes are required.');
+  const type=String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+  if(type!=='application/octet-stream'||(req.headers['content-encoding']&&req.headers['content-encoding']!=='identity'))return failure(res,400,'INVALID_INPUT','Uncompressed application/octet-stream part bytes are required.');
   const checksum=req.headers['x-content-sha256'];
   if(Array.isArray(checksum))return failure(res,400,'INVALID_INPUT','Invalid checksum header.');
-  res.status(201).json(await realStorageEngine.uploadMultipartPart(ctx(req),req.params.uploadId,Number(req.params.partNumber),req.body,checksum));
-}catch(error){multipartFailure(res,error);}});
+  const length=req.headers['content-length'];
+  const size=length===undefined?undefined:Number(length);
+  const result=await realStorageEngine.receiveMultipartPart(ctx(req),req.params.uploadId,Number(req.params.partNumber),req,checksum,size);
+  if(!res.destroyed)res.status(201).json(result);
+}catch(error){if(!res.destroyed&&!res.headersSent)multipartFailure(res,error);}
+finally{if(!req.readableEnded&&!req.destroyed)req.resume();}});
 realStorageRouter.post(['/api/storage/multipart/:uploadId/complete','/storage/v1/multipart/:uploadId/complete'],async(req:StorageRequest,res)=>{try{
   const status=await multipartAccess(req,res,true);if(!status)return;
   const checksum=req.body?.checksum;
