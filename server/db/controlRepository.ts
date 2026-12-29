@@ -86,17 +86,16 @@ export class ControlRepository {
   public async findApiKeyByRawKey(rawKey: string): Promise<ApiKeyRow | null> {
     if (!validApiKeyInput(rawKey)) return null;
     const current = apiKeyDigest(rawKey);
-    const active = 'revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())';
-    const find = async (digest: string) => (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE key_hash=$1 AND ' + active, [digest]))[0] || null;
+    const find = async (digest: string) => (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE key_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [digest]))[0] || null;
     const currentRow = await find(current);
     if (currentRow) return currentRow;
     for (const candidate of [...previousApiKeyDigests(rawKey), legacyApiKeyDigest(rawKey)]) {
       const old = await find(candidate);
       if (!old) continue;
-      const migrated = (await postgres.query<ApiKeyRow>('UPDATE api_keys SET key_hash=$1 WHERE id=$2 AND key_hash=$3 AND ' + active + ' RETURNING *', [current, old.id, candidate]))[0];
+      const migrated = (await postgres.query<ApiKeyRow>('UPDATE api_keys SET key_hash=$1 WHERE id=$2 AND key_hash=$3 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) RETURNING *', [current, old.id, candidate]))[0];
       if (migrated) return migrated;
       // Concurrent rotation is safe; a concurrent revocation remains denied.
-      return (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE id=$1 AND key_hash=$2 AND ' + active, [old.id, current]))[0] || null;
+      return (await postgres.query<ApiKeyRow>('SELECT * FROM api_keys WHERE id=$1 AND key_hash=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [old.id, current]))[0] || null;
     }
     return null;
   }

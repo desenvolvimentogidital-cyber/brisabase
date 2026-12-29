@@ -38,7 +38,8 @@ export async function runPhase1Tests() {
   assert(!!keyResult.fullSecretKey, 'Chave secreta completa deve ser retornada no momento da criação');
   assert(keyResult.apiKey.key_hash !== keyResult.fullSecretKey, 'A chave NÃO deve ser armazenada em texto puro');
   assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'HMAC deve ser armazenado corretamente');
-  assert(/^hmac-v1\\$[a-f0-9]{64}$/.test(keyResult.apiKey.key_hash), 'Digest versionado obrigatório');
+  const digest = keyResult.apiKey.key_hash;
+  assert(digest.startsWith('hmac-v1$') && /^[a-f0-9]{64}$/.test(digest.slice('hmac-v1$'.length)), 'Digest versionado obrigatório');
   assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.id === keyResult.apiKey.id, 'Chave nova deve autenticar');
   keyResult.apiKey.key_hash = legacyApiKeyDigest(keyResult.fullSecretKey);
   assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve autenticar e migrar');
