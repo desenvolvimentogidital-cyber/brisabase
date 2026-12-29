@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { db, ApiKeyRow } from '../db/database';
+import { db, ApiKeyIdentity } from '../db/database';
 import { verifyJwt } from '../auth/jwt';
 import { CallerRole } from './permissionEngine';
 import { SecurityContext } from '../security/types';
@@ -17,7 +17,7 @@ export interface ApiContext {
   environmentId: string;
   callerRole: CallerRole;
   securityRole?: string;
-  apiKey?: ApiKeyRow;
+  apiKey?: ApiKeyIdentity;
   userId?: string;
   sessionId?: string;
   apiKeyType?: 'public' | 'secret' | 'service';
@@ -121,7 +121,7 @@ export class ApiGateway {
 
     let callerRole: CallerRole = 'anonymous';
     let securityRole: string = 'anonymous';
-    let apiKeyObj: ApiKeyRow | undefined;
+    let apiKeyObj: ApiKeyIdentity | undefined;
     let userId: string | undefined;
     let sessionId: string | undefined;
     let claims: Record<string, unknown> | undefined;

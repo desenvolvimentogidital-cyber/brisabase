@@ -122,6 +122,17 @@ export async function runPhase6Tests() {
     for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks).toString('utf8') === 'adapter', 'Stream do adapter deve entregar o conteúdo do objeto');
     await adapter.deleteObject('safe/object.bin');
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'brisabase-outside-'));
+    try {
+      await fs.symlink(outside, path.join(tempDir, 'linked'), 'dir');
+      for (const unsafe of ['../escape.bin', 'linked/escape.bin', 'linked/new/escape.bin']) {
+        let denied = false;
+        try { await adapter.putObject(unsafe, Buffer.from('denied'), 'application/octet-stream'); }
+        catch { denied = true; }
+        expect(denied, 'Local adapter must reject unsafe path: ' + unsafe);
+      }
+      expect((await fs.readdir(outside)).length === 0, 'Local adapter must not create files or directories outside its root');
+    } finally { await fs.rm(outside, { recursive: true, force: true }); }
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
   }

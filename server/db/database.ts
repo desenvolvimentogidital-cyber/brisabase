@@ -71,6 +71,16 @@ export interface ApiKeyRow {
   revoked_at?: string;
 }
 
+// The credential verifier is private to authentication and recovery storage.
+// Authorization callers receive only the non-secret identity and scope.
+export type ApiKeyIdentity = Omit<ApiKeyRow, 'key_hash'>;
+function keyIdentity(row: ApiKeyRow): ApiKeyIdentity {
+  return { id: row.id, project_id: row.project_id, environment_id: row.environment_id,
+    name: row.name, type: row.type, key_prefix: row.key_prefix,
+    last_used_at: row.last_used_at, expires_at: row.expires_at,
+    created_at: row.created_at, revoked_at: row.revoked_at };
+}
+
 export interface ProjectSettingRow {
   id: string;
   project_id: string;
@@ -523,16 +533,16 @@ class DatabaseEngine {
     return Array.from(this.apiKeysMap.values()).filter(k => k.project_id === pid);
   }
 
-  public findApiKeyByRawKey(rawKey: string): ApiKeyRow | undefined {
+  public findApiKeyByRawKey(rawKey: string): ApiKeyIdentity | undefined {
     if (!validApiKeyInput(rawKey)) return undefined;
     const hash = hashApiKey(rawKey);
     const active = (k: ApiKeyRow) => !k.revoked_at && (!k.expires_at || Date.parse(k.expires_at) > Date.now());
     const current = Array.from(this.apiKeysMap.values()).find(k => k.key_hash === hash && active(k));
-    if (current) return current;
+    if (current) return keyIdentity(current);
     const candidates = [...previousApiKeyDigests(rawKey), legacyApiKeyDigest(rawKey)];
     const old = Array.from(this.apiKeysMap.values()).find(k => candidates.includes(k.key_hash) && active(k));
     if (old) { old.key_hash = hash; this.apiKeysMap.set(old.id, old); }
-    return old;
+    return old ? keyIdentity(old) : undefined;
   }
 
   public createApiKey(projectId: string, data: { name: string; type: 'public' | 'secret' | 'service'; environment_id?: string }): { apiKey: ApiKeyRow; fullSecretKey: string } {

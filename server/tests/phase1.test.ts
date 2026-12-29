@@ -42,7 +42,10 @@ export async function runPhase1Tests() {
   assert(digest.startsWith('hmac-v1$') && /^[a-f0-9]{64}$/.test(digest.slice('hmac-v1$'.length)), 'Digest versionado obrigatório');
   assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.id === keyResult.apiKey.id, 'Chave nova deve autenticar');
   keyResult.apiKey.key_hash = legacyApiKeyDigest(keyResult.fullSecretKey);
-  assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve autenticar e migrar');
+  const authenticated = db.findApiKeyByRawKey(keyResult.fullSecretKey);
+  assert(authenticated?.id === keyResult.apiKey.id, 'Chave antiga deve autenticar');
+  assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve migrar');
+  assert(!!authenticated && !Object.hasOwn(authenticated, 'key_hash'), 'Autorizacao nao deve receber o digest privado');
   assert(!db.findApiKeyByRawKey(keyResult.fullSecretKey + 'x'), 'Chave incorreta deve ser negada');
   db.revokeApiKey(keyResult.apiKey.id);
   assert(!db.findApiKeyByRawKey(keyResult.fullSecretKey), 'Chave revogada deve ser negada');

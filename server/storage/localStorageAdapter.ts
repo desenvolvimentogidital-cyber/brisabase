@@ -18,12 +18,23 @@ export class LocalStorageAdapter implements StorageAdapter {
   }
 
   private resolveKey(storageKey: string): string {
-    const safeKey = storageKey.replace(/[^a-zA-Z0-9/_\-.]/g, '_');
-    const fullPath = path.join(this.rootDir, safeKey);
-    const resolved = path.resolve(fullPath);
-    const root = path.resolve(this.rootDir);
-    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+    if (typeof storageKey !== 'string' || storageKey.length > 4096 ||
+        !/^[a-zA-Z0-9/_\-.]+$/.test(storageKey) || path.isAbsolute(storageKey)) {
+      throw new Error('Invalid storage key.');
+    }
+    const segments = storageKey.split('/').filter(Boolean);
+    if (storageKey !== '.' && segments.some(segment => segment === '.' || segment === '..')) {
       throw new Error('Invalid storage key: path traversal detected.');
+    }
+    const root = this.rootDir;
+    if (fs.realpathSync(root) !== root) throw new Error('Storage root changed.');
+    const resolved = path.resolve(root, storageKey);
+    if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('Invalid storage key.');
+    let current = root;
+    for (const segment of segments) {
+      current = path.join(current, segment);
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) throw new Error('Symlink storage path denied.');
     }
     return resolved;
   }
@@ -33,8 +44,10 @@ export class LocalStorageAdapter implements StorageAdapter {
     const fullPath = this.resolveKey(storageKey);
     if (fullPath === this.rootDir) throw new Error('Invalid storage object path.');
     const parent = path.dirname(fullPath);
+    if (parent !== this.rootDir && !parent.startsWith(this.rootDir + path.sep)) throw new Error('Invalid storage directory.');
     fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
     if (fs.realpathSync(parent) !== parent) throw new Error('Symlink storage directory denied.');
+    if (!fullPath.startsWith(this.rootDir + path.sep)) throw new Error('Invalid storage object path.');
     const fd = fs.openSync(fullPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
     try {
       const info = fs.fstatSync(fd);
