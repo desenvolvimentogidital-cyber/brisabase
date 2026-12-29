@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -197,10 +198,12 @@ export class BackupEngine {
     const database = url.pathname.replace(/^\//, '');
     const user = url.username;
     const password = url.password;
-    const tmpFile = path.join(this.root, `restore_${randomUUID()}.dump`);
-    await mkdir(this.root, { recursive: true });
-    await writeFile(tmpFile, dump, {mode:0o600,flag:'wx'});
+    // The production image is non-root; use a private temporary directory
+    // rather than writing plaintext archives into the application tree.
+    const restoreDir=await mkdtemp(path.join(tmpdir(),'brisabase-restore-'));
+    const tmpFile=path.join(restoreDir,'database.dump');
     try {
+      await writeFile(tmpFile,dump,{mode:0o600,flag:'wx'});
       const args = [
         '--host', host,
         '--port', port,
@@ -233,7 +236,7 @@ export class BackupEngine {
         throw new Error('PostgreSQL restore failed.');
       }
     } finally {
-      await rm(tmpFile, { force: true });
+      await rm(restoreDir, { recursive:true, force:true });
     }
   }
 

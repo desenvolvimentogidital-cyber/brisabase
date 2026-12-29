@@ -46,6 +46,8 @@ expectReject('ALTER TABLE pg_authid ADD COLUMN unsafe text', /protected/i);
 expectReject('CREATE INDEX idx_unsafe ON pg_class (oid)', /protected/i);
 expectReject('TRUNCATE TABLE pg_authid', /protected/i);
 expectReject('SELECT * FROM other_schema.customer', /Schema-qualified relations/i);
+expectReject('SELECT * FROM public.users', /Schema-qualified relations/);
+expectReject('SELECT * FROM "public".users', /Schema-qualified relations/);
 expectReject('GRANT SELECT ON notes TO public', /not permitted/i);
 expectReject('CREATE EXTENSION pgcrypto', /not permitted/i);
 expectReject('WITH deleted AS (DELETE FROM notes RETURNING *) SELECT * FROM deleted', /Data-changing CTEs/i);
