@@ -321,8 +321,8 @@ export class StorageEngine {
       { extensions: ['pdf'], mime: 'application/pdf', magic: [0x25, 0x50, 0x44, 0x46] },
     ];
     const known = expected.find((entry) => entry.extensions.includes(extension));
-    if (!known || data.length < known.magic.length) return null;
-    if (mimeType.toLowerCase() !== known.mime || !startsWith(known.magic)) {
+    if (!known) return null;
+    if (data.length < known.magic.length || mimeType.toLowerCase() !== known.mime || !startsWith(known.magic)) {
       return `O conteúdo não corresponde ao tipo ${known.mime} declarado para .${extension}.`;
     }
     return null;
