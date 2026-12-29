@@ -53,6 +53,11 @@ async function main() {
   assert.equal(actual.digest('hex'),checksum);
   await app.deleteObject('qualification/streamed');
   console.log('RustFS signed fixed-length streaming PUT/GET and SHA-256: PASS');
+  const listed:string[]=[];
+  for await(const entry of app.inventory('qualification/',1))listed.push(entry.key);
+  assert.ok(listed.includes('qualification/persistent')&&listed.includes('qualification/copy'));
+  assert.equal(new Set(listed).size,listed.length);
+  console.log('RustFS paginated inventory with signed continuation token: PASS');
   await app.deleteObject('qualification/copy');
   assert.equal(await app.getObject('qualification/copy'), null);
   await backup.putObject('qualification/persistent', payload, 'text/plain');

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { mkdtemp, open, rm, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import type { PoolClient } from 'pg';
 import { localBillingEngine } from '../billing/localBillingEngine';
@@ -66,14 +66,63 @@ export class RealStorageEngine {
   public async listBuckets(ctx: StorageOpContext): Promise<StorageBucketDef[]> { const rows = await postgres.query('SELECT b.*,count(o.id) FILTER (WHERE o.deleted_at IS NULL) AS file_count,coalesce(sum(o.size) FILTER (WHERE o.deleted_at IS NULL),0) AS size_bytes FROM storage_buckets b LEFT JOIN storage_objects o ON o.bucket_id=b.id WHERE b.project_id=$1 AND b.environment_id=$2 GROUP BY b.id ORDER BY b.name', [ctx.projectId,ctx.environmentId]); return rows.map(bucket); }
   public async createBucket(ctx: StorageOpContext, data: { name: string; isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket creation is not allowed.'); if (!StoragePathUtils.isValidBucketName(data.name)) throw new Error('Invalid bucket name.'); const corsConfig=normalizeCorsRules(data.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules); const row = (await postgres.query('INSERT INTO storage_buckets(id,project_id,environment_id,name,is_public,file_size_limit,allowed_mime_types,versioning_enabled,created_by,cors_config,lifecycle_rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [id('bkt'),ctx.projectId,ctx.environmentId,data.name.toLowerCase(),Boolean(data.isPublic),data.fileSizeLimit || 100*1024*1024,data.allowedMimeTypes ? JSON.stringify(data.allowedMimeTypes) : null,data.versioningEnabled || false,ctx.userId || null,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
   public async updateBucket(ctx: StorageOpContext, name: string, data: { isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef | null> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket update is not allowed.'); const current = await this.getBucket(ctx,name); if (!current) return null; const corsConfig=normalizeCorsRules(data.corsConfig ?? current.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules ?? current.lifecycleRules); const row = (await postgres.query('UPDATE storage_buckets SET is_public=$2,file_size_limit=$3,allowed_mime_types=$4,versioning_enabled=$5,cors_config=$6,lifecycle_rules=$7,updated_at=now() WHERE id=$1 RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [current.id,data.isPublic ?? current.isPublic,data.fileSizeLimit ?? current.fileSizeLimit,data.allowedMimeTypes === undefined ? (current.allowedMimeTypes ? JSON.stringify(current.allowedMimeTypes) : null) : JSON.stringify(data.allowedMimeTypes),data.versioningEnabled ?? current.versioningEnabled,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
-  public async deleteBucket(ctx: StorageOpContext, name: string): Promise<boolean> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket deletion is not allowed.'); const current = await this.getBucket(ctx,name); if (!current) return false; const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL',[current.id]); if (Number(count[0]?.count || 0)) throw new Error('Bucket is not empty.'); return (await postgres.query<{ id: string }>('DELETE FROM storage_buckets WHERE id=$1 RETURNING id',[current.id])).length > 0; }
+  public async deleteBucket(ctx:StorageOpContext,name:string):Promise<boolean>{
+    if(!['owner','admin','developer','service'].includes(ctx.role))throw new Error('Bucket deletion is not allowed.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=(await client.query('SELECT id FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,name.toLowerCase()])).rows[0];
+      if(!row)return false;
+      const active=(await client.query("SELECT EXISTS(SELECT 1 FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL) OR EXISTS(SELECT 1 FROM storage_multipart_uploads WHERE bucket_id=$1 AND parts_cleaned_at IS NULL) AS busy",[row.id])).rows[0];
+      if(active.busy)throw new Error('Bucket is not empty or has pending uploads.');
+      await client.query('DELETE FROM storage_buckets WHERE id=$1',[row.id]);return true;
+    });
+  }
   private allowed(bucketDef: StorageBucketDef, mime: string, size: number): void { if (size > (bucketDef.fileSizeLimit || 0)) throw new Error('File exceeds the bucket size limit.'); if (bucketDef.allowedMimeTypes?.length && !bucketDef.allowedMimeTypes.includes(mime)) throw new Error('MIME type is not allowed by this bucket.'); }
   // All object publication and multipart reservation mutations take this
   // transaction lock in the same order; no stale quota check can race a commit.
   private async lockOrganization(client:PoolClient,ctx:StorageOpContext):Promise<void>{
     const result=await client.query('SELECT id FROM projects WHERE id=$1 AND organization_id=$2',[ctx.projectId,ctx.organizationId]);
     if(result.rowCount!==1)throw new Error('Invalid storage organization scope.');
+    // Fixed global lock precedes tenant lock for all managed byte mutations.
+    // The inventory cap includes temporary and orphan bytes, even on DB failure.
+    await client.query('SELECT pg_advisory_xact_lock(1111901778,5)');
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1),4)",['brisabase-storage:'+ctx.organizationId]);
+  }
+  private async assertPhysicalCapacity(delta:number):Promise<void>{
+    const cap=Number(process.env.BRISABASE_STORAGE_PHYSICAL_CAP_BYTES||10*1024**3);
+    if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(delta)||delta<0)throw new Error('Invalid physical storage cap.');
+    let used=0;
+    for await(const entry of adapter.inventory('')){
+      used+=entry.size;
+      if(!Number.isSafeInteger(used)||used+delta>cap)throw Object.assign(new Error('Physical storage capacity exceeded, including staged and orphan bytes.'),{code:'PLAN_LIMIT_EXCEEDED'});
+    }
+    if(used+delta>cap)throw Object.assign(new Error('Physical storage capacity exceeded.'),{code:'PLAN_LIMIT_EXCEEDED'});
+  }
+  private async reconcileScope(ctx:StorageOpContext):Promise<{deleted:number;bytes:number}>{
+    const grace=Number(process.env.BRISABASE_STORAGE_ORPHAN_GRACE_SECONDS??3600);
+    if(!Number.isSafeInteger(grace)||grace<0)throw new Error('Invalid orphan grace period.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const valid=await client.query('SELECT 1 FROM project_environments WHERE id=$1 AND project_id=$2',[ctx.environmentId,ctx.projectId]);
+      if(valid.rowCount!==1)throw new Error('Invalid storage environment scope.');
+      const refs=(await client.query('SELECT storage_key FROM storage_objects WHERE project_id=$1 AND environment_id=$2 UNION SELECT storage_key FROM storage_object_versions WHERE project_id=$1 AND environment_id=$2',[ctx.projectId,ctx.environmentId])).rows;
+      const keep=new Set<string>(refs.map(r=>r.storage_key));
+      const pending=(await client.query('SELECT parts,obsolete_parts FROM storage_multipart_uploads WHERE project_id=$1 AND environment_id=$2 AND parts_cleaned_at IS NULL',[ctx.projectId,ctx.environmentId])).rows;
+      for(const row of pending){for(const part of row.parts||[])keep.add(part.storageKey);for(const key of row.obsolete_parts||[])keep.add(key);}
+      let deleted=0,bytes=0;const cutoff=Date.now()-grace*1000;
+      // Only sweep known project/environment namespaces. Unknown namespaces
+      // are intentionally not deleted; their bytes still count against the cap.
+      for(const prefix of [`objects/${ctx.projectId}/${ctx.environmentId}/`,`multipart/${ctx.projectId}/${ctx.environmentId}/`]){
+        const candidates:{key:string;size:number}[]=[];
+        for await(const item of adapter.inventory(prefix)){if(!keep.has(item.key)&&item.lastModified<=cutoff)candidates.push(item);if(candidates.length>=100)break;}
+        for(const item of candidates){await adapter.deleteObject(item.key);deleted++;bytes+=item.size;}
+      }
+      return {deleted,bytes};
+    });
+  }
+  public async reconcileOrphans(ctx:StorageOpContext):Promise<{deleted:number;bytes:number}>{
+    if(!['owner','admin'].includes(ctx.role)||ctx.apiKeyType)throw new Error('Orphan reconciliation requires a control-plane administrator.');
+    return this.reconcileScope(ctx);
   }
   private async publishObject(client:PoolClient,ctx:StorageOpContext,bucketDef:StorageBucketDef,normalized:string,mime:string,size:number,checksum:string,options:StorageUploadOptions,writer:(key:string)=>Promise<{etag?:string}>,uploadId?:string):Promise<StorageObjectDef>{
     this.allowed(bucketDef,mime,size);
@@ -84,6 +133,7 @@ export class RealStorageEngine {
     // Immutable unique key: an aborted or ambiguous DB commit cannot replace
     // bytes referenced by an already-published metadata row.
     const key=storageKey(ctx,bucketDef.id,objectId,objectVersion)+'-'+randomUUID();
+    await this.assertPhysicalCapacity(size);
     const uploaded=await writer(key);
     if(current&&bucketDef.versioningEnabled)await client.query('INSERT INTO storage_object_versions(id,object_id,bucket_id,project_id,environment_id,path,version,storage_key,size,mime_type,etag,checksum,metadata,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())',[id('ver'),current.id,current.bucket_id,current.project_id,current.environment_id,current.path,current.version,current.storage_key,current.size,current.mime_type,current.etag,current.checksum,JSON.stringify(current.metadata||{}),current.created_by]);
     const filename=path.posix.basename(normalized),extension=path.posix.extname(filename).replace(/^\./,'').toLowerCase();
@@ -104,13 +154,32 @@ export class RealStorageEngine {
   public async listObjects(ctx: StorageOpContext, bucketName: string, options: { prefix?: string; limit?: number; offset?: number } = {}): Promise<{ objects: StorageObjectDef[]; total: number }> { const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); const prefix = options.prefix ? StoragePathUtils.normalizePrefix(options.prefix) : ''; if (options.prefix && prefix === null) throw new Error('Invalid object prefix.'); const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3)',[bucketDef.id,prefix,`${prefix}%`]); const rows = await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3) ORDER BY path LIMIT $4 OFFSET $5',[bucketDef.id,prefix,`${prefix}%`,Math.min(Math.max(options.limit || 100,1),1000),Math.max(options.offset || 0,0)]); return { objects: rows.map(object), total: Number(count[0]?.count || 0) }; }
   public async object(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectDef | null> { const bucketDef = await this.getBucket(ctx,bucketName); const normalized = StoragePathUtils.normalizePath(rawPath); if (!bucketDef || !normalized) return null; const row = (await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL',[bucketDef.id,normalized]))[0]; return row ? object(row) : null; }
   public async stream(ctx: StorageOpContext, bucketName: string, rawPath: string, range?: { start: number; end?: number }): Promise<{ object: StorageObjectDef; stream: Readable } | null> { const found = await this.object(ctx,bucketName,rawPath); if (!found) return null; const stream = await adapter.getObjectStream(found.storageKey,range); if (!stream) return null; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,downloaded_bytes,downloads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET downloaded_bytes=storage_usage.downloaded_bytes+EXCLUDED.downloaded_bytes,downloads_count=storage_usage.downloads_count+1',[ctx.projectId,ctx.environmentId,range?.end!==undefined ? range.end-range.start+1 : found.size]); return { object: found, stream }; }
-  public async remove(ctx: StorageOpContext, bucketName: string, rawPath: string, soft = true): Promise<boolean> { const found = await this.object(ctx,bucketName,rawPath); if (!found) return false; if (soft) { await postgres.execute('UPDATE storage_objects SET deleted_at=now(),deleted_by=$2 WHERE id=$1',[found.id,ctx.userId || null]); return true; } await adapter.deleteObject(found.storageKey); await postgres.execute('DELETE FROM storage_objects WHERE id=$1',[found.id]); return true; }
-  public async restore(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectDef | null> { const bucketDef = await this.getBucket(ctx,bucketName); const normalized = StoragePathUtils.normalizePath(rawPath); if (!bucketDef || !normalized) return null; const row = (await postgres.query('UPDATE storage_objects SET deleted_at=NULL,deleted_by=NULL,updated_at=now() WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NOT NULL RETURNING *',[bucketDef.id,normalized]))[0]; return row ? object(row) : null; }
+  public async remove(ctx:StorageOpContext,bucketName:string,rawPath:string,soft=true):Promise<boolean>{
+    const normalized=StoragePathUtils.normalizePath(rawPath);if(!normalized)return false;
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=(await client.query('SELECT o.id FROM storage_objects o JOIN storage_buckets b ON b.id=o.bucket_id WHERE b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NULL FOR UPDATE OF o',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
+      if(!row)return false;
+      if(soft)await client.query('UPDATE storage_objects SET deleted_at=now(),deleted_by=$2 WHERE id=$1',[row.id,ctx.userId||null]);
+      else await client.query('DELETE FROM storage_objects WHERE id=$1',[row.id]);
+      // Physical deletion is deferred to inventory reconciliation after commit.
+      return true;
+    });
+  }
+  public async restore(ctx:StorageOpContext,bucketName:string,rawPath:string):Promise<StorageObjectDef|null>{
+    const normalized=StoragePathUtils.normalizePath(rawPath);if(!normalized)return null;
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=(await client.query('UPDATE storage_objects o SET deleted_at=NULL,deleted_by=NULL,updated_at=now() FROM storage_buckets b WHERE o.bucket_id=b.id AND b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NOT NULL RETURNING o.*',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
+      return row?object(row):null;
+    });
+  }
   public async versions(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectVersionDef[]> { const found = await this.object(ctx,bucketName,rawPath); if (!found) throw new Error('Object not found.'); return (await postgres.query('SELECT * FROM storage_object_versions WHERE object_id=$1 ORDER BY version DESC',[found.id])).map(version); }
   public async usage(ctx: StorageOpContext): Promise<StorageUsageDef> { const buckets = await this.listBuckets(ctx); const usage = (await postgres.query<any>('SELECT * FROM storage_usage WHERE project_id=$1 AND environment_id=$2',[ctx.projectId,ctx.environmentId]))[0] || {}; return { projectId: ctx.projectId, environmentId: ctx.environmentId, totalFiles: buckets.reduce((total,item) => total+item.fileCount,0), totalBytes: buckets.reduce((total,item) => total+item.sizeBytes,0), bucketCount: buckets.length, uploadedBytes: Number(usage.uploaded_bytes || 0), downloadedBytes: Number(usage.downloaded_bytes || 0), uploadsCount: Number(usage.uploads_count || 0), downloadsCount: Number(usage.downloads_count || 0) }; }
   public async copyObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string):Promise<StorageObjectDef>{const source=await this.object(ctx,bucketName,fromRaw);const to=StoragePathUtils.normalizePath(toRaw);if(!source||!to)throw new Error('Source object or destination path is invalid.');if(await this.object(ctx,bucketName,to))throw new Error('Destination object already exists.');const bytes=await adapter.getObject(source.storageKey);if(!bytes)throw new Error('Source object bytes are unavailable.');return this.upload(ctx,bucketName,to,bytes,source.mimeType,{metadata:source.metadata,cacheControl:source.cacheControl,contentDisposition:source.contentDisposition});}
   public async moveObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string):Promise<StorageObjectDef>{const copied=await this.copyObject(ctx,bucketName,fromRaw,toRaw);const removed=await this.remove(ctx,bucketName,fromRaw,false);if(!removed)throw new Error('Source object could not be removed after copy.');return copied;}
   private lifecycleTimer:NodeJS.Timeout|null=null;
+  private reconciliationCursor='';
   public startLifecycleScheduler():void{if(this.lifecycleTimer)return;this.lifecycleTimer=setInterval(()=>void this.sweepLifecycle().catch(()=>undefined),60*60*1000);this.lifecycleTimer.unref?.();}
   public stopLifecycleScheduler():void{if(this.lifecycleTimer)clearInterval(this.lifecycleTimer);this.lifecycleTimer=null;}
   public async sweepLifecycle():Promise<{buckets:number;expiredObjects:number;abortedMultipart:number}>{
@@ -119,7 +188,10 @@ export class RealStorageEngine {
     for(const row of expired)if(await this.abortMultipart({organizationId:row.organization_id,projectId:row.project_id,environmentId:row.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true},row.id))expiredUploads++;
     const cleanup=await postgres.query<{id:string}>("SELECT id FROM storage_multipart_uploads WHERE status IN ('completed','aborted') AND parts_cleaned_at IS NULL ORDER BY updated_at LIMIT 100");
     for(const row of cleanup)await this.cleanupMultipart(row.id).catch(()=>undefined);
-    const rows=await postgres.query<any>("SELECT b.name,b.project_id,b.environment_id,p.organization_id FROM storage_buckets b JOIN projects p ON p.id=b.project_id WHERE b.lifecycle_rules<>\'[]\'::jsonb");let expiredObjects=0,abortedMultipart=expiredUploads;for(const row of rows){const result=await this.applyLifecycle({organizationId:row.organization_id,projectId:row.project_id,environmentId:row.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true},row.name);expiredObjects+=result.expiredObjects;abortedMultipart+=result.abortedMultipart;}return{buckets:rows.length,expiredObjects,abortedMultipart};}
+    const scopes=await postgres.query<any>("SELECT e.id AS environment_id,e.project_id,p.organization_id FROM project_environments e JOIN projects p ON p.id=e.project_id WHERE e.id>$1 ORDER BY e.id LIMIT 20",[this.reconciliationCursor]);
+    for(const scope of scopes){await this.reconcileScope({organizationId:scope.organization_id,projectId:scope.project_id,environmentId:scope.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true}).catch(()=>undefined);this.reconciliationCursor=scope.environment_id;}
+    if(scopes.length<20)this.reconciliationCursor='';
+    const rows=await postgres.query<any>("SELECT b.name,b.project_id,b.environment_id,p.organization_id FROM storage_buckets b JOIN projects p ON p.id=b.project_id WHERE b.lifecycle_rules<>'[]'::jsonb");let expiredObjects=0,abortedMultipart=expiredUploads;for(const row of rows){const result=await this.applyLifecycle({organizationId:row.organization_id,projectId:row.project_id,environmentId:row.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true},row.name);expiredObjects+=result.expiredObjects;abortedMultipart+=result.abortedMultipart;}return{buckets:rows.length,expiredObjects,abortedMultipart};}
 
   private async lockedMultipart(client:PoolClient,ctx:StorageOpContext,uploadId:string):Promise<any>{
     const row=(await client.query('SELECT m.*,b.name AS bucket_name,b.file_size_limit,b.allowed_mime_types,b.versioning_enabled FROM storage_multipart_uploads m JOIN storage_buckets b ON b.id=m.bucket_id AND b.project_id=m.project_id AND b.environment_id=m.environment_id WHERE m.id=$1 AND m.project_id=$2 AND m.environment_id=$3 AND (m.created_by IS NOT DISTINCT FROM $4 OR $5) FOR UPDATE OF m,b',[uploadId,ctx.projectId,ctx.environmentId,ctx.userId||null,ctx.bypassRls===true&&ctx.role==='service'])).rows[0];
@@ -170,6 +242,7 @@ export class RealStorageEngine {
       // the quota as well. Identical retries do not create new bytes.
       await localBillingEngine.assertStorageReservation(client,ctx.organizationId,content.length);
       const key=`${row.storage_key}/part-${String(partNumber).padStart(5,'0')}-${randomUUID()}`;
+      await this.assertPhysicalCapacity(content.length);
       const result=await adapter.putObject(key,content,'application/octet-stream');
       const next=parts.filter(p=>Number(p.partNumber)!==partNumber);
       next.push({partNumber,size:content.length,etag:result.etag||null,checksum,storageKey:key});next.sort((a,b)=>a.partNumber-b.partNumber);
@@ -193,6 +266,8 @@ export class RealStorageEngine {
       if(!parts.length||parts.some((p,i)=>Number(p.partNumber)!==i+1||!/^[a-f0-9]{64}$/.test(p.checksum||'')))throw new Error('Multipart parts must be contiguous and checksummed; resend legacy parts.');
       const total=parts.reduce((sum,p)=>sum+Number(p.size),0);
       if(total!==Number(row.uploaded_bytes)||total>Math.min(Number(row.file_size_limit),MAX_MULTIPART_BYTES))throw new Error('Invalid multipart size.');
+      const disk=await statfs(tmpdir());
+      if(disk.bavail*disk.bsize<total+64*1024*1024)throw new Error('Insufficient staging disk capacity.');
       const dir=await mkdtemp(path.join(tmpdir(),'brisabase-multipart-')),file=path.join(dir,'object');
       try{
         const handle=await open(file,'wx',0o600);
@@ -235,8 +310,31 @@ export class RealStorageEngine {
   }
   public async transformImage(ctx: StorageOpContext,bucketName:string,rawPath:string,options:StorageImageTransformOptions):Promise<{buffer:Buffer;mimeType:string;etag:string}> { const found=await this.object(ctx,bucketName,rawPath); if(!found)throw new Error('Object not found.'); if(!found.mimeType.startsWith('image/'))throw new Error('Only image objects can be transformed.'); const source=await adapter.getObject(found.storageKey); if(!source)throw new Error('Object bytes are unavailable.'); const width=options.width?Math.min(Math.max(Math.floor(options.width),1),4096):undefined; const height=options.height?Math.min(Math.max(Math.floor(options.height),1),4096):undefined; let image=sharp(source,{limitInputPixels:40_000_000,failOn:'warning'}).rotate(); if(width||height)image=image.resize({width,height,fit:options.resize||'cover',position:options.crop||'center',withoutEnlargement:true}); if(options.rotate)image=image.rotate(options.rotate); const quality=Math.min(Math.max(Number(options.quality)||82,1),100); let mime=found.mimeType; switch(options.format){case'webp':image=image.webp({quality});mime='image/webp';break;case'avif':image=image.avif({quality});mime='image/avif';break;case'jpeg':image=image.jpeg({quality});mime='image/jpeg';break;case'png':image=image.png({quality});mime='image/png';break;default: if(found.mimeType==='image/jpeg')image=image.jpeg({quality}); else if(found.mimeType==='image/png')image=image.png({quality}); else if(found.mimeType==='image/webp')image=image.webp({quality});}
     const buffer=await image.toBuffer(); return {buffer,mimeType:mime,etag:createHash('sha256').update(buffer).digest('hex')}; }
-  public async applyLifecycle(ctx:StorageOpContext,bucketName:string):Promise<{expiredObjects:number;abortedMultipart:number}> { const bucketDef=await this.getBucket(ctx,bucketName); if(!bucketDef)throw new Error('Bucket not found.'); let expiredObjects=0,abortedMultipart=0; for(const rule of (bucketDef.lifecycleRules||[])){if(!rule.enabled)continue; const prefix=rule.prefix?(StoragePathUtils.normalizePrefix(rule.prefix)||''):''; if(rule.expireAfterDays&&rule.expireAfterDays>0){const result=await postgres.query<any>('UPDATE storage_objects SET deleted_at=now(),deleted_by=\'lifecycle\' WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3) AND updated_at<now()-($4||\' days\')::interval RETURNING id',[bucketDef.id,prefix,`${prefix}%`,String(rule.expireAfterDays)]);expiredObjects+=result.length;} if(rule.abortIncompleteMultipartAfterDays&&rule.abortIncompleteMultipartAfterDays>0){const uploads=await postgres.query<any>('SELECT id FROM storage_multipart_uploads WHERE bucket_id=$1 AND status=\'pending\' AND created_at<now()-($2||\' days\')::interval',[bucketDef.id,String(rule.abortIncompleteMultipartAfterDays)]);for(const upload of uploads)if(await this.abortMultipart(ctx,upload.id))abortedMultipart+=1;}}
-    return {expiredObjects,abortedMultipart}; }
+  public async applyLifecycle(ctx:StorageOpContext,bucketName:string):Promise<{expiredObjects:number;abortedMultipart:number}>{
+    if(!['owner','admin','developer','service'].includes(ctx.role)||ctx.apiKeyType)throw new Error('Lifecycle management is not allowed.');
+    const bucketDef=await this.getBucket(ctx,bucketName);if(!bucketDef)throw new Error('Bucket not found.');
+    let expiredObjects=0,abortedMultipart=0;
+    const service={...ctx,role:'service',bypassRls:true};
+    for(const rule of bucketDef.lifecycleRules||[]){
+      if(!rule.enabled)continue;
+      const prefix=rule.prefix?StoragePathUtils.normalizePrefix(rule.prefix):'';
+      if(prefix===null)throw new Error('Invalid lifecycle prefix.');
+      if(rule.expireAfterDays&&rule.expireAfterDays>0){
+        expiredObjects+=await postgres.transaction(async client=>{
+          await this.lockOrganization(client,ctx);
+          return (await client.query("UPDATE storage_objects SET deleted_at=now(),deleted_by='lifecycle' WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2 AND updated_at<now()-($3||' days')::interval RETURNING id",[bucketDef.id,prefix,String(rule.expireAfterDays)])).rowCount||0;
+        });
+      }
+      if(rule.abortIncompleteMultipartAfterDays&&rule.abortIncompleteMultipartAfterDays>0){
+        const uploads=await postgres.query<any>("SELECT id FROM storage_multipart_uploads WHERE bucket_id=$1 AND status='pending' AND left(path,length($2))=$2 AND created_at<now()-($3||' days')::interval",[bucketDef.id,prefix,String(rule.abortIncompleteMultipartAfterDays)]);
+        for(const upload of uploads)if(await this.abortMultipart(service,upload.id))abortedMultipart++;
+      }
+    }
+    // Absolute expiry is enforced independently of configured lifecycle rules.
+    const expired=await postgres.query<any>("SELECT id FROM storage_multipart_uploads WHERE bucket_id=$1 AND status='pending' AND expires_at<=now()",[bucketDef.id]);
+    for(const upload of expired)if(await this.abortMultipart(service,upload.id))abortedMultipart++;
+    return {expiredObjects,abortedMultipart};
+  }
   public corsHeaders(bucketDef:StorageBucketDef,origin:string,method:string):Record<string,string> { for(const rule of (bucketDef.corsConfig||[])){if(!(rule.allowedOrigins.includes('*')||rule.allowedOrigins.includes(origin)))continue;if(!rule.allowedMethods.includes(method as any))continue;return {'Access-Control-Allow-Origin':rule.allowedOrigins.includes('*')?'*':origin,'Access-Control-Allow-Methods':rule.allowedMethods.join(', '),'Access-Control-Allow-Headers':(rule.allowedHeaders||[]).join(', '),'Access-Control-Expose-Headers':(rule.exposedHeaders||['ETag','Content-Range']).join(', '),'Access-Control-Max-Age':String(Math.min(Math.max(rule.maxAgeSeconds||3600,0),86400)),'Vary':'Origin'};} return {}; }
   /**
    * Exports the PostgreSQL metadata and the exact MinIO object bytes for one
@@ -271,25 +369,37 @@ export class RealStorageEngine {
     const scoped = (items: any[]) => items.every((item) => item.project_id === ctx.projectId && item.environment_id === ctx.environmentId);
     if (!scoped(state.buckets) || !scoped(state.objects) || !scoped(state.versions)) throw new Error('Storage backup scope does not match the restore target.');
 
-    const contents = new Map<string, string>(state.contents);
-    const incoming = [...state.objects, ...state.versions] as any[];
-    for (const item of incoming) {
-      const data = contents.get(String(item.storage_key));
-      if (!data) throw new Error(`Storage backup is missing bytes for '${item.storage_key}'.`);
-      await adapter.putObject(String(item.storage_key), Buffer.from(data, 'base64'), String(item.mime_type || 'application/octet-stream'));
-    }
-
-    const existingObjects = await postgres.query<any>('SELECT storage_key FROM storage_objects WHERE project_id=$1 AND environment_id=$2', [ctx.projectId, ctx.environmentId]);
-    const existingVersions = await postgres.query<any>('SELECT storage_key FROM storage_object_versions WHERE project_id=$1 AND environment_id=$2', [ctx.projectId, ctx.environmentId]);
-    await postgres.transaction(async (client) => {
+    state=structuredClone(state);
+    const contents=new Map<string,string>(state.contents);
+    const incoming=[...state.objects,...state.versions] as any[];
+    await postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const pending=(await client.query("SELECT 1 FROM storage_multipart_uploads WHERE project_id=$1 AND environment_id=$2 AND parts_cleaned_at IS NULL LIMIT 1",[ctx.projectId,ctx.environmentId])).rowCount;
+      if(pending)throw new Error('Finish or abort pending multipart uploads before restore.');
+      const existing=(await client.query("SELECT (SELECT coalesce(sum(size),0) FROM storage_objects WHERE project_id=$1 AND environment_id=$2)+(SELECT coalesce(sum(size),0) FROM storage_object_versions WHERE project_id=$1 AND environment_id=$2) AS bytes",[ctx.projectId,ctx.environmentId])).rows[0];
+      const prefix=`objects/${ctx.projectId}/${ctx.environmentId}/`;
+      let total=0;
+      for(const item of incoming){
+        const key=String(item.storage_key),data=contents.get(key);
+        if(!key.startsWith(prefix)||data===undefined)throw new Error('Invalid scoped backup object.');
+        const bytes=Buffer.from(data,'base64');
+        if(bytes.length!==Number(item.size)||!item.checksum||createHash('sha256').update(bytes).digest('hex')!==item.checksum)throw new Error('Storage backup checksum or size mismatch.');
+        total+=bytes.length;
+      }
+      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,Math.max(0,total-Number(existing.bytes)));
+      await this.assertPhysicalCapacity(total);
+      for(const item of incoming){
+        const bytes=Buffer.from(contents.get(String(item.storage_key))!,'base64');
+        item.storage_key=String(item.storage_key)+'-restore-'+randomUUID();
+        await adapter.putObject(item.storage_key,bytes,String(item.mime_type||'application/octet-stream'));
+      }
       await client.query('DELETE FROM storage_buckets WHERE project_id=$1 AND environment_id=$2', [ctx.projectId, ctx.environmentId]);
       for (const item of state.buckets) await client.query('INSERT INTO storage_buckets(id,project_id,environment_id,name,is_public,file_size_limit,allowed_mime_types,versioning_enabled,created_by,created_at,updated_at,cors_config,lifecycle_rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)', [item.id,item.project_id,item.environment_id,item.name,item.is_public,item.file_size_limit,item.allowed_mime_types === null || typeof item.allowed_mime_types === 'string' ? item.allowed_mime_types : JSON.stringify(item.allowed_mime_types),item.versioning_enabled,item.created_by,item.created_at,item.updated_at,typeof item.cors_config === 'string' ? item.cors_config : JSON.stringify(item.cors_config || []),typeof item.lifecycle_rules === 'string' ? item.lifecycle_rules : JSON.stringify(item.lifecycle_rules || [])]);
       for (const item of state.objects) await client.query('INSERT INTO storage_objects(id,bucket_id,project_id,environment_id,path,name,extension,mime_type,size,etag,checksum,storage_key,metadata,cache_control,content_disposition,version,created_by,updated_by,created_at,updated_at,deleted_at,deleted_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)', [item.id,item.bucket_id,item.project_id,item.environment_id,item.path,item.name,item.extension,item.mime_type,item.size,item.etag,item.checksum,item.storage_key,typeof item.metadata === 'string' ? item.metadata : JSON.stringify(item.metadata || {}),item.cache_control,item.content_disposition,item.version,item.created_by,item.updated_by,item.created_at,item.updated_at,item.deleted_at,item.deleted_by]);
       for (const item of state.versions) await client.query('INSERT INTO storage_object_versions(id,object_id,bucket_id,project_id,environment_id,path,version,storage_key,size,mime_type,etag,checksum,metadata,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)', [item.id,item.object_id,item.bucket_id,item.project_id,item.environment_id,item.path,item.version,item.storage_key,item.size,item.mime_type,item.etag,item.checksum,typeof item.metadata === 'string' ? item.metadata : JSON.stringify(item.metadata || {}),item.created_by,item.created_at]);
       if (state.usage) await client.query('INSERT INTO storage_usage(project_id,environment_id,uploaded_bytes,downloaded_bytes,uploads_count,downloads_count) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,environment_id) DO UPDATE SET uploaded_bytes=EXCLUDED.uploaded_bytes,downloaded_bytes=EXCLUDED.downloaded_bytes,uploads_count=EXCLUDED.uploads_count,downloads_count=EXCLUDED.downloads_count', [ctx.projectId,ctx.environmentId,state.usage.uploaded_bytes || 0,state.usage.downloaded_bytes || 0,state.usage.uploads_count || 0,state.usage.downloads_count || 0]);
     });
-    const restoredKeys = new Set(incoming.map((item) => String(item.storage_key)));
-    for (const item of [...existingObjects, ...existingVersions]) if (!restoredKeys.has(String(item.storage_key))) await adapter.deleteObject(String(item.storage_key));
+    // Previous and abandoned restore keys are reclaimed only after metadata commit.
   }
   public signedToken(ctx: StorageOpContext, bucketName: string, rawPath: string, operation: 'read' | 'upload', expiresIn: number): { token: string; expiresAt: string } { const path = StoragePathUtils.normalizePath(rawPath); if (!path) throw new Error('Invalid object path.'); const expiresAt = new Date(Date.now()+Math.min(Math.max(expiresIn || 60,1),604800)*1000).toISOString(); const payload = Buffer.from(JSON.stringify({ o:ctx.organizationId,p:ctx.projectId,e:ctx.environmentId,b:bucketName,k:path,op:operation,exp:expiresAt })).toString('base64url'); return { token: `${payload}.${createHmac('sha256',config.jwtSecret).update(payload).digest('base64url')}`, expiresAt }; }
   public resolveToken(token: string, operation: 'read' | 'upload'): { ctx: StorageOpContext; bucket: string; path: string } | null { try { const [payload,sig] = token.split('.'); const expected = createHmac('sha256',config.jwtSecret).update(payload).digest('base64url'); if (!payload || !sig || Buffer.byteLength(sig)!==Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(sig),Buffer.from(expected))) return null; const parsed=JSON.parse(Buffer.from(payload,'base64url').toString()) as any; if (parsed.op!==operation || Date.parse(parsed.exp)<=Date.now() || !StoragePathUtils.normalizePath(parsed.k)) return null; return { ctx:{organizationId:parsed.o,projectId:parsed.p,environmentId:parsed.e,role:'service',userId:'signed-url'},bucket:parsed.b,path:parsed.k }; } catch { return null; } }

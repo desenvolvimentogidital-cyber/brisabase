@@ -26,7 +26,10 @@ export class S3StorageAdapter implements StorageAdapter {
     const endpoint = this.options.endpoint.replace(/\/$/, '');
     const [rawPath, rawQuery] = key.split('?', 2);
     const url = new URL(`${endpoint}/${encodeURIComponent(this.options.bucket)}/${rawPath.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`);
-    if (rawQuery) url.search = rawQuery;
+    if(rawQuery){
+      const encode=(v:string)=>encodeURIComponent(v).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+      url.search=[...new URLSearchParams(rawQuery)].map(([k,v])=>[encode(k),encode(v)]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0).map(([k,v])=>k+'='+v).join('&');
+    }
     return url;
   }
 
@@ -51,7 +54,7 @@ export class S3StorageAdapter implements StorageAdapter {
     };
     const signedHeaderNames = Object.keys(merged).sort();
     const canonicalHeaders = signedHeaderNames.map((name) => `${name}:${merged[name as keyof typeof merged].trim()}\n`).join('');
-    const canonicalRequest = [method, url.pathname, url.searchParams.toString(), canonicalHeaders, signedHeaderNames.join(';'), payloadHash].join('\n');
+    const canonicalRequest = [method, url.pathname, url.search.slice(1), canonicalHeaders, signedHeaderNames.join(';'), payloadHash].join('\n');
     const scope = `${dateStamp}/${this.options.region}/s3/aws4_request`;
     const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, crypto.createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
     const dateKey = this.hmac(`AWS4${this.options.secretKey}`, dateStamp);
@@ -126,11 +129,35 @@ export class S3StorageAdapter implements StorageAdapter {
     return { size: Number(response.headers.get('content-length') || 0), etag: response.headers.get('etag')?.replaceAll('"', '') || undefined };
   }
 
-  public async listObjects(prefix: string): Promise<string[]> {
-    const response = await this.request('GET', `?list-type=2&prefix=${encodeURIComponent(prefix)}`);
-    await this.expect(response);
-    const xml = await response.text();
-    return [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((match) => match[1]);
+  public async *inventory(prefix:string,pageSize=1000):AsyncGenerator<{key:string;size:number;lastModified:number}>{
+    if(!Number.isInteger(pageSize)||pageSize<1||pageSize>1000)throw new Error('Invalid S3 page size.');
+    const decode=(s:string)=>s.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,m=>{
+      const named:Record<string,string>={'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'"};
+      return named[m]??String.fromCodePoint(m.startsWith('&#x')?parseInt(m.slice(3,-1),16):parseInt(m.slice(2,-1),10));
+    });
+    let cursor:string|undefined;const seen=new Set<string>();
+    do{
+      const query=new URLSearchParams({'list-type':'2','max-keys':String(pageSize),prefix});
+      if(cursor)query.set('continuation-token',cursor);
+      const response=await this.request('GET','?'+query.toString());await this.expect(response);
+      const xml=await response.text();
+      const field=(source:string,tag:string)=>source.match(new RegExp('<'+tag+'>([^<]*)</'+tag+'>'))?.[1];
+      if(!/<ListBucketResult[\s>]/.test(xml))throw new Error('Invalid S3 inventory response.');
+      for(const match of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)){
+        const key=decode(field(match[1],'Key')??''),size=Number(field(match[1],'Size')),lastModified=Date.parse(field(match[1],'LastModified')??'');
+        if(!key.startsWith(prefix)||!Number.isSafeInteger(size)||size<0||!Number.isFinite(lastModified))throw new Error('Invalid S3 inventory entry.');
+        yield {key,size,lastModified};
+      }
+      const truncated=field(xml,'IsTruncated');
+      if(truncated!=='true'&&truncated!=='false')throw new Error('Invalid S3 pagination response.');
+      if(truncated==='false')return;
+      const next=decode(field(xml,'NextContinuationToken')??'');
+      if(!next||seen.has(next))throw new Error('S3 pagination did not advance.');
+      seen.add(next);cursor=next;
+    }while(cursor);
+  }
+  public async listObjects(prefix:string):Promise<string[]>{
+    const keys:string[]=[];for await(const item of this.inventory(prefix))keys.push(item.key);return keys;
   }
 
   public async createSignedUrl(storageKey: string, _expiresInSeconds: number): Promise<string> {

@@ -28,6 +28,7 @@ export type StorageObject = {
   [key: string]: unknown;
 };
 
+export type MultipartStatus={id:string;path:string;status:string;uploadedBytes:number;parts:Array<{partNumber:number;size:number;checksum?:string;etag?:string}>};
 export type StorageListResult = {
   objects: StorageObject[];
   total: number;
@@ -217,6 +218,16 @@ export class BrisaBaseClient {
   };
 
   public readonly storage = {
+    initiateMultipart:(bucket:string,path:string,mimeType='application/octet-stream',expiresIn=86400)=>this.request<{id:string;path:string;expiresAt:string}>(`/storage/v1/multipart/buckets/${encodeURIComponent(bucket)}`,{method:'POST',auth:'required',body:JSON.stringify({path,mimeType,expiresIn})}),
+    multipartStatus:(uploadId:string)=>this.request<MultipartStatus>(`/storage/v1/multipart/${encodeURIComponent(uploadId)}`,{method:'GET',auth:'required'}),
+    uploadPart:async(uploadId:string,partNumber:number,body:Blob|ArrayBuffer|Uint8Array,checksum?:string)=>{
+      if(!Number.isInteger(partNumber)||partNumber<1||partNumber>10000)throw new BrisaBaseError('Invalid part number.',400,'INVALID_PART');
+      const size=body instanceof Blob?body.size:body.byteLength;
+      if(!size||size>32*1024*1024)throw new BrisaBaseError('Part size must be between 1 byte and 32 MiB.',400,'INVALID_PART');
+      return this.request<{partNumber:number;size:number;checksum:string}>(`/storage/v1/multipart/${encodeURIComponent(uploadId)}/parts/${partNumber}`,{method:'PUT',auth:'required',headers:{'Content-Type':'application/octet-stream',...(checksum?{'x-content-sha256':checksum}:{})},body:body as BodyInit});
+    },
+    completeMultipart:(uploadId:string,checksum?:string)=>this.request<StorageObject>(`/storage/v1/multipart/${encodeURIComponent(uploadId)}/complete`,{method:'POST',auth:'required',body:JSON.stringify({checksum})}),
+    abortMultipart:(uploadId:string)=>this.request<{success:boolean}>(`/storage/v1/multipart/${encodeURIComponent(uploadId)}`,{method:'DELETE',auth:'required'}),
     list: (bucket: string, options: { prefix?: string; limit?: number; offset?: number } = {}) => {
       const search = new URLSearchParams();
       if (options.prefix) search.set('prefix', options.prefix);

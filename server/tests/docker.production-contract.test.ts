@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
+import {createClient} from '../../developer/sdk/client';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -183,6 +185,27 @@ async function runContract(): Promise<void> {
   await expect(`/api/storage/multipart/${limited.id}/parts/1`,400,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream'},body:Buffer.alloc(1025) as unknown as BodyInit});
   await json(`/api/storage/multipart/${limited.id}`,200,'DELETE',undefined,scopeA);
   console.log('Real multipart: concurrent parts, idempotent retry, scoped resume, checksum rejection, streaming assembly, replay and bucket cap: PASS');
+
+  if(process.env.BRISABASE_STORAGE_RESTART_FIXTURE){
+    // SDK uses the data-plane API key, not a management JWT. The fixture
+    // contains a disposable credential and is never uploaded as evidence.
+    const sdk=createClient({url:base,projectId:projectA.id,environmentId:environmentA.id,apiKey:keyA.fullSecretKey});
+    await json(`/api/storage/buckets/${bucketName}`,200,'PATCH',{fileSizeLimit:128*1024*1024,lifecycleRules:[{id:'literal',enabled:true,prefix:'old_%/',expireAfterDays:1,abortIncompleteMultipartAfterDays:1}]},scopeA);
+    const resumed=await sdk.storage.initiateMultipart(bucketName,'restart.bin');
+    const chunk=Buffer.alloc(28*1024*1024,71);
+    const checksum=createHash('sha256').update(chunk).digest('hex');
+    await Promise.all([sdk.storage.uploadPart(resumed.id,1,chunk,checksum),sdk.storage.uploadPart(resumed.id,2,chunk,checksum)]);
+    const oldSession=await sdk.storage.initiateMultipart(bucketName,'old_%/pending');
+    const otherSession=await sdk.storage.initiateMultipart(bucketName,'old_X/pending');
+    await sdk.storage.uploadPart(oldSession.id,1,Buffer.from('expired'));
+    await sdk.storage.uploadPart(otherSession.id,1,Buffer.from('keep'));
+    await sdk.storage.upload(bucketName,'old_%/expire.txt','expire','text/plain');
+    await sdk.storage.upload(bucketName,'old_X/keep.txt','keep','text/plain');
+    await sdk.storage.upload(bucketName,'orphan.txt','old','text/plain');
+    await sdk.storage.upload(bucketName,'orphan.txt','new','text/plain');
+    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
+    console.log('SDK multipart fixture: 56 MiB committed before application restart.');
+  }
 
   const backups = await json('/api/backups', 200, 'GET', undefined, scopeA);
   assert.ok(Array.isArray(backups), 'Production encrypted backup listing must be available when BACKUP_ENABLED=true.');

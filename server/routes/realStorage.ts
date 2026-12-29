@@ -118,20 +118,20 @@ async function multipartAccess(req:StorageRequest,res:Response,write:boolean):Pr
 function multipartFailure(res:Response,error:any):void{
   failure(res,error?.code==='PLAN_LIMIT_EXCEEDED'?429:400,error?.code==='PLAN_LIMIT_EXCEEDED'?'PLAN_LIMIT_EXCEEDED':'MULTIPART_ERROR',error instanceof Error?error.message:'Multipart operation failed.');
 }
-realStorageRouter.post('/api/storage/buckets/:bucket/multipart',async(req:StorageRequest,res)=>{try{
+realStorageRouter.post(['/api/storage/buckets/:bucket/multipart','/storage/v1/multipart/buckets/:bucket'],async(req:StorageRequest,res)=>{try{
   const objectPath=String(req.body?.path||'');const current=await realStorageEngine.object(ctx(req),req.params.bucket,objectPath);
   if(!allowed(ctx(req),req.params.bucket,current?'UPDATE':'INSERT',objectPath,current?{path:current.path,owner_id:current.createdBy}:undefined,{path:objectPath,owner_id:ctx(req).userId}))return failure(res,403,'RLS_DENIED','Security policy denied multipart upload.');
   res.status(201).json(await realStorageEngine.initiateMultipart(ctx(req),req.params.bucket,objectPath,String(req.body?.mimeType||'application/octet-stream'),{metadata:req.body?.metadata,cacheControl:req.body?.cacheControl,contentDisposition:req.body?.contentDisposition},Number(req.body?.expiresIn)||86400));
 }catch(error){multipartFailure(res,error);}});
-realStorageRouter.get('/api/storage/multipart/:uploadId',async(req:StorageRequest,res)=>{try{const value=await multipartAccess(req,res,false);if(value)res.json(value);}catch(error){multipartFailure(res,error);}});
-realStorageRouter.put('/api/storage/multipart/:uploadId/parts/:partNumber',express.raw({type:()=>true,limit:'32mb'}),async(req:StorageRequest,res)=>{try{
+realStorageRouter.get(['/api/storage/multipart/:uploadId','/storage/v1/multipart/:uploadId'],async(req:StorageRequest,res)=>{try{const value=await multipartAccess(req,res,false);if(value)res.json(value);}catch(error){multipartFailure(res,error);}});
+realStorageRouter.put(['/api/storage/multipart/:uploadId/parts/:partNumber','/storage/v1/multipart/:uploadId/parts/:partNumber'],express.raw({type:()=>true,limit:'32mb'}),async(req:StorageRequest,res)=>{try{
   if(!await multipartAccess(req,res,true))return;
   if(!Buffer.isBuffer(req.body))return failure(res,400,'INVALID_INPUT','Raw multipart part bytes are required.');
   const checksum=req.headers['x-content-sha256'];
   if(Array.isArray(checksum))return failure(res,400,'INVALID_INPUT','Invalid checksum header.');
   res.status(201).json(await realStorageEngine.uploadMultipartPart(ctx(req),req.params.uploadId,Number(req.params.partNumber),req.body,checksum));
 }catch(error){multipartFailure(res,error);}});
-realStorageRouter.post('/api/storage/multipart/:uploadId/complete',async(req:StorageRequest,res)=>{try{
+realStorageRouter.post(['/api/storage/multipart/:uploadId/complete','/storage/v1/multipart/:uploadId/complete'],async(req:StorageRequest,res)=>{try{
   const status=await multipartAccess(req,res,true);if(!status)return;
   const checksum=req.body?.checksum;
   if(checksum!==undefined&&typeof checksum!=='string')return failure(res,400,'INVALID_INPUT','Invalid checksum.');
@@ -139,11 +139,12 @@ realStorageRouter.post('/api/storage/multipart/:uploadId/complete',async(req:Sto
   if(status.status!=='completed')void webhookEngine.emit(ctx(req),'storage.multipart.completed',{uploadId:req.params.uploadId,bucketId:object.bucketId,path:object.path,size:object.size},ctx(req).requestId);
   res.json(publicObject(object));
 }catch(error){multipartFailure(res,error);}});
-realStorageRouter.delete('/api/storage/multipart/:uploadId',async(req:StorageRequest,res)=>{try{
+realStorageRouter.delete(['/api/storage/multipart/:uploadId','/storage/v1/multipart/:uploadId'],async(req:StorageRequest,res)=>{try{
   if(!await multipartAccess(req,res,true))return;
   if(!await realStorageEngine.abortMultipart(ctx(req),req.params.uploadId))return failure(res,404,'MULTIPART_NOT_FOUND','Multipart upload not found.');
   res.json({success:true});
 }catch(error){multipartFailure(res,error);}});
+realStorageRouter.post('/api/storage/reconcile',async(req:StorageRequest,res)=>{try{res.json(await realStorageEngine.reconcileOrphans(ctx(req)));}catch(error){failure(res,403,'RECONCILIATION_DENIED',error instanceof Error?error.message:'Reconciliation failed.');}});
 realStorageRouter.post('/api/storage/buckets/:bucket/lifecycle/run',async(req:StorageRequest,res)=>{try{const result=await realStorageEngine.applyLifecycle(ctx(req),req.params.bucket);void webhookEngine.emit(ctx(req),'storage.lifecycle.completed',{bucket:req.params.bucket,...result},ctx(req).requestId);res.json(result);}catch(error){failure(res,400,'LIFECYCLE_ERROR',error instanceof Error?error.message:'Unable to apply lifecycle rules.');}});
 realStorageRouter.get('/api/storage/buckets/:bucket/transform/*',async(req:StorageRequest,res)=>{try{const objectPath=String((req.params as any)[0]||'');const source=await realStorageEngine.object(ctx(req),req.params.bucket,objectPath);if(!source)return failure(res,404,'OBJECT_NOT_FOUND','Object not found.');if(!allowed(ctx(req),req.params.bucket,'SELECT',objectPath,{path:source.path,owner_id:source.createdBy}))return failure(res,403,'RLS_DENIED','Security policy denied image transformation.');const transformed=await realStorageEngine.transformImage(ctx(req),req.params.bucket,objectPath,{width:Number(req.query.width)||undefined,height:Number(req.query.height)||undefined,resize:req.query.resize as any,crop:req.query.crop as any,rotate:Number(req.query.rotate)||undefined,quality:Number(req.query.quality)||undefined,format:req.query.format as any});res.setHeader('Content-Type',transformed.mimeType);res.setHeader('Content-Length',String(transformed.buffer.length));res.setHeader('ETag',transformed.etag);res.setHeader('Cache-Control','private, max-age=3600');res.send(transformed.buffer);}catch(error){failure(res,400,'TRANSFORM_ERROR',error instanceof Error?error.message:'Unable to transform image.');}});
 realStorageRouter.post('/api/storage/signed-url',async(req:StorageRequest,res)=>{const object=await realStorageEngine.object(ctx(req),req.body?.bucket,req.body?.path);if(!object)return failure(res,404,'OBJECT_NOT_FOUND','Object not found.');if(!allowed(ctx(req),req.body.bucket,'SELECT',String(req.body.path),{path:object.path,owner_id:object.createdBy}))return failure(res,403,'RLS_DENIED','Security policy denied signed URL.');const value=realStorageEngine.signedToken(ctx(req),req.body.bucket,req.body.path,'read',Number(req.body.expiresIn)||60);const pathname=`/storage/v1/object/sign/${encodeURIComponent(req.body.bucket)}/${String(req.body.path).split('/').map(encodeURIComponent).join('/')}?token=${encodeURIComponent(value.token)}`;res.json({signedUrl:config.publicUrl(pathname,'storage'),expiresAt:value.expiresAt});});
