@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {createClient} from '../../developer/sdk/client';
+import {WebSocket} from 'ws';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -212,6 +213,31 @@ async function runContract(): Promise<void> {
     await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
+
+  // Use a separate disposable credential so the storage restart fixture
+  // and other tenant contracts retain their original credentials.
+  const rtKey=await json(`/api/projects/${projectA.id}/api-keys`,201,'POST',{name:'Realtime revocation proof',type:'service',environment_id:environmentA.id},scopeA);
+  const rt=new WebSocket(base.replace(/^http/,'ws')+'/realtime/v1/websocket');
+  const wait=(predicate:(m:any)=>boolean)=>new Promise<any>((resolve,reject)=>{
+    const timer=setTimeout(()=>{rt.off('message',on);reject(new Error('Realtime protocol timeout'));},10000);
+    const on=(raw:any)=>{const m=JSON.parse(raw.toString());if(predicate(m)){clearTimeout(timer);rt.off('message',on);resolve(m);}};
+    rt.on('message',on);
+  });
+  try{
+    await new Promise<void>((resolve,reject)=>{rt.once('open',resolve);rt.once('error',reject);});
+    const connected=wait(m=>m.type==='connected'&&m.payload?.connectionId);
+    rt.send(JSON.stringify({type:'connect',apiKey:rtKey.fullSecretKey,projectId:projectA.id,environmentId:environmentA.id}));
+    // A pipelined join must wait for the asynchronous credential check.
+    const joined=wait(m=>m.type==='joined'&&m.channel==='phase-five');
+    rt.send(JSON.stringify({type:'join',channel:'phase-five'}));
+    await Promise.all([connected,joined]);
+    const denied=wait(m=>m.error?.code==='AUTH_ALREADY_BOUND');
+    rt.send(JSON.stringify({type:'connect',apiKey:keyB.fullSecretKey,projectId:projectB.id,environmentId:environmentB.id}));await denied;
+    const closed=new Promise<number>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Revoked socket remained open')),15000);rt.once('close',code=>{clearTimeout(timer);resolve(code);});});
+    await json(`/api/api-keys/${rtKey.id}/revoke`,200,'POST',undefined,scopeA);
+    assert.equal(await closed,1008);
+    console.log('Realtime production: serialized authentication, pipelined join, scope rebinding denied and live key revocation: PASS');
+  }finally{rt.terminate();}
 
   const backups = await json('/api/backups', 200, 'GET', undefined, scopeA);
   assert.ok(Array.isArray(backups), 'Production encrypted backup listing must be available when BACKUP_ENABLED=true.');

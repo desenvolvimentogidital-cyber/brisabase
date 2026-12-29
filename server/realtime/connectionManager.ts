@@ -49,11 +49,15 @@ export class RealtimeConnectionManager {
 
   public sendToConnection(connection: RealtimeConnection, message: RealtimeServerMessage): boolean {
     if (!connection.isAlive || !this.connections.has(connection.id)) return false;
+    if(connection.authorizedUntil!==undefined&&connection.authorizedUntil<=Date.now()){
+      this.forceClose(connection,'AUTH_EXPIRED','Realtime credential expired.',1008,'auth_expired');return false;
+    }
     const socket = connection.socket as { send?: (payload: string) => void; bufferedAmount?: number; readyState?: number } | null;
     if (!socket || typeof socket.send !== 'function') return false;
 
+    const payload=JSON.stringify(message);
     const pendingBytes = Number(socket.bufferedAmount || 0);
-    if (connection.bufferedMessages >= MAX_BUFFERED_MESSAGES || pendingBytes >= MAX_BUFFERED_BYTES) {
+    if (connection.bufferedMessages >= MAX_BUFFERED_MESSAGES || pendingBytes+Buffer.byteLength(payload)>MAX_BUFFERED_BYTES) {
       this.forceClose(connection, 'SLOW_CLIENT', 'Client is not consuming messages fast enough.', 1008, 'slow_client');
       return false;
     }
@@ -61,12 +65,14 @@ export class RealtimeConnectionManager {
     try {
       // ws.OPEN is 1. Test transports do not expose readyState, so they remain supported.
       if (socket.readyState !== undefined && socket.readyState !== WebSocket.OPEN) return false;
-      socket.send(JSON.stringify(message));
-      connection.bufferedMessages += 1;
+      connection.bufferedMessages+=1;
+      if(connection.socket instanceof WebSocket){
+        connection.socket.send(payload,(error?:Error)=>{
+          connection.bufferedMessages=Math.max(0,connection.bufferedMessages-1);
+          if(error){connection.socket.terminate();this.removeConnection(connection.id,'send_error');}
+        });
+      }else{socket.send(payload);connection.bufferedMessages=Math.max(0,connection.bufferedMessages-1);}
       this.sentHook?.();
-      setTimeout(() => {
-        if (this.connections.has(connection.id)) connection.bufferedMessages = Math.max(0, connection.bufferedMessages - 1);
-      }, 50).unref?.();
       return true;
     } catch (error) {
       logger.error('Failed to send realtime message:', error);
@@ -135,6 +141,7 @@ export class RealtimeConnectionManager {
   private forceClose(connection: RealtimeConnection, code: string, message: string, closeCode: number, reason: string): void {
     const socket = connection.socket as { send?: (payload: string) => void; close?: (code?: number, reason?: string) => void; readyState?: number } | null;
     try {
+      if(reason==='slow_client'&&connection.socket instanceof WebSocket){connection.socket.terminate();return this.removeConnection(connection.id,reason);}
       if (socket?.send && (socket.readyState === undefined || socket.readyState === WebSocket.OPEN)) {
         socket.send(JSON.stringify({ type: 'error', error: { code, message }, timestamp: new Date().toISOString() }));
       }

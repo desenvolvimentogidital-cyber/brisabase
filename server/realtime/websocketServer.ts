@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { verifyJwt } from '../auth/jwt';
 import { logger } from '../logger';
 import { realtimeEngine } from './realtimeEngine';
 import { RealtimeConnection, RealtimeClientMessage, RealtimeServerMessage } from './types';
@@ -15,11 +16,16 @@ const MAX_CHANNELS_PER_CONNECTION = 20;
 
 export class RealtimeWebSocketServer {
   private wss: WebSocketServer | null = null;
+  private credentials=new Map<string,{token?:string;apiKey?:string}>();
+  private leaseTimer:NodeJS.Timeout|null=null;
+  private checking=new Set<string>();
 
   public attach(server: any): void {
     if (this.wss) return;
     this.wss = new WebSocketServer({ server, path: '/realtime/v1/websocket', maxPayload: MAX_MESSAGE_SIZE, perMessageDeflate: false });
     this.wss.on('connection', (socket: WebSocket, request: IncomingMessage) => this.handleConnection(socket, request));
+    this.leaseTimer=setInterval(()=>{for(const c of realtimeEngine.connectionManager.getConnections())if(c.projectId&&this.credentials.has(c.id))void this.refreshLease(c);},4000);
+    this.leaseTimer.unref?.();
     logger.info('Realtime WebSocket server attached at /realtime/v1/websocket');
   }
 
@@ -32,6 +38,7 @@ export class RealtimeWebSocketServer {
       return;
     }
 
+    if(realtimeEngine.connectionManager.getActiveConnectionsCount()>=2000){socket.close(1013,'server_capacity');return;}
     const connection: RealtimeConnection = {
       id: `conn_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
       organizationId: '',
@@ -57,31 +64,51 @@ export class RealtimeWebSocketServer {
     const token = authorization || url.searchParams.get('access_token') || undefined;
     const projectId = typeof request.headers['x-project-id'] === 'string' ? request.headers['x-project-id'] : url.searchParams.get('project') || undefined;
     const environmentId = typeof request.headers['x-environment-id'] === 'string' ? request.headers['x-environment-id'] : url.searchParams.get('environment') || undefined;
-    if (token || apiKey) void this.authenticate(connection, { token, apiKey, projectId, environmentId });
-    else this.send(socket, { type: 'connected', ref: 'transport', timestamp: new Date().toISOString() });
-
-    socket.on('message', (data) => {
-      const raw = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
-      if (raw.byteLength > MAX_MESSAGE_SIZE) {
-        this.sendError(socket, 'MESSAGE_TOO_LARGE', `Messages cannot exceed ${MAX_MESSAGE_SIZE / 1024} KB.`);
-        return;
-      }
-      try {
-        const message = JSON.parse(raw.toString('utf8')) as RealtimeClientMessage;
-        if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.type !== 'string') {
-          throw new Error('invalid message');
-        }
-        void this.handleMessage(connection, message).catch(() => this.sendError(socket, 'AUTH_FAILED', 'Realtime authentication failed.'));
-      } catch {
-        this.sendError(socket, 'INVALID_MESSAGE', 'Message must be a JSON protocol object.');
-      }
+    let queue=Promise.resolve(),pending=0,pendingBytes=0;
+    const authDeadline=setTimeout(()=>{if(!connection.projectId)socket.close(1008,'auth_timeout');},10000);
+    authDeadline.unref?.();
+    if(token||apiKey)queue=this.authenticate(connection,{token,apiKey,projectId,environmentId}).catch(()=>{socket.close(1008,'auth_failed');});
+    else this.send(socket,{type:'connected',ref:'transport',timestamp:new Date().toISOString()});
+    socket.on('message',(data,isBinary)=>{
+      if(isBinary){socket.close(1003,'json_required');return;}
+      const raw=Array.isArray(data)?Buffer.concat(data):Buffer.isBuffer(data)?data:Buffer.from(data);
+      if(raw.byteLength>MAX_MESSAGE_SIZE||pending>=32||pendingBytes+raw.byteLength>256*1024){socket.close(1008,'input_backpressure');return;}
+      let message:RealtimeClientMessage;
+      try{
+        message=JSON.parse(raw.toString('utf8'));
+        if(!message||typeof message!=='object'||Array.isArray(message)||typeof message.type!=='string')throw Error('invalid message');
+      }catch{this.sendError(socket,'INVALID_MESSAGE','Message must be a JSON protocol object.');return;}
+      pending++;pendingBytes+=raw.byteLength;
+      queue=queue.then(async()=>{
+        if(socket.readyState!==WebSocket.OPEN||!realtimeEngine.connectionManager.getConnection(connection.id))return;
+        await this.handleMessage(connection,message);
+      }).catch(()=>{this.sendError(socket,'PROTOCOL_FAILED','Realtime operation failed.');}).finally(()=>{pending--;pendingBytes-=raw.byteLength;});
     });
+    socket.once('close',()=>{clearTimeout(authDeadline);this.credentials.delete(connection.id);this.checking.delete(connection.id);});
     socket.on('pong', () => realtimeEngine.connectionManager.markAlive(connection.id));
     socket.on('close', () => realtimeEngine.connectionManager.removeConnection(connection.id, 'client_closed'));
     socket.on('error', (error) => {
       realtimeEngine.metrics.recordError();
       logger.error('Realtime WebSocket error:', error);
     });
+  }
+
+  private async refreshLease(c:RealtimeConnection):Promise<void>{
+    if(this.checking.has(c.id))return;
+    const credential=this.credentials.get(c.id);if(!credential)return;
+    this.checking.add(c.id);
+    try{
+      const context=await RealtimePermissionEngine.validateTokenOrKeyAsync(credential.token,credential.apiKey,c.projectId,c.environmentId);
+      if(!realtimeEngine.connectionManager.getConnection(c.id)||c.socket.readyState!==WebSocket.OPEN)return;
+      if(!RealtimePermissionEngine.canConnect(context).allowed||context.organizationId!==c.organizationId||context.projectId!==c.projectId||context.environmentId!==c.environmentId||context.userId!==c.userId||context.sessionId!==c.sessionId||context.role!==c.role||context.apiKeyType!==c.apiKeyType)throw Error('credential revoked');
+      const expiry=credential.token?verifyJwt(credential.token.replace(/^Bearer /,'')).exp*1000:Infinity;
+      c.authorizedUntil=Math.min(Date.now()+10000,expiry);
+    }catch{
+      c.authorizedUntil=0;
+      this.sendError(c.socket,'AUTH_REVOKED','Realtime credential is no longer valid.');
+      c.socket.close(1008,'auth_revoked');
+      realtimeEngine.connectionManager.removeConnection(c.id,'auth_revoked');
+    }finally{this.checking.delete(c.id);}
   }
 
   private async handleMessage(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
@@ -102,6 +129,7 @@ export class RealtimeWebSocketServer {
       return;
     }
 
+    if((connection.authorizedUntil??0)<=Date.now()){socket.close(1008,'auth_expired');return;}
     switch (message.type) {
       case 'join':
         this.join(connection, message);
@@ -132,9 +160,12 @@ export class RealtimeWebSocketServer {
 
   private async authenticate(connection: RealtimeConnection, message: Pick<RealtimeClientMessage, 'token' | 'apiKey' | 'projectId' | 'environmentId' | 'ref'>): Promise<void> {
     const socket = connection.socket as WebSocket;
-    if (connection.projectId) {
-      this.send(socket, { type: 'connected', ref: message.ref, timestamp: new Date().toISOString() });
-      return;
+    if(connection.projectId){
+      const existing=this.credentials.get(connection.id);
+      if(!existing||existing.token!==message.token||existing.apiKey!==message.apiKey||(message.projectId&&message.projectId!==connection.projectId)||(message.environmentId&&message.environmentId!==connection.environmentId)){
+        this.sendError(socket,'AUTH_ALREADY_BOUND','Reconnect to change credentials or scope.');return;
+      }
+      this.send(socket,{type:'connected',ref:message.ref,timestamp:new Date().toISOString(),payload:{connectionId:connection.id}});return;
     }
     const context = await RealtimePermissionEngine.validateTokenOrKeyAsync(message.token, message.apiKey, message.projectId, message.environmentId);
     const permission = RealtimePermissionEngine.canConnect(context);
@@ -143,6 +174,9 @@ export class RealtimeWebSocketServer {
       this.sendError(socket, 'AUTH_FAILED', permission.reason || context.reason || 'Authentication failed.');
       return;
     }
+    if(socket.readyState!==WebSocket.OPEN||!realtimeEngine.connectionManager.getConnection(connection.id))return;
+    connection.authorizedUntil=Math.min(Date.now()+10000,message.token?verifyJwt(message.token.replace(/^Bearer /,'')).exp*1000:Infinity);
+    this.credentials.set(connection.id,{token:message.token,apiKey:message.apiKey});
     connection.organizationId = context.organizationId;
     connection.projectId = context.projectId;
     connection.environmentId = context.environmentId;
@@ -177,6 +211,7 @@ export class RealtimeWebSocketServer {
     if (connection.channels.has(channel)) {
       channelManager.leaveChannel(connection.projectId, connection.environmentId, channel, connection.id);
       connection.channels.delete(channel);
+      for(const [id,sub] of connection.subscriptions)if(sub.channel===channel){subscriptionManager.removeSubscription(id);connection.subscriptions.delete(id);}
       realtimeEngine.presenceManager.untrack(connection.projectId, connection.environmentId, channel, connection.id);
     }
     this.send(connection.socket, { type: 'left', channel, ref: message.ref, timestamp: new Date().toISOString() });
@@ -191,6 +226,10 @@ export class RealtimeWebSocketServer {
       return this.sendError(connection.socket, 'INVALID_SUBSCRIPTION', 'Channel, table, and a valid event are required.');
     }
     if (!EventFilterEngine.isValidFilter(message.filter)) return this.sendError(connection.socket, 'INVALID_FILTER', 'Invalid realtime row filter.');
+    if([...connection.subscriptions.values()].some(s=>s.channel===channel&&s.schema===schema&&s.table===table&&s.event===event&&s.filter===message.filter)){
+      this.send(connection.socket,{type:'subscribed',channel,ref:message.ref,timestamp:new Date().toISOString()});return;
+    }
+    if(!connection.channels.has(channel)&&connection.channels.size>=MAX_CHANNELS_PER_CONNECTION)return this.sendError(connection.socket,'CHANNEL_LIMIT_EXCEEDED','Channel limit exceeded.');
     const limit = realtimeEngine.rateLimiter.checkSubscription(connection.id, connection.subscriptions.size);
     if (!limit.allowed) return this.sendError(connection.socket, 'SUBSCRIPTION_LIMIT_EXCEEDED', limit.reason || 'Subscription limit exceeded.');
     const permission = RealtimePermissionEngine.canSubscribe(connection.projectId, connection.environmentId, schema, table, connection.role, event as 'INSERT' | 'UPDATE' | 'DELETE' | '*', connection.organizationId);
@@ -202,6 +241,7 @@ export class RealtimeWebSocketServer {
       return this.sendError(connection.socket, 'FORBIDDEN', permission.reason || 'Subscription is not permitted.');
     }
     if (!connection.channels.has(channel)) this.join(connection, { type: 'join', channel });
+    if(!connection.channels.has(channel))return;
     const id = `sub_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const subscription = {
       id, connectionId: connection.id, channel, organizationId: connection.organizationId,
@@ -241,6 +281,7 @@ export class RealtimeWebSocketServer {
     if (!rate.allowed) return this.sendError(connection.socket, 'BROADCAST_RATE_LIMITED', 'Broadcast rate limit exceeded.');
     const size = realtimeEngine.rateLimiter.checkMessageSize(message.payload);
     if (!size.allowed) return this.sendError(connection.socket, 'MESSAGE_TOO_LARGE', size.reason || 'Message is too large.');
+    if(connection.socket.readyState!==WebSocket.OPEN||(connection.authorizedUntil??0)<=Date.now())return;
     realtimeEngine.broadcastManager.broadcast(connection.projectId, connection.environmentId, channel, message.event || 'broadcast', message.payload, connection.id);
     realtimeEngine.metrics.recordBroadcast();
     void webhookEngine.emit({organizationId:connection.organizationId,projectId:connection.projectId,environmentId:connection.environmentId,userId:connection.userId},'realtime.broadcast',{channel,event:message.event||'broadcast',payload:message.payload});
@@ -268,7 +309,10 @@ export class RealtimeWebSocketServer {
   }
 
   private send(socket: WebSocket, message: RealtimeServerMessage): void {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    if(socket.readyState!==WebSocket.OPEN)return;
+    const payload=JSON.stringify(message);
+    if(socket.bufferedAmount+Buffer.byteLength(payload)>1024*1024){socket.terminate();return;}
+    socket.send(payload,error=>{if(error)socket.terminate();});
   }
 
   private sendError(socket: WebSocket, code: string, message: string): void {
@@ -276,6 +320,9 @@ export class RealtimeWebSocketServer {
   }
 
   public close(): void {
+    if(this.leaseTimer)clearInterval(this.leaseTimer);
+    this.leaseTimer=null;
+    this.credentials.clear();this.checking.clear();
     this.wss?.close();
     this.wss = null;
   }

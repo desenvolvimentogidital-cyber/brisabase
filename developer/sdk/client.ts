@@ -413,6 +413,7 @@ export class BrisaBaseClient {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let reconnectAttempts = 0;
+    const seenEvents=new Set<string>();
     const channel = options.channel || `public.${options.table}`;
 
     const clearTimers = () => {
@@ -431,7 +432,7 @@ export class BrisaBaseClient {
     };
 
     const connect = () => {
-      if (!active) return;
+      if (!active||!this.session?.accessToken) return;
       const base = new URL(this.options.url);
       base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
       base.pathname = '/realtime/v1/websocket';
@@ -448,6 +449,7 @@ export class BrisaBaseClient {
         }, 20_000);
       };
       socket.onmessage = (event: MessageEvent) => {
+        if(!active||ws!==socket)return;
         try {
           const message = JSON.parse(String(event.data));
           if (message.type === 'connected' && message.payload?.connectionId && !authenticated) {
@@ -460,6 +462,13 @@ export class BrisaBaseClient {
             reconnectAttempts = 0;
             options.onState?.('connected');
           } else if (message.type === 'event') {
+            if(!authenticated)return;
+            const eventId=message.eventId||message.payload?.eventId;
+            if(typeof eventId==='string'){
+              if(seenEvents.has(eventId))return;
+              seenEvents.add(eventId);
+              if(seenEvents.size>4096)seenEvents.delete(seenEvents.values().next().value!);
+            }
             options.onEvent(message.payload);
           } else if (message.type === 'ping') {
             socket.send(JSON.stringify({ type: 'heartbeat', ref: message.ref || `ping_${Date.now()}` }));
@@ -473,6 +482,7 @@ export class BrisaBaseClient {
       };
       socket.onerror = () => { if (active) options.onState?.('error'); };
       socket.onclose = () => {
+        if(ws!==socket)return;
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         heartbeatTimer = null;
         if (!active) return;

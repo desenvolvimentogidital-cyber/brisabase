@@ -1,7 +1,7 @@
 name: BrisaBase isolated executor qualification
 on:
   push:
-    branches: [hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03, hardening/brisabase-cloud-phase-04]
+    branches: [hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03, hardening/brisabase-cloud-phase-04, hardening/brisabase-cloud-phase-05]
   workflow_dispatch:
 permissions:
   contents: read

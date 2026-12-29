@@ -96,7 +96,7 @@ export class RealtimePermissionEngine {
         };
       } catch {
         // A provided but invalid JWT must not be accepted as anonymous.
-        if (!apiKeyStr) return this.invalid('Invalid, expired, or revoked JWT.');
+        return this.invalid('Invalid, expired, or revoked JWT.');
       }
     }
 
@@ -168,7 +168,7 @@ export class RealtimePermissionEngine {
         await realAuthRepository.touchSession(session.id);
         return { valid: true, organizationId: project.organization_id, projectId: payload.project_id, environmentId: payload.environment_id, userId: payload.sub, sessionId: payload.session_id, role: payload.role === 'admin' ? 'admin' : 'authenticated', claims: Object.fromEntries(Object.entries(payload).filter(([key]) => !['sub', 'role', 'project_id', 'environment_id', 'session_id', 'iat', 'exp', 'iss', 'aud'].includes(key))) };
       } catch {
-        if (!apiKeyStr) return this.invalid('Invalid, expired, or revoked JWT.');
+        return this.invalid('Invalid, expired, or revoked JWT.');
       }
     }
 

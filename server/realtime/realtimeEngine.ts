@@ -112,8 +112,9 @@ export class RealtimeEngine extends EventEmitter {
    * database engine mutations, REST API mutations, SQL editor, etc.)
    */
   public async ingestCdcEvent(event: RealtimeCdcEvent): Promise<void> {
-    if (this.recentEventIds.has(event.eventId)) return;
-    this.rememberEvent(event.eventId);
+    const scopedId=JSON.stringify([event.organizationId,event.projectId,event.environmentId,event.eventId]);
+    if(this.recentEventIds.has(scopedId))return;
+    this.rememberEvent(scopedId);
     const startTime = performance.now();
     const traceSpan = observability.traces.startSpan('realtime.cdc_dispatch', 'realtime', { operation: event.operation, table: event.table }, { organizationId: event.organizationId, projectId: event.projectId, environmentId: event.environmentId, requestId: event.requestId, service: 'realtime' });
 
@@ -198,8 +199,9 @@ export class RealtimeEngine extends EventEmitter {
   }
 
   private async ingestRemoteEvent(event: RealtimeCdcEvent): Promise<void> {
-    if (this.recentEventIds.has(event.eventId)) return;
-    this.rememberEvent(event.eventId);
+    const scopedId=JSON.stringify([event.organizationId,event.projectId,event.environmentId,event.eventId]);
+    if(this.recentEventIds.has(scopedId))return;
+    this.rememberEvent(scopedId);
     const started = performance.now();
     this.metrics.recordEvent();
     const dispatched = this.dispatcher.dispatch(event);
@@ -237,8 +239,9 @@ export class RealtimeEngine extends EventEmitter {
     const now = Date.now();
     this.recentEventIds.set(eventId, now);
     const cutoff = now - 5 * 60_000;
-    for (const [id, createdAt] of this.recentEventIds) {
-      if (createdAt < cutoff) this.recentEventIds.delete(id);
+    for(const [id,createdAt] of this.recentEventIds){
+      if(createdAt>=cutoff&&this.recentEventIds.size<=50000)break;
+      this.recentEventIds.delete(id);
     }
   }
 

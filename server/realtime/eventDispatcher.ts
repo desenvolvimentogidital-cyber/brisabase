@@ -61,7 +61,8 @@ export class RealtimeEventDispatcher {
 
       // Sanitize payload (remove sensitive fields)
       const sanitizedNew = RealtimePermissionEngine.sanitizeRecord(event.new);
-      const sanitizedOld = RealtimePermissionEngine.sanitizeRecord(event.old);
+      const oldAllowed=!event.old||securityEngine.evaluate({...securityContext,role:securityContext.role==='anon'?'anonymous':securityContext.role},'table',event.table,'SELECT',event.old).allowed;
+      const sanitizedOld = oldAllowed?RealtimePermissionEngine.sanitizeRecord(event.old):null;
 
       const message: RealtimeServerMessage = {
         type: 'event',

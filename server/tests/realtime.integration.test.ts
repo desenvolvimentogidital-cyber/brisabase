@@ -74,7 +74,10 @@ async function run(): Promise<void> {
     const subscribed = waitForMessage(socket, (message) => message.type === 'subscribed' && message.channel === 'products');
     socket.send(JSON.stringify({ type: 'subscribe', channel: 'products', schema: 'public', table: 'products', event: '*' }));
     await subscribed;
-
+    const duplicate=waitForMessage(socket,m=>m.type==='subscribed'&&m.ref==='duplicate');
+    socket.send(JSON.stringify({type:'subscribe',channel:'products',schema:'public',table:'products',event:'*',ref:'duplicate'}));
+    await duplicate;
+    assert(realtimeEngine.connectionManager.getConnections(projectId,environmentId)[0].subscriptions.size===1,'Duplicate subscription must be idempotent.');
     const inserted = projectDbManager.insertRow(organizationId, projectId, environmentId, 'products', { name: 'Realtime product' });
     const insertEvent = await waitForMessage(socket, (message) => message.type === 'event' && message.payload?.event === 'INSERT');
     assert(insertEvent.payload.new.id === inserted.id, 'INSERT payload must contain the created record.');
@@ -91,6 +94,9 @@ async function run(): Promise<void> {
     const deleteEvent = await deleteEventPromise;
     assert(deleteEvent.payload.old.id === inserted.id && deleteEvent.payload.new === null, 'DELETE payload must expose only the old record.');
 
+    const left=waitForMessage(socket,m=>m.type==='left'&&m.channel==='products');
+    socket.send(JSON.stringify({type:'leave',channel:'products'}));await left;
+    assert(realtimeEngine.connectionManager.getConnections(projectId,environmentId)[0].subscriptions.size===0,'Leave must remove all channel subscriptions.');
     // The server intentionally announces that the transport is ready before
     // the async credential check completes. The SDK must wait for the second,
     // authenticated `connected` message (the one with connectionId) before it

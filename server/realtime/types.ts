@@ -118,6 +118,7 @@ export interface RealtimeConnection {
   socket: any; // ws.WebSocket or SSE response
   isAlive: boolean;
   bufferedMessages: number;
+  authorizedUntil?:number;
 }
 
 export interface RealtimePresenceState {
