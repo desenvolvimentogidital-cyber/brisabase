@@ -210,8 +210,30 @@ async function runContract(): Promise<void> {
     await sdk.storage.upload(bucketName,'old_X/keep.txt','keep','text/plain');
     await sdk.storage.upload(bucketName,'orphan.txt','old','text/plain');
     await sdk.storage.upload(bucketName,'orphan.txt','new','text/plain');
-    await json(`/api/database/tables/${table}/rows`,201,'POST',{id:'replay-before-restart',tenant:'A'},scopeA);
-    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
+    // Dedicated recovery table; preserve the exact restored tenant fixtures.
+    const replayTable = `realtime_contract_${run}`;
+    await json('/api/database/tables',201,'POST',{name:replayTable,columns},scopeA);
+    await json('/api/security/policies',201,'POST',{name:'Realtime recovery fixture policy',resourceType:'table',resource:replayTable,operation:'*',condition:'true'},scopeA);
+    await json(`/api/database/tables/${replayTable}/rows`,201,'POST',{id:'replay-before-restart',tenant:'A'},scopeA);
+    const unchangedA=await json(`/api/database/tables/${table}/rows`,200,'GET',undefined,scopeA);
+    const unchangedB=await json(`/api/database/tables/${table}/rows`,200,'GET',undefined,scopeB);
+    assert.deepEqual(unchangedA.rows.map((row:any)=>row.tenant),['A']);
+    assert.deepEqual(unchangedB.rows.map((row:any)=>row.tenant),['B']);
+    // Exercise the actual hosting upload route with a disposable deployment.
+    const hostingSite=await json('/api/hosting/sites',201,'POST',{name:'Hosting upload contract',slug:`hosting-upload-${run}`},scopeA);
+    const hostingDeployment=await json(`/api/hosting/sites/${hostingSite.id}/deployments/start`,201,'POST',undefined,scopeA);
+    const uploadRoute=`/api/hosting/sites/${hostingSite.id}/deployments/${hostingDeployment.id}/files`;
+    const binaryHeaders={...scopeA,'content-type':'application/octet-stream'};
+    const invalidBody=await json(`${uploadRoute}?path=index.html`,400,'PUT',{length:100},scopeA);
+    assert.equal(invalidBody.error.code,'INVALID_UPLOAD_BODY');
+    const repeatedPath=await expect(`${uploadRoute}?path=index.html&path=other.html`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
+    assert.equal(repeatedPath.error.code,'INVALID_UPLOAD_PATH');
+    await expect(`${uploadRoute}?path=${encodeURIComponent('../index.html')}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
+    const validUpload=await expect(`${uploadRoute}?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:'<!doctype html><title>Contract</title>'});
+    assert.equal(validUpload.path,'index.html');
+    assert.equal(validUpload.size,Buffer.byteLength('<!doctype html><title>Contract</title>'));
+    console.log('Hosting binary upload: malformed body and path denied, valid upload accepted: PASS');
+    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
 

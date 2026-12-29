@@ -142,6 +142,9 @@ export class RealStorageEngine {
     return object(row);
   }
   public async upload(ctx:StorageOpContext,bucketName:string,rawPath:string,content:Buffer,mime:string,options:StorageUploadOptions={}):Promise<StorageObjectDef>{
+    if (!Buffer.isBuffer(content)) throw new Error('Invalid storage content: Buffer required.');
+    if (typeof bucketName !== 'string' || typeof rawPath !== 'string') throw new Error('Invalid storage path or bucket.');
+    if (typeof mime !== 'string' || !mime || /[\r\n\x00]/.test(mime)) throw new Error('Invalid storage MIME type.');
     const normalized=StoragePathUtils.normalizePath(rawPath);
     if(!normalized)throw new Error('Invalid object path.');
     return postgres.transaction(async client=>{
