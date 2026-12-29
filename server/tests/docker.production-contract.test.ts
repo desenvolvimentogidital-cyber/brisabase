@@ -83,6 +83,14 @@ async function runContract(): Promise<void> {
   assert.equal(configuredGoogleA.client_secret_encrypted, undefined, 'The encrypted OAuth secret must not be returned to the console.');
   await json(`/api/projects/${projectA.id}/environments/${environmentA.id}/auth/providers/google`, 200, 'PATCH', { enabled: true }, scopeA);
   await json(`/api/projects/${projectA.id}/environments/${environmentA.id}/auth/providers`, 403, 'GET', undefined, scopeB);
+  const providersB=await json(`/api/projects/${projectB.id}/environments/${environmentB.id}/auth/providers`,200,'GET',undefined,scopeB);
+  const googleB=providersB.find((provider:any)=>provider.id==='google');
+  assert.ok(googleB);assert.equal(googleB.client_secret_configured,false);
+  const otherEnvironment=environmentsA.find((item:any)=>item.id!==environmentA.id);
+  assert.ok(otherEnvironment,'Project must have another environment for isolation qualification.');
+  const otherScope=bearer(tokenA,{'x-organization-id':organizationA.id,'x-project-id':projectA.id,'x-environment-id':otherEnvironment.id});
+  const otherProviders=await json(`/api/projects/${projectA.id}/environments/${otherEnvironment.id}/auth/providers`,200,'GET',undefined,otherScope);
+  assert.equal(otherProviders.find((provider:any)=>provider.id==='google')?.client_secret_configured,false);
 
   const table = `tenant_contract_${run}`;
   const columns = [{ name: 'id', type: 'text', isPrimaryKey: true, isNullable: false }, { name: 'tenant', type: 'text', isNullable: false }];

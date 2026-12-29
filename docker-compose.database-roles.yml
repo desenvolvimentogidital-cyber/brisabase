@@ -1,0 +1,33 @@
+# Explicit fresh-install profile; do not apply to an existing database volume
+# without a separately reviewed ownership migration and restore rehearsal.
+services:
+  postgres:
+    environment:
+      BRISABASE_SEPARATE_DATABASE_ROLES: "true"
+      DATABASE_MIGRATION_USER: ${DATABASE_MIGRATION_USER:?Distinct migration role required}
+      DATABASE_MIGRATION_PASSWORD: ${DATABASE_MIGRATION_PASSWORD:?Distinct migration password required}
+  db-migrate:
+    image: brisabase:${BRISABASE_RELEASE:?BRISABASE_RELEASE is required}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["node", "server/db/migrate.cjs"]
+    environment:
+      NODE_ENV: production
+      DATABASE_MIGRATION_URL: postgresql://${DATABASE_MIGRATION_USER}:${DATABASE_MIGRATION_PASSWORD}@postgres:5432/brisabase
+      BRISABASE_MIGRATION_RUNTIME_ROLE: ${DATABASE_APP_USER}
+      DATABASE_SSL: "false"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+  brisabase:
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      BRISABASE_EXTERNAL_MIGRATIONS: "true"
+      DATABASE_MIGRATION_URL: ""

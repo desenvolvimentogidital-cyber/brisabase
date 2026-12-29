@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { postgres } from '../db/postgres';
+import type { PoolClient } from 'pg';
 import { normalizeEmail } from './cryptoUtils';
 import { config } from '../config';
 
@@ -27,31 +28,46 @@ const providerDefinitions = [
 ] as const;
 
 export class RealAuthRepository {
-  private async ensureProviderConfigs(projectId: string, environmentId: string): Promise<void> {
-    for (const item of providerDefinitions) {
-      await postgres.execute(
-        'INSERT INTO auth_provider_configs(project_id,environment_id,provider,name,enabled,redirect_url) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,environment_id,provider) DO NOTHING',
-        [projectId, environmentId, item.provider, item.name, item.enabled, config.publicUrl(`/api/auth/oauth/${item.provider}/callback`)],
-      );
+  // Bind the trusted API scope to this transaction, never the pooled session.
+  // Native RLS denies unscoped access even when a query forgets its WHERE.
+  private async withProviderScope<T>(projectId:string,environmentId:string,callback:(client:PoolClient)=>Promise<T>):Promise<T>{
+    return postgres.transaction(async client=>{
+      const valid=await client.query('SELECT 1 FROM project_environments WHERE project_id=$1 AND id=$2',[projectId,environmentId]);
+      if(valid.rowCount!==1)throw new Error('Invalid provider scope.');
+      await client.query("SELECT set_config('brisabase.auth_project_id',$1,true),set_config('brisabase.auth_environment_id',$2,true)",[projectId,environmentId]);
+      return callback(client);
+    });
+  }
+
+  private async ensureProviderConfigs(client:PoolClient,projectId:string,environmentId:string):Promise<void>{
+    for(const item of providerDefinitions){
+      await client.query('INSERT INTO auth_provider_configs(project_id,environment_id,provider,name,enabled,redirect_url) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,environment_id,provider) DO NOTHING',[projectId,environmentId,item.provider,item.name,item.enabled,config.publicUrl(`/api/auth/oauth/${item.provider}/callback`)]);
     }
   }
 
-  public async listProviderConfigs(projectId: string, environmentId: string): Promise<RealAuthProviderConfig[]> {
-    await this.ensureProviderConfigs(projectId, environmentId);
-    return postgres.query<RealAuthProviderConfig>('SELECT * FROM auth_provider_configs WHERE project_id=$1 AND environment_id=$2 ORDER BY provider', [projectId, environmentId]);
+  public async listProviderConfigs(projectId:string,environmentId:string):Promise<RealAuthProviderConfig[]>{
+    return this.withProviderScope(projectId,environmentId,async client=>{
+      await this.ensureProviderConfigs(client,projectId,environmentId);
+      return (await client.query<RealAuthProviderConfig>('SELECT * FROM auth_provider_configs WHERE project_id=$1 AND environment_id=$2 ORDER BY provider',[projectId,environmentId])).rows;
+    });
   }
 
-  public async getProviderConfig(projectId: string, environmentId: string, provider: string): Promise<RealAuthProviderConfig | null> {
-    await this.ensureProviderConfigs(projectId, environmentId);
-    return (await postgres.query<RealAuthProviderConfig>('SELECT * FROM auth_provider_configs WHERE project_id=$1 AND environment_id=$2 AND provider=$3', [projectId, environmentId, provider]))[0] || null;
+  public async getProviderConfig(projectId:string,environmentId:string,provider:string):Promise<RealAuthProviderConfig|null>{
+    return this.withProviderScope(projectId,environmentId,async client=>{
+      await this.ensureProviderConfigs(client,projectId,environmentId);
+      return (await client.query<RealAuthProviderConfig>('SELECT * FROM auth_provider_configs WHERE project_id=$1 AND environment_id=$2 AND provider=$3',[projectId,environmentId,provider])).rows[0]||null;
+    });
   }
 
-  public async updateProviderConfig(projectId: string, environmentId: string, provider: string, updates: Partial<Pick<RealAuthProviderConfig, 'enabled' | 'client_id' | 'client_secret_encrypted'>>): Promise<RealAuthProviderConfig | null> {
-    if (!providerDefinitions.some((item) => item.provider === provider)) return null;
-    const current = await this.getProviderConfig(projectId, environmentId, provider);
-    if (!current) return null;
-    const next = { ...current, ...updates };
-    return (await postgres.query<RealAuthProviderConfig>('UPDATE auth_provider_configs SET enabled=$4,client_id=$5,client_secret_encrypted=$6,updated_at=now() WHERE project_id=$1 AND environment_id=$2 AND provider=$3 RETURNING *', [projectId, environmentId, provider, next.enabled, next.client_id || null, next.client_secret_encrypted || null]))[0] || null;
+  public async updateProviderConfig(projectId:string,environmentId:string,provider:string,updates:Partial<Pick<RealAuthProviderConfig,'enabled'|'client_id'|'client_secret_encrypted'>>):Promise<RealAuthProviderConfig|null>{
+    if(!providerDefinitions.some(item=>item.provider===provider))return null;
+    return this.withProviderScope(projectId,environmentId,async client=>{
+      await this.ensureProviderConfigs(client,projectId,environmentId);
+      const current=(await client.query<RealAuthProviderConfig>('SELECT * FROM auth_provider_configs WHERE project_id=$1 AND environment_id=$2 AND provider=$3 FOR UPDATE',[projectId,environmentId,provider])).rows[0];
+      if(!current)return null;
+      const next={...current,...updates};
+      return (await client.query<RealAuthProviderConfig>('UPDATE auth_provider_configs SET enabled=$4,client_id=$5,client_secret_encrypted=$6,updated_at=now() WHERE project_id=$1 AND environment_id=$2 AND provider=$3 RETURNING *',[projectId,environmentId,provider,next.enabled,next.client_id||null,next.client_secret_encrypted||null])).rows[0]||null;
+    });
   }
 
   public async settings(projectId: string, environmentId: string): Promise<RealAuthSettings> {
