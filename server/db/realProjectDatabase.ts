@@ -119,15 +119,20 @@ export class RealProjectDatabase {
   }
 
   private async columns(schema: string, tableName: string): Promise<ColumnDef[]> {
+    // Keep information_schema column visibility/type semantics, but use the
+    // relation OID and attribute number for constraints. This avoids expanding
+    // two expensive information_schema constraint views for every column.
     const rows = await postgres.query<{ name: string; data_type: string; is_nullable: string; column_default: string | null; is_primary: boolean; is_unique: boolean }>(`
       SELECT c.column_name AS name,c.data_type,c.is_nullable,c.column_default,
-        EXISTS(SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu
-          ON tc.constraint_name=kcu.constraint_name AND tc.table_schema=kcu.table_schema
-          WHERE tc.table_schema=c.table_schema AND tc.table_name=c.table_name AND tc.constraint_type='PRIMARY KEY' AND kcu.column_name=c.column_name) AS is_primary,
-        EXISTS(SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu
-          ON tc.constraint_name=kcu.constraint_name AND tc.table_schema=kcu.table_schema
-          WHERE tc.table_schema=c.table_schema AND tc.table_name=c.table_name AND tc.constraint_type='UNIQUE' AND kcu.column_name=c.column_name) AS is_unique
-      FROM information_schema.columns c WHERE c.table_schema=$1 AND c.table_name=$2 ORDER BY c.ordinal_position`, [schema, tableName]);
+        EXISTS(SELECT 1 FROM pg_catalog.pg_constraint co
+          WHERE co.conrelid=r.oid AND co.contype='p' AND a.attnum=ANY(co.conkey)) AS is_primary,
+        EXISTS(SELECT 1 FROM pg_catalog.pg_constraint co
+          WHERE co.conrelid=r.oid AND co.contype='u' AND a.attnum=ANY(co.conkey)) AS is_unique
+      FROM information_schema.columns c
+      JOIN pg_catalog.pg_namespace n ON n.nspname=c.table_schema
+      JOIN pg_catalog.pg_class r ON r.relnamespace=n.oid AND r.relname=c.table_name
+      JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=c.column_name AND a.attnum>0 AND NOT a.attisdropped
+      WHERE c.table_schema=$1 AND c.table_name=$2 ORDER BY c.ordinal_position`, [schema, tableName]);
     return rows.map((row) => ({ name: row.name, type: typeFromPg(row.data_type), isPrimaryKey: row.is_primary, isNullable: row.is_nullable === 'YES', isUnique: row.is_unique, defaultValue: row.column_default || undefined }));
   }
 
@@ -192,14 +197,18 @@ export class RealProjectDatabase {
 
   public async getRows(scope: Scope, tableName: string, options: { limit?: number; offset?: number; search?: string; sortField?: string; sortOrder?: 'asc' | 'desc'; filters?: ApiFilter[]; orFilters?: ApiFilter[]; sorts?: ApiSort[] } = {}): Promise<{ rows: any[]; totalCount: number }> {
     const schema = await this.schema(scope);
-    const table = await this.getTable(scope, tableName);
-    if (!table) throw new Error(`Table '${tableName}' was not found.`);
+    if (!identifier.test(tableName) || !await this.tableExists(schema, tableName)) throw new Error(`Table '${tableName}' was not found.`);
+    // A row read needs current column metadata, not the administrative
+    // tableDefinition's extra full COUNT(*) and pg_total_relation_size.
+    // No new metadata/auth cache: DDL and scoped column checks stay live.
+    const columns = await this.columns(schema, tableName);
+    if (!columns.length) throw new Error(`Table '${tableName}' has no accessible columns.`);
     const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 1000);
     const offset = Math.max(Number(options.offset) || 0, 0);
-    const validColumns = new Set(table.columns.map((column) => column.name));
-    const sort = table.columns.some((column) => column.name === options.sortField) ? quote(options.sortField!) : quote(table.columns.find((column) => column.isPrimaryKey)?.name || table.columns[0].name);
+    const validColumns = new Set(columns.map((column) => column.name));
+    const sort = columns.some((column) => column.name === options.sortField) ? quote(options.sortField!) : quote(columns.find((column) => column.isPrimaryKey)?.name || columns[0].name);
     const direction = options.sortOrder === 'desc' ? 'DESC' : 'ASC';
-    const searchColumns = table.columns.filter((column) => ['text', 'varchar', 'char'].includes(column.type)).map((column) => column.name);
+    const searchColumns = columns.filter((column) => ['text', 'varchar', 'char'].includes(column.type)).map((column) => column.name);
     const values: unknown[] = [];
     const condition = (filter: ApiFilter): string => {
       if (!validColumns.has(filter.field)) throw new Error(`Invalid filter column '${filter.field}'.`);
