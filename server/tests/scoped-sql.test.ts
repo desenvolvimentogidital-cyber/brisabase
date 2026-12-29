@@ -46,6 +46,8 @@ expectReject('ALTER TABLE pg_authid ADD COLUMN unsafe text', /protected/i);
 expectReject('CREATE INDEX idx_unsafe ON pg_class (oid)', /protected/i);
 expectReject('TRUNCATE TABLE pg_authid', /protected/i);
 expectReject('SELECT * FROM other_schema.customer', /Schema-qualified relations/i);
+expectReject('SELECT * FROM public.users', /Schema-qualified relations/);
+expectReject('SELECT * FROM "public".users', /Schema-qualified relations/);
 expectReject('GRANT SELECT ON notes TO public', /not permitted/i);
 expectReject('CREATE EXTENSION pgcrypto', /not permitted/i);
 expectReject('WITH deleted AS (DELETE FROM notes RETURNING *) SELECT * FROM deleted', /Data-changing CTEs/i);
@@ -60,6 +62,11 @@ expectReject('SELECT current_schema()', /not permitted/i);
 expectReject('SELECT current_schemas(true)', /not permitted/i);
 expectReject("SELECT 'public.users'::regclass", /registry casts/i);
 expectReject('CREATE TABLE copied AS SELECT * FROM notes', /CREATE TABLE AS\/LIKE/i);
+expectReject('ALTER TABLE notes DISABLE ROW LEVEL SECURITY', /protected/i);
+expectReject('ALTER TABLE notes NO FORCE ROW LEVEL SECURITY', /protected/i);
+expectReject('CREATE TABLE copied (id int) INHERITS (notes)', /protected/i);
+expectReject('DROP POLICY "__brisabase_project_scope" ON notes', /protected/i);
+expectReject('SELECT * FROM notes, bb_0123456789abcdef01234567.notes', /protected/i);
 console.log('✓ multi-statement, system catalogs/DDL, physical schema introspection, indirect SQL, sequences, cross-schema and privileged operations are blocked');
 
 {

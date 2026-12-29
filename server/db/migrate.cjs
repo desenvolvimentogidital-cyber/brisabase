@@ -24,6 +24,18 @@ async function main() {
   const client = new Client({ connectionString: databaseUrl, ssl: pgSslOptionsFromEnv(databaseUrl) });
   await client.connect();
   try {
+    const runtimeRole=process.env.BRISABASE_MIGRATION_RUNTIME_ROLE;
+    if(runtimeRole){
+      if(!/^[a-z_][a-z0-9_]{0,62}$/.test(runtimeRole))throw new Error('Invalid restricted runtime role.');
+      const check=await client.query(`SELECT current_user<>r.rolname AND current_user=session_user
+        AND pg_has_role(current_user,d.datdba,'USAGE') AND NOT m.rolsuper
+        AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+        AND NOT pg_has_role(r.rolname,current_user,'MEMBER')
+        AND NOT has_schema_privilege(r.rolname,'public','CREATE') AS safe
+        FROM pg_roles r CROSS JOIN pg_roles m CROSS JOIN pg_database d
+        WHERE r.rolname=$1 AND m.rolname=current_user AND d.datname=current_database()`,[runtimeRole]);
+      if(check.rows[0]?.safe!==true)throw new Error('Migration/runtime role separation is not safe.');
+    }
     const legacy = await migrateLegacyGlobalMigrationHistory(client, MIGRATION_LOCK_NAMESPACE, MIGRATION_LOCK_ID);
     if (legacy.removedLegacy) console.log(`[BRISABASE] migrated ${legacy.migrated} legacy migration history row(s).`);
     const directory = path.join(__dirname, 'migrations');
@@ -56,6 +68,19 @@ async function main() {
         await client.query('ROLLBACK');
         throw error;
       }
+    }
+    if(runtimeRole){
+      // Grant only DML on platform tables and sequence access. Never grant
+      // ownership, DDL, TRUNCATE or migration-history mutation to the runtime.
+      // Reapply in one transaction after every reviewed migration run.
+      const role='"'+runtimeRole+'"';
+      await client.query('BEGIN');
+      try{
+        await client.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO '+role);
+        await client.query('GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO '+role);
+        await client.query('REVOKE INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER ON public.brisabase_schema_migrations FROM '+role);
+        await client.query('COMMIT');
+      }catch(e){await client.query('ROLLBACK');throw e;}
     }
   } finally {
     await client.end();
