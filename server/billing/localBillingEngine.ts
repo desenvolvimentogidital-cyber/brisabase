@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { config } from '../config';
 import { postgres } from '../db/postgres';
+import type { PoolClient } from 'pg';
 
 export type BillingPlan = {
   id: string; name: string; priceMonthly: number; description: string; isCurrentPlan?: boolean; isPopular?: boolean;
@@ -152,6 +153,20 @@ export class LocalBillingEngine {
     const map:Record<string,number|null>={database_bytes:plan.dbLimitGb===null?null:plan.dbLimitGb*1024**3,storage_bytes:plan.storageLimitGb===null?null:plan.storageLimitGb*1024**3,bandwidth_bytes:plan.bandwidthLimitGb===null?null:plan.bandwidthLimitGb*1024**3,function_invocations:plan.functionsInvocationsLimit,api_requests:plan.apiRequestsLimit};
     const limit=map[metric];const used=Number(values[metric]||0);
     return{allowed:limit===null||plan.overageEnabled||used+Math.max(0,delta)<=limit,used,limit,overageEnabled:plan.overageEnabled,planId:plan.id,planName:plan.name};
+  }
+  // Called inside the storage organization's transaction lock. Count staged
+  // parts (including obsolete parts) and retained versions, not only live rows.
+  public async assertStorageReservation(client:PoolClient,organizationId:string,delta:number,excludeUploadId?:string):Promise<void>{
+    if(!Number.isSafeInteger(delta)||delta<0)throw new Error('Invalid storage reservation.');
+    const planId=provider()==='disabled'?'plan_free':(await client.query("SELECT plan_id FROM billing_subscriptions WHERE organization_id=$1 AND status IN ('active','trialing') ORDER BY started_at DESC LIMIT 1",[organizationId])).rows[0]?.plan_id||'plan_free';
+    const plan=plansFromEnv().find(p=>p.id===planId)||plansFromEnv()[0];
+    if(plan.overageEnabled||plan.storageLimitGb===null)return;
+    const result=(await client.query(`
+      SELECT (SELECT coalesce(sum(o.size),0) FROM storage_objects o JOIN projects p ON p.id=o.project_id WHERE p.organization_id=$1)
+        +(SELECT coalesce(sum(v.size),0) FROM storage_object_versions v JOIN projects p ON p.id=v.project_id WHERE p.organization_id=$1)
+        +(SELECT coalesce(sum(m.uploaded_bytes+m.obsolete_bytes),0) FROM storage_multipart_uploads m JOIN projects p ON p.id=m.project_id WHERE p.organization_id=$1 AND m.parts_cleaned_at IS NULL AND ($2::text IS NULL OR m.id<>$2)) AS used
+    `,[organizationId,excludeUploadId||null])).rows[0];
+    if(Number(result.used)+delta>plan.storageLimitGb*1024**3)throw Object.assign(new Error('Storage quota exceeded, including reserved multipart bytes.'),{code:'PLAN_LIMIT_EXCEEDED'});
   }
   public async assertCanConsume(organizationId:string,metric:'database_bytes'|'storage_bytes'|'bandwidth_bytes'|'function_invocations'|'api_requests',delta=0):Promise<void>{const result=await this.entitlement(organizationId,metric,delta);if(!result.allowed){const error:any=new Error(`${result.planName} plan limit exceeded for ${metric}. Upgrade the organization plan or reduce usage.`);error.code='PLAN_LIMIT_EXCEEDED';error.metric=metric;error.used=result.used;error.limit=result.limit;throw error;}}
   public async meterApiRequest(organizationId:string,requestId:string):Promise<void>{let plan:BillingPlan;if(provider()==='disabled'){plan=plansFromEnv()[0];}else{await this.ensurePlans();const subscription=await this.currentSubscription(organizationId);plan=plansFromEnv().find(item=>item.id===String(subscription?.plan_id||'plan_free'))||plansFromEnv()[0];}if(!plan.overageEnabled&&plan.apiRequestsLimit!==null){const row=(await postgres.query<{value:string}>("SELECT coalesce(sum(quantity),0)::text AS value FROM billing_usage_ledger WHERE organization_id=$1 AND metric='api_requests' AND occurred_at>=date_trunc('month',now())",[organizationId]))[0];const used=Number(row?.value||0);if(used+1>plan.apiRequestsLimit){const error:any=new Error(`${plan.name} plan limit exceeded for api_requests. Upgrade the organization plan or reduce usage.`);error.code='PLAN_LIMIT_EXCEEDED';error.metric='api_requests';error.used=used;error.limit=plan.apiRequestsLimit;throw error;}}await this.recordUsage(organizationId,'api_requests',1,'rest_api',`api:${requestId}`,{});}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -150,6 +151,38 @@ async function runContract(): Promise<void> {
     await json('/api/database/sql/execute',400,'POST',{query:`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`},scopeA);
     console.log('Separate-role full stack: encrypted project backup, destructive restore, SQL-created table recovery and foreign project preservation: PASS');
   }
+
+  // Real concurrent client requests, resumable state, checksums and bounded
+  // staging over the production-mode RustFS adapter.
+  const bucketName='multipart-'+run;
+  await json('/api/storage/buckets',201,'POST',{name:bucketName,fileSizeLimit:20*1024*1024},scopeA);
+  await json('/api/security/policies',201,'POST',{name:'Multipart proof',resourceType:'storage',resource:bucketName+'/*',operation:'*',condition:'true'},scopeA);
+  const mp=await json(`/api/storage/buckets/${bucketName}/multipart`,201,'POST',{path:'large.bin',mimeType:'application/octet-stream'},scopeA);
+  const mpPath=`/api/storage/multipart/${mp.id}`;
+  const first=Buffer.alloc(6*1024*1024,17),second=Buffer.alloc(6*1024*1024,29);
+  const hash=(v:Buffer)=>createHash('sha256').update(v).digest('hex');
+  const part=(n:number,bytes:Buffer,checksum=hash(bytes))=>expect(mpPath+'/parts/'+n,201,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream','x-content-sha256':checksum},body:bytes as unknown as BodyInit});
+  await expect(mpPath+'/parts/1',400,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream','x-content-sha256':'0'.repeat(64)},body:first as unknown as BodyInit});
+  await Promise.all([part(2,second),part(1,first)]);
+  await part(1,first);
+  const resume=await json(mpPath,200,'GET',undefined,scopeA);
+  assert.deepEqual(resume.parts.map((p:any)=>p.partNumber),[1,2]);
+  assert.equal(resume.uploadedBytes,first.length+second.length);
+  assert.ok(resume.parts.every((p:any)=>p.checksum&&!p.storageKey));
+  await json(mpPath,404,'GET',undefined,scopeB);
+  await json(mpPath,404,'GET',undefined,bearer(rootToken,{'x-organization-id':organizationA.id,'x-project-id':projectA.id,'x-environment-id':environmentA.id}));
+  await json(mpPath+'/complete',400,'POST',{checksum:'0'.repeat(64)},scopeA);
+  const checksum=createHash('sha256').update(first).update(second).digest('hex');
+  const completed=await json(mpPath+'/complete',200,'POST',{checksum},scopeA);
+  const replay=await json(mpPath+'/complete',200,'POST',{checksum},scopeA);
+  assert.equal(completed.id,replay.id);assert.equal(completed.version,replay.version);assert.equal(completed.checksum,checksum);
+  const downloaded=await response(`/api/storage/buckets/${bucketName}/download/large.bin`,{headers:scopeA});
+  assert.equal(downloaded.status,200);assert.equal(hash(Buffer.from(await downloaded.arrayBuffer())),checksum);
+  const limited=await json(`/api/storage/buckets/${bucketName}/multipart`,201,'POST',{path:'limited.bin'},scopeA);
+  await json(`/api/storage/buckets/${bucketName}`,200,'PATCH',{fileSizeLimit:1024},scopeA);
+  await expect(`/api/storage/multipart/${limited.id}/parts/1`,400,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream'},body:Buffer.alloc(1025) as unknown as BodyInit});
+  await json(`/api/storage/multipart/${limited.id}`,200,'DELETE',undefined,scopeA);
+  console.log('Real multipart: concurrent parts, idempotent retry, scoped resume, checksum rejection, streaming assembly, replay and bucket cap: PASS');
 
   const backups = await json('/api/backups', 200, 'GET', undefined, scopeA);
   assert.ok(Array.isArray(backups), 'Production encrypted backup listing must be available when BACKUP_ENABLED=true.');

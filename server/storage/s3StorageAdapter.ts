@@ -34,13 +34,14 @@ export class S3StorageAdapter implements StorageAdapter {
     return crypto.createHmac('sha256', key).update(value).digest();
   }
 
-  private async request(method: string, key = '', body?: Buffer, headers: Record<string, string> = {}): Promise<Response> {
+  private async request(method: string, key = '', body?: Buffer | Readable, headers: Record<string, string> = {}, knownHash?:string): Promise<Response> {
     if (!this.configured()) throw new Error('S3 storage requires S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY and S3_SECRET_KEY.');
     const url = this.endpointFor(key);
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
-    const payloadHash = crypto.createHash('sha256').update(body || Buffer.alloc(0)).digest('hex');
+    const payloadHash = knownHash || crypto.createHash('sha256').update(Buffer.isBuffer(body)?body:Buffer.alloc(0)).digest('hex');
+    if(body instanceof Readable&&!/^[a-f0-9]{64}$/.test(knownHash||''))throw new Error('Streaming S3 uploads require a known SHA-256.');
     const host = url.host;
     const merged = {
       host,
@@ -59,7 +60,9 @@ export class S3StorageAdapter implements StorageAdapter {
     const signingKey = this.hmac(serviceKey, 'aws4_request');
     const signature = this.hmac(signingKey, stringToSign).toString('hex');
     const authorization = `AWS4-HMAC-SHA256 Credential=${this.options.accessKey}/${scope}, SignedHeaders=${signedHeaderNames.join(';')}, Signature=${signature}`;
-    return fetch(url, { method, headers: { ...merged, Authorization: authorization }, body: body as BodyInit | undefined });
+    const init:RequestInit & {duplex?:'half'}={method,headers:{...merged,Authorization:authorization},body:body as unknown as BodyInit|undefined,redirect:'error'};
+    if(body instanceof Readable)init.duplex='half';
+    return fetch(url,init);
   }
 
   private async expect(response: Response): Promise<void> {
@@ -72,6 +75,13 @@ export class S3StorageAdapter implements StorageAdapter {
     const response = await this.request('PUT', storageKey, data, { 'content-type': mimeType });
     await this.expect(response);
     return { etag: response.headers.get('etag')?.replaceAll('"', '') || undefined };
+  }
+
+  public async putObjectStream(storageKey:string,source:Readable,mimeType:string,size:number,checksum:string):Promise<{etag?:string}>{
+    if(!Number.isSafeInteger(size)||size<0||!/^[a-f0-9]{64}$/.test(checksum))throw new Error('Invalid streaming object size or checksum.');
+    const response=await this.request('PUT',storageKey,source,{'content-type':mimeType,'content-length':String(size)},checksum);
+    await this.expect(response);
+    return {etag:response.headers.get('etag')?.replaceAll('"','')||undefined};
   }
 
   public async getObject(storageKey: string): Promise<Buffer | null> {

@@ -1,6 +1,11 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { createReadStream } from 'node:fs';
+import { mkdtemp, open, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import type { PoolClient } from 'pg';
+import { localBillingEngine } from '../billing/localBillingEngine';
 import sharp from 'sharp';
 import { postgres } from '../db/postgres';
 import { config } from '../config';
@@ -8,6 +13,8 @@ import { S3StorageAdapter } from './s3StorageAdapter';
 import { StoragePathUtils } from './pathUtils';
 import { StorageBucketDef, StorageObjectDef, StorageObjectVersionDef, StorageOpContext, StorageUploadOptions, StorageUsageDef, StorageCorsRule, StorageLifecycleRule, StorageImageTransformOptions, StorageMultipartUploadDef } from './types';
 
+const MAX_MULTIPART_BYTES=512*1024*1024;
+const MAX_PART_BYTES=32*1024*1024;
 const id = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
 const adapter = new S3StorageAdapter({ endpoint: config.storage.s3Endpoint, region: config.storage.s3Region, bucket: config.storage.s3Bucket, accessKey: config.storage.s3AccessKey, secretKey: config.storage.s3SecretKey });
 
@@ -61,10 +68,42 @@ export class RealStorageEngine {
   public async updateBucket(ctx: StorageOpContext, name: string, data: { isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef | null> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket update is not allowed.'); const current = await this.getBucket(ctx,name); if (!current) return null; const corsConfig=normalizeCorsRules(data.corsConfig ?? current.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules ?? current.lifecycleRules); const row = (await postgres.query('UPDATE storage_buckets SET is_public=$2,file_size_limit=$3,allowed_mime_types=$4,versioning_enabled=$5,cors_config=$6,lifecycle_rules=$7,updated_at=now() WHERE id=$1 RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [current.id,data.isPublic ?? current.isPublic,data.fileSizeLimit ?? current.fileSizeLimit,data.allowedMimeTypes === undefined ? (current.allowedMimeTypes ? JSON.stringify(current.allowedMimeTypes) : null) : JSON.stringify(data.allowedMimeTypes),data.versioningEnabled ?? current.versioningEnabled,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
   public async deleteBucket(ctx: StorageOpContext, name: string): Promise<boolean> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket deletion is not allowed.'); const current = await this.getBucket(ctx,name); if (!current) return false; const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL',[current.id]); if (Number(count[0]?.count || 0)) throw new Error('Bucket is not empty.'); return (await postgres.query<{ id: string }>('DELETE FROM storage_buckets WHERE id=$1 RETURNING id',[current.id])).length > 0; }
   private allowed(bucketDef: StorageBucketDef, mime: string, size: number): void { if (size > (bucketDef.fileSizeLimit || 0)) throw new Error('File exceeds the bucket size limit.'); if (bucketDef.allowedMimeTypes?.length && !bucketDef.allowedMimeTypes.includes(mime)) throw new Error('MIME type is not allowed by this bucket.'); }
-  public async upload(ctx: StorageOpContext, bucketName: string, rawPath: string, content: Buffer, mime: string, options: StorageUploadOptions = {}): Promise<StorageObjectDef> { const normalized = StoragePathUtils.normalizePath(rawPath); if (!normalized) throw new Error('Invalid object path.'); const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); this.allowed(bucketDef,mime,content.length); const currentRow = (await postgres.query<any>('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL',[bucketDef.id,normalized]))[0]; const checksum = createHash('sha256').update(content).digest('hex'); const now = new Date().toISOString(); const objectId: string = currentRow?.id || id('obj'); const objectVersion = currentRow ? Number(currentRow.version) + 1 : 1; if (currentRow && bucketDef.versioningEnabled) await postgres.execute('INSERT INTO storage_object_versions(id,object_id,bucket_id,project_id,environment_id,path,version,storage_key,size,mime_type,etag,checksum,metadata,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)', [id('ver'),currentRow.id,currentRow.bucket_id,currentRow.project_id,currentRow.environment_id,currentRow.path,currentRow.version,currentRow.storage_key,currentRow.size,currentRow.mime_type,currentRow.etag,currentRow.checksum,JSON.stringify(currentRow.metadata || {}),currentRow.created_by,now]); const key = storageKey(ctx,bucketDef.id,objectId,objectVersion); const upload = await adapter.putObject(key,content,mime); const filename = path.posix.basename(normalized); const extension = path.posix.extname(filename).replace(/^\./,'').toLowerCase(); let row: any; if (currentRow) row = (await postgres.query<any>('UPDATE storage_objects SET storage_key=$2,mime_type=$3,size=$4,etag=$5,checksum=$6,metadata=$7,cache_control=$8,content_disposition=$9,version=$10,updated_by=$11,updated_at=now(),deleted_at=NULL,deleted_by=NULL WHERE id=$1 RETURNING *',[currentRow.id,key,mime,content.length,upload.etag || null,checksum,JSON.stringify(options.metadata || {}),options.cacheControl || null,options.contentDisposition || 'inline',objectVersion,ctx.userId || null]))[0]; else row = (await postgres.query<any>('INSERT INTO storage_objects(id,bucket_id,project_id,environment_id,path,name,extension,mime_type,size,etag,checksum,storage_key,metadata,cache_control,content_disposition,version,created_by,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,$16,$16) RETURNING *',[objectId,bucketDef.id,ctx.projectId,ctx.environmentId,normalized,filename,extension,mime,content.length,upload.etag || null,checksum,key,JSON.stringify(options.metadata || {}),options.cacheControl || null,options.contentDisposition || 'inline',ctx.userId || null]))[0]; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,uploaded_bytes,uploads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET uploaded_bytes=storage_usage.uploaded_bytes+EXCLUDED.uploaded_bytes,uploads_count=storage_usage.uploads_count+1',[ctx.projectId,ctx.environmentId,content.length]); return object(row); }
+  // All object publication and multipart reservation mutations take this
+  // transaction lock in the same order; no stale quota check can race a commit.
+  private async lockOrganization(client:PoolClient,ctx:StorageOpContext):Promise<void>{
+    const result=await client.query('SELECT id FROM projects WHERE id=$1 AND organization_id=$2',[ctx.projectId,ctx.organizationId]);
+    if(result.rowCount!==1)throw new Error('Invalid storage organization scope.');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1),4)",['brisabase-storage:'+ctx.organizationId]);
+  }
+  private async publishObject(client:PoolClient,ctx:StorageOpContext,bucketDef:StorageBucketDef,normalized:string,mime:string,size:number,checksum:string,options:StorageUploadOptions,writer:(key:string)=>Promise<{etag?:string}>,uploadId?:string):Promise<StorageObjectDef>{
+    this.allowed(bucketDef,mime,size);
+    const current=(await client.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 FOR UPDATE',[bucketDef.id,normalized])).rows[0];
+    const delta=bucketDef.versioningEnabled?size:Math.max(0,size-Number(current?.size||0));
+    await localBillingEngine.assertStorageReservation(client,ctx.organizationId,delta,uploadId);
+    const objectId=current?.id||id('obj'),objectVersion=current?Number(current.version)+1:1;
+    // Immutable unique key: an aborted or ambiguous DB commit cannot replace
+    // bytes referenced by an already-published metadata row.
+    const key=storageKey(ctx,bucketDef.id,objectId,objectVersion)+'-'+randomUUID();
+    const uploaded=await writer(key);
+    if(current&&bucketDef.versioningEnabled)await client.query('INSERT INTO storage_object_versions(id,object_id,bucket_id,project_id,environment_id,path,version,storage_key,size,mime_type,etag,checksum,metadata,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())',[id('ver'),current.id,current.bucket_id,current.project_id,current.environment_id,current.path,current.version,current.storage_key,current.size,current.mime_type,current.etag,current.checksum,JSON.stringify(current.metadata||{}),current.created_by]);
+    const filename=path.posix.basename(normalized),extension=path.posix.extname(filename).replace(/^\./,'').toLowerCase();
+    const row=current?(await client.query('UPDATE storage_objects SET storage_key=$2,mime_type=$3,size=$4,etag=$5,checksum=$6,metadata=$7,cache_control=$8,content_disposition=$9,version=$10,updated_by=$11,updated_at=now(),deleted_at=NULL,deleted_by=NULL WHERE id=$1 RETURNING *',[current.id,key,mime,size,uploaded.etag||null,checksum,JSON.stringify(options.metadata||{}),options.cacheControl||null,options.contentDisposition||'inline',objectVersion,ctx.userId||null])).rows[0]:(await client.query('INSERT INTO storage_objects(id,bucket_id,project_id,environment_id,path,name,extension,mime_type,size,etag,checksum,storage_key,metadata,cache_control,content_disposition,version,created_by,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,$16,$16) RETURNING *',[objectId,bucketDef.id,ctx.projectId,ctx.environmentId,normalized,filename,extension,mime,size,uploaded.etag||null,checksum,key,JSON.stringify(options.metadata||{}),options.cacheControl||null,options.contentDisposition||'inline',ctx.userId||null])).rows[0];
+    await client.query('INSERT INTO storage_usage(project_id,environment_id,uploaded_bytes,uploads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET uploaded_bytes=storage_usage.uploaded_bytes+EXCLUDED.uploaded_bytes,uploads_count=storage_usage.uploads_count+1',[ctx.projectId,ctx.environmentId,size]);
+    return object(row);
+  }
+  public async upload(ctx:StorageOpContext,bucketName:string,rawPath:string,content:Buffer,mime:string,options:StorageUploadOptions={}):Promise<StorageObjectDef>{
+    const normalized=StoragePathUtils.normalizePath(rawPath);
+    if(!normalized)throw new Error('Invalid object path.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
+      if(!row)throw new Error('Bucket not found.');
+      return this.publishObject(client,ctx,bucket(row),normalized,mime,content.length,createHash('sha256').update(content).digest('hex'),options,key=>adapter.putObject(key,content,mime));
+    });
+  }
   public async listObjects(ctx: StorageOpContext, bucketName: string, options: { prefix?: string; limit?: number; offset?: number } = {}): Promise<{ objects: StorageObjectDef[]; total: number }> { const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); const prefix = options.prefix ? StoragePathUtils.normalizePrefix(options.prefix) : ''; if (options.prefix && prefix === null) throw new Error('Invalid object prefix.'); const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3)',[bucketDef.id,prefix,`${prefix}%`]); const rows = await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3) ORDER BY path LIMIT $4 OFFSET $5',[bucketDef.id,prefix,`${prefix}%`,Math.min(Math.max(options.limit || 100,1),1000),Math.max(options.offset || 0,0)]); return { objects: rows.map(object), total: Number(count[0]?.count || 0) }; }
   public async object(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectDef | null> { const bucketDef = await this.getBucket(ctx,bucketName); const normalized = StoragePathUtils.normalizePath(rawPath); if (!bucketDef || !normalized) return null; const row = (await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL',[bucketDef.id,normalized]))[0]; return row ? object(row) : null; }
-  public async stream(ctx: StorageOpContext, bucketName: string, rawPath: string, range?: { start: number; end?: number }): Promise<{ object: StorageObjectDef; stream: Readable } | null> { const found = await this.object(ctx,bucketName,rawPath); if (!found) return null; const stream = await adapter.getObjectStream(found.storageKey,range); if (!stream) return null; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,downloaded_bytes,downloads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET downloaded_bytes=storage_usage.downloaded_bytes+EXCLUDED.downloaded_bytes,downloads_count=storage_usage.downloads_count+1',[ctx.projectId,ctx.environmentId,range?.end ? range.end-range.start+1 : found.size]); return { object: found, stream }; }
+  public async stream(ctx: StorageOpContext, bucketName: string, rawPath: string, range?: { start: number; end?: number }): Promise<{ object: StorageObjectDef; stream: Readable } | null> { const found = await this.object(ctx,bucketName,rawPath); if (!found) return null; const stream = await adapter.getObjectStream(found.storageKey,range); if (!stream) return null; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,downloaded_bytes,downloads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET downloaded_bytes=storage_usage.downloaded_bytes+EXCLUDED.downloaded_bytes,downloads_count=storage_usage.downloads_count+1',[ctx.projectId,ctx.environmentId,range?.end!==undefined ? range.end-range.start+1 : found.size]); return { object: found, stream }; }
   public async remove(ctx: StorageOpContext, bucketName: string, rawPath: string, soft = true): Promise<boolean> { const found = await this.object(ctx,bucketName,rawPath); if (!found) return false; if (soft) { await postgres.execute('UPDATE storage_objects SET deleted_at=now(),deleted_by=$2 WHERE id=$1',[found.id,ctx.userId || null]); return true; } await adapter.deleteObject(found.storageKey); await postgres.execute('DELETE FROM storage_objects WHERE id=$1',[found.id]); return true; }
   public async restore(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectDef | null> { const bucketDef = await this.getBucket(ctx,bucketName); const normalized = StoragePathUtils.normalizePath(rawPath); if (!bucketDef || !normalized) return null; const row = (await postgres.query('UPDATE storage_objects SET deleted_at=NULL,deleted_by=NULL,updated_at=now() WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NOT NULL RETURNING *',[bucketDef.id,normalized]))[0]; return row ? object(row) : null; }
   public async versions(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectVersionDef[]> { const found = await this.object(ctx,bucketName,rawPath); if (!found) throw new Error('Object not found.'); return (await postgres.query('SELECT * FROM storage_object_versions WHERE object_id=$1 ORDER BY version DESC',[found.id])).map(version); }
@@ -74,33 +113,126 @@ export class RealStorageEngine {
   private lifecycleTimer:NodeJS.Timeout|null=null;
   public startLifecycleScheduler():void{if(this.lifecycleTimer)return;this.lifecycleTimer=setInterval(()=>void this.sweepLifecycle().catch(()=>undefined),60*60*1000);this.lifecycleTimer.unref?.();}
   public stopLifecycleScheduler():void{if(this.lifecycleTimer)clearInterval(this.lifecycleTimer);this.lifecycleTimer=null;}
-  public async sweepLifecycle():Promise<{buckets:number;expiredObjects:number;abortedMultipart:number}>{const rows=await postgres.query<any>("SELECT b.name,b.project_id,b.environment_id,p.organization_id FROM storage_buckets b JOIN projects p ON p.id=b.project_id WHERE b.lifecycle_rules<>\'[]\'::jsonb");let expiredObjects=0,abortedMultipart=0;for(const row of rows){const result=await this.applyLifecycle({organizationId:row.organization_id,projectId:row.project_id,environmentId:row.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true},row.name);expiredObjects+=result.expiredObjects;abortedMultipart+=result.abortedMultipart;}return{buckets:rows.length,expiredObjects,abortedMultipart};}
+  public async sweepLifecycle():Promise<{buckets:number;expiredObjects:number;abortedMultipart:number}>{
+    const expired=await postgres.query<any>("SELECT m.id,m.project_id,m.environment_id,p.organization_id FROM storage_multipart_uploads m JOIN projects p ON p.id=m.project_id WHERE m.status='pending' AND m.expires_at<=now() ORDER BY m.expires_at LIMIT 100");
+    let expiredUploads=0;
+    for(const row of expired)if(await this.abortMultipart({organizationId:row.organization_id,projectId:row.project_id,environmentId:row.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true},row.id))expiredUploads++;
+    const cleanup=await postgres.query<{id:string}>("SELECT id FROM storage_multipart_uploads WHERE status IN ('completed','aborted') AND parts_cleaned_at IS NULL ORDER BY updated_at LIMIT 100");
+    for(const row of cleanup)await this.cleanupMultipart(row.id).catch(()=>undefined);
+    const rows=await postgres.query<any>("SELECT b.name,b.project_id,b.environment_id,p.organization_id FROM storage_buckets b JOIN projects p ON p.id=b.project_id WHERE b.lifecycle_rules<>\'[]\'::jsonb");let expiredObjects=0,abortedMultipart=expiredUploads;for(const row of rows){const result=await this.applyLifecycle({organizationId:row.organization_id,projectId:row.project_id,environmentId:row.environment_id,role:'service',userId:'storage-lifecycle',bypassRls:true},row.name);expiredObjects+=result.expiredObjects;abortedMultipart+=result.abortedMultipart;}return{buckets:rows.length,expiredObjects,abortedMultipart};}
 
-  public async initiateMultipart(ctx: StorageOpContext, bucketName: string, rawPath: string, mimeType: string, options: StorageUploadOptions = {}, expiresInSeconds = 86400): Promise<StorageMultipartUploadDef> {
-    const bucketDef = await this.getBucket(ctx,bucketName); const normalized=StoragePathUtils.normalizePath(rawPath);
-    if(!bucketDef||!normalized) throw new Error('Bucket or object path is invalid.');
-    const uploadId=id('mpu'); const expiresAt=new Date(Date.now()+Math.min(Math.max(expiresInSeconds,900),7*86400)*1000).toISOString();
-    await postgres.execute('INSERT INTO storage_multipart_uploads(id,bucket_id,project_id,environment_id,path,storage_key,status,expires_at,created_by,mime_type,metadata,cache_control,content_disposition,parts,uploaded_bytes,updated_at) VALUES($1,$2,$3,$4,$5,$6,\'pending\',$7,$8,$9,$10,$11,$12,\'[]\'::jsonb,0,now())',[uploadId,bucketDef.id,ctx.projectId,ctx.environmentId,normalized,`multipart/${ctx.projectId}/${ctx.environmentId}/${uploadId}`,expiresAt,ctx.userId||null,mimeType||'application/octet-stream',JSON.stringify(options.metadata||{}),options.cacheControl||null,options.contentDisposition||'inline']);
-    return {id:uploadId,bucketId:bucketDef.id,projectId:ctx.projectId,environmentId:ctx.environmentId,path:normalized,mimeType:mimeType||'application/octet-stream',expiresAt,createdAt:new Date().toISOString(),createdBy:ctx.userId};
+  private async lockedMultipart(client:PoolClient,ctx:StorageOpContext,uploadId:string):Promise<any>{
+    const row=(await client.query('SELECT m.*,b.name AS bucket_name,b.file_size_limit,b.allowed_mime_types,b.versioning_enabled FROM storage_multipart_uploads m JOIN storage_buckets b ON b.id=m.bucket_id AND b.project_id=m.project_id AND b.environment_id=m.environment_id WHERE m.id=$1 AND m.project_id=$2 AND m.environment_id=$3 AND (m.created_by IS NOT DISTINCT FROM $4 OR $5) FOR UPDATE OF m,b',[uploadId,ctx.projectId,ctx.environmentId,ctx.userId||null,ctx.bypassRls===true&&ctx.role==='service'])).rows[0];
+    return row||null;
   }
-  public async multipartStatus(ctx: StorageOpContext, uploadId: string): Promise<any|null> { const row=(await postgres.query<any>('SELECT id,bucket_id,project_id,environment_id,path,mime_type,status,expires_at,created_at,created_by,parts,uploaded_bytes FROM storage_multipart_uploads WHERE id=$1 AND project_id=$2 AND environment_id=$3',[uploadId,ctx.projectId,ctx.environmentId]))[0]; return row?{id:row.id,bucketId:row.bucket_id,projectId:row.project_id,environmentId:row.environment_id,path:row.path,mimeType:row.mime_type,status:row.status,expiresAt:row.expires_at,createdAt:row.created_at,createdBy:row.created_by,parts:row.parts||[],uploadedBytes:Number(row.uploaded_bytes||0)}:null; }
-  public async uploadMultipartPart(ctx: StorageOpContext, uploadId: string, partNumber: number, content: Buffer): Promise<{partNumber:number;size:number;etag?:string}> {
-    if(!Number.isInteger(partNumber)||partNumber<1||partNumber>10000) throw new Error('Invalid multipart part number.');
-    if(!content.length) throw new Error('Multipart part is empty.');
-    const row=(await postgres.query<any>("SELECT m.*,b.file_size_limit FROM storage_multipart_uploads m JOIN storage_buckets b ON b.id=m.bucket_id WHERE m.id=$1 AND m.project_id=$2 AND m.environment_id=$3 AND m.status='pending' AND m.expires_at>now()",[uploadId,ctx.projectId,ctx.environmentId]))[0];
-    if(!row) throw new Error('Multipart upload not found or expired.');
-    const parts=Array.isArray(row.parts)?row.parts.filter((part:any)=>Number(part.partNumber)!==partNumber):[];
-    const previous=Array.isArray(row.parts)?row.parts.find((part:any)=>Number(part.partNumber)===partNumber):undefined;
-    const uploaded=Number(row.uploaded_bytes||0)-Number(previous?.size||0)+content.length;
-    if(uploaded>Number(row.file_size_limit||0)) throw new Error('Multipart upload exceeds the bucket size limit.');
-    const key=`${row.storage_key}/part-${String(partNumber).padStart(5,'0')}`;
-    const result=await adapter.putObject(key,content,'application/octet-stream');
-    parts.push({partNumber,size:content.length,etag:result.etag||null,storageKey:key}); parts.sort((a:any,b:any)=>a.partNumber-b.partNumber);
-    await postgres.execute('UPDATE storage_multipart_uploads SET parts=$2,uploaded_bytes=$3,updated_at=now() WHERE id=$1',[uploadId,JSON.stringify(parts),uploaded]);
-    return {partNumber,size:content.length,etag:result.etag};
+  private async cleanupMultipart(uploadId:string):Promise<void>{
+    const row=(await postgres.query<any>("SELECT parts,obsolete_parts,storage_key FROM storage_multipart_uploads WHERE id=$1 AND status IN ('completed','aborted') AND parts_cleaned_at IS NULL",[uploadId]))[0];
+    if(!row)return;
+    const keys=[...(row.parts||[]).map((p:any)=>p.storageKey),...(row.obsolete_parts||[])];
+    for(const key of new Set<string>(keys)){
+      if(typeof key!=='string'||!key.startsWith(row.storage_key+'/'))throw new Error('Invalid multipart cleanup key.');
+      await adapter.deleteObject(key);
+    }
+    await postgres.execute("UPDATE storage_multipart_uploads SET parts_cleaned_at=now() WHERE id=$1 AND status IN ('completed','aborted')",[uploadId]);
   }
-  public async completeMultipart(ctx: StorageOpContext, uploadId: string): Promise<StorageObjectDef> { const row=(await postgres.query<any>('SELECT m.*,b.name AS bucket_name,b.file_size_limit,b.allowed_mime_types FROM storage_multipart_uploads m JOIN storage_buckets b ON b.id=m.bucket_id WHERE m.id=$1 AND m.project_id=$2 AND m.environment_id=$3 AND m.status=\'pending\' AND m.expires_at>now()',[uploadId,ctx.projectId,ctx.environmentId]))[0]; if(!row) throw new Error('Multipart upload not found or expired.'); const parts=Array.isArray(row.parts)?row.parts:[]; if(!parts.length||parts.some((p:any,i:number)=>Number(p.partNumber)!==i+1)) throw new Error('Multipart parts must be contiguous starting at part 1.'); const total=parts.reduce((sum:number,p:any)=>sum+Number(p.size||0),0); if(total>Number(row.file_size_limit||0)) throw new Error('Multipart upload exceeds the bucket size limit.'); const buffers:Buffer[]=[]; for(const part of parts){const data=await adapter.getObject(String(part.storageKey)); if(!data)throw new Error(`Multipart part ${part.partNumber} is missing.`); buffers.push(data);} const objectValue=await this.upload(ctx,row.bucket_name,row.path,Buffer.concat(buffers,total),row.mime_type,{metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'}); for(const part of parts)await adapter.deleteObject(String(part.storageKey)); await postgres.execute('UPDATE storage_multipart_uploads SET status=\'completed\',updated_at=now() WHERE id=$1',[uploadId]); return objectValue; }
-  public async abortMultipart(ctx: StorageOpContext, uploadId: string): Promise<boolean> { const row=(await postgres.query<any>('SELECT * FROM storage_multipart_uploads WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status=\'pending\'',[uploadId,ctx.projectId,ctx.environmentId]))[0]; if(!row)return false; for(const part of (Array.isArray(row.parts)?row.parts:[]))await adapter.deleteObject(String(part.storageKey)); await postgres.execute('UPDATE storage_multipart_uploads SET status=\'aborted\',updated_at=now() WHERE id=$1',[uploadId]); return true; }
+  public async initiateMultipart(ctx:StorageOpContext,bucketName:string,rawPath:string,mimeType:string,options:StorageUploadOptions={},expiresInSeconds=86400):Promise<StorageMultipartUploadDef>{
+    const normalized=StoragePathUtils.normalizePath(rawPath);
+    if(!normalized||!ctx.userId)throw new Error('Object path or upload owner is invalid.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
+      if(!row)throw new Error('Bucket not found.');
+      this.allowed(bucket(row),mimeType,0);
+      const count=(await client.query("SELECT count(*)::int AS count FROM storage_multipart_uploads m JOIN projects p ON p.id=m.project_id WHERE p.organization_id=$1 AND m.status='pending'",[ctx.organizationId])).rows[0];
+      if(Number(count.count)>=32)throw new Error('Too many pending multipart uploads.');
+      const uploadId=id('mpu'),expiresAt=new Date(Date.now()+Math.min(Math.max(expiresInSeconds,900),7*86400)*1000).toISOString();
+      await client.query("INSERT INTO storage_multipart_uploads(id,bucket_id,project_id,environment_id,path,storage_key,status,expires_at,created_by,mime_type,metadata,cache_control,content_disposition,parts,uploaded_bytes,updated_at) VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10,$11,$12,'[]'::jsonb,0,now())",[uploadId,row.id,ctx.projectId,ctx.environmentId,normalized,`multipart/${ctx.projectId}/${ctx.environmentId}/${uploadId}`,expiresAt,ctx.userId,mimeType,JSON.stringify(options.metadata||{}),options.cacheControl||null,options.contentDisposition||'inline']);
+      return {id:uploadId,bucketId:row.id,projectId:ctx.projectId,environmentId:ctx.environmentId,path:normalized,mimeType,expiresAt,createdAt:new Date().toISOString(),createdBy:ctx.userId};
+    });
+  }
+  public async multipartStatus(ctx:StorageOpContext,uploadId:string):Promise<any|null>{
+    const row=(await postgres.query<any>('SELECT m.*,b.name AS bucket_name FROM storage_multipart_uploads m JOIN storage_buckets b ON b.id=m.bucket_id AND b.project_id=m.project_id AND b.environment_id=m.environment_id WHERE m.id=$1 AND m.project_id=$2 AND m.environment_id=$3 AND (m.created_by IS NOT DISTINCT FROM $4 OR $5)',[uploadId,ctx.projectId,ctx.environmentId,ctx.userId||null,ctx.bypassRls===true&&ctx.role==='service']))[0];
+    return row?{id:row.id,bucketId:row.bucket_id,bucketName:row.bucket_name,projectId:row.project_id,environmentId:row.environment_id,path:row.path,mimeType:row.mime_type,status:row.status,expiresAt:row.expires_at,createdAt:row.created_at,createdBy:row.created_by,parts:(row.parts||[]).map((p:any)=>({partNumber:p.partNumber,size:p.size,etag:p.etag,checksum:p.checksum})),uploadedBytes:Number(row.uploaded_bytes||0)}:null;
+  }
+  public async uploadMultipartPart(ctx:StorageOpContext,uploadId:string,partNumber:number,content:Buffer,expectedChecksum?:string):Promise<{partNumber:number;size:number;etag?:string;checksum:string}>{
+    if(!Number.isInteger(partNumber)||partNumber<1||partNumber>10000||!content.length||content.length>MAX_PART_BYTES)throw new Error('Invalid multipart part or size.');
+    const checksum=createHash('sha256').update(content).digest('hex');
+    if(expectedChecksum!==undefined&&(!/^[a-f0-9]{64}$/i.test(expectedChecksum)||expectedChecksum.toLowerCase()!==checksum))throw new Error('Multipart part checksum mismatch.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=await this.lockedMultipart(client,ctx,uploadId);
+      if(!row||row.status!=='pending'||new Date(row.expires_at).getTime()<=Date.now())throw new Error('Multipart upload not found or expired.');
+      const parts:any[]=row.parts||[],previous=parts.find(p=>Number(p.partNumber)===partNumber);
+      if(previous?.checksum===checksum&&Number(previous.size)===content.length)return {partNumber,size:content.length,etag:previous.etag||undefined,checksum};
+      const uploaded=Number(row.uploaded_bytes||0)-Number(previous?.size||0)+content.length;
+      if(uploaded>Math.min(Number(row.file_size_limit),MAX_MULTIPART_BYTES))throw new Error('Multipart upload exceeds the bucket or staging size limit.');
+      // Replaced bytes are retained until terminal cleanup; count them against
+      // the quota as well. Identical retries do not create new bytes.
+      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,content.length);
+      const key=`${row.storage_key}/part-${String(partNumber).padStart(5,'0')}-${randomUUID()}`;
+      const result=await adapter.putObject(key,content,'application/octet-stream');
+      const next=parts.filter(p=>Number(p.partNumber)!==partNumber);
+      next.push({partNumber,size:content.length,etag:result.etag||null,checksum,storageKey:key});next.sort((a,b)=>a.partNumber-b.partNumber);
+      const obsolete=[...(row.obsolete_parts||[]),...(previous?[previous.storageKey]:[])];
+      await client.query('UPDATE storage_multipart_uploads SET parts=$2,uploaded_bytes=$3,obsolete_parts=$4,obsolete_bytes=obsolete_bytes+$5,updated_at=now() WHERE id=$1',[uploadId,JSON.stringify(next),uploaded,JSON.stringify(obsolete),Number(previous?.size||0)]);
+      return {partNumber,size:content.length,etag:result.etag,checksum};
+    });
+  }
+  public async completeMultipart(ctx:StorageOpContext,uploadId:string,expectedChecksum?:string):Promise<StorageObjectDef>{
+    if(expectedChecksum!==undefined&&!/^[a-f0-9]{64}$/i.test(expectedChecksum))throw new Error('Invalid multipart checksum.');
+    const result=await postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=await this.lockedMultipart(client,ctx,uploadId);
+      if(!row)throw new Error('Multipart upload not found.');
+      if(row.status==='completed'&&row.completed_object){
+        if(expectedChecksum&&row.completed_object.checksum!==expectedChecksum.toLowerCase())throw new Error('Multipart checksum mismatch.');
+        return row.completed_object as StorageObjectDef;
+      }
+      if(row.status!=='pending'||new Date(row.expires_at).getTime()<=Date.now())throw new Error('Multipart upload not found or expired.');
+      const parts:any[]=row.parts||[];
+      if(!parts.length||parts.some((p,i)=>Number(p.partNumber)!==i+1||!/^[a-f0-9]{64}$/.test(p.checksum||'')))throw new Error('Multipart parts must be contiguous and checksummed; resend legacy parts.');
+      const total=parts.reduce((sum,p)=>sum+Number(p.size),0);
+      if(total!==Number(row.uploaded_bytes)||total>Math.min(Number(row.file_size_limit),MAX_MULTIPART_BYTES))throw new Error('Invalid multipart size.');
+      const dir=await mkdtemp(path.join(tmpdir(),'brisabase-multipart-')),file=path.join(dir,'object');
+      try{
+        const handle=await open(file,'wx',0o600);
+        const hash=createHash('sha256');
+        try{
+          for(const part of parts){
+            if(!String(part.storageKey).startsWith(row.storage_key+'/'))throw new Error('Invalid part storage key.');
+            const stream=await adapter.getObjectStream(part.storageKey);if(!stream)throw new Error('Multipart part missing.');
+            const partHash=createHash('sha256');let seen=0;
+            for await(const chunk of stream){
+              const bytes=Buffer.from(chunk);seen+=bytes.length;
+              if(seen>Number(part.size))throw new Error('Multipart part size mismatch.');
+              partHash.update(bytes);hash.update(bytes);await handle.writeFile(bytes);
+            }
+            if(seen!==Number(part.size)||partHash.digest('hex')!==part.checksum)throw new Error('Multipart part checksum mismatch.');
+          }
+        }finally{await handle.close();}
+        const checksum=hash.digest('hex');
+        if(expectedChecksum&&expectedChecksum.toLowerCase()!==checksum)throw new Error('Multipart checksum mismatch.');
+        const def=bucket({...row,id:row.bucket_id,name:row.bucket_name});
+        const value=await this.publishObject(client,ctx,def,row.path,row.mime_type,total,checksum,{metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),row.mime_type,total,checksum),uploadId);
+        await client.query("UPDATE storage_multipart_uploads SET status='completed',completed_object=$2,updated_at=now() WHERE id=$1",[uploadId,JSON.stringify(value)]);
+        return value;
+      }finally{await rm(dir,{recursive:true,force:true});}
+    });
+    // Terminal state is committed before cleanup. Retry cleanup on later sweeps.
+    await this.cleanupMultipart(uploadId).catch(()=>undefined);
+    return result;
+  }
+  public async abortMultipart(ctx:StorageOpContext,uploadId:string):Promise<boolean>{
+    const result=await postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const row=await this.lockedMultipart(client,ctx,uploadId);
+      if(!row||!['pending','aborted'].includes(row.status))return false;
+      if(row.status==='pending')await client.query("UPDATE storage_multipart_uploads SET status='aborted',updated_at=now() WHERE id=$1",[uploadId]);
+      return true;
+    });
+    if(result)await this.cleanupMultipart(uploadId).catch(()=>undefined);
+    return result;
+  }
   public async transformImage(ctx: StorageOpContext,bucketName:string,rawPath:string,options:StorageImageTransformOptions):Promise<{buffer:Buffer;mimeType:string;etag:string}> { const found=await this.object(ctx,bucketName,rawPath); if(!found)throw new Error('Object not found.'); if(!found.mimeType.startsWith('image/'))throw new Error('Only image objects can be transformed.'); const source=await adapter.getObject(found.storageKey); if(!source)throw new Error('Object bytes are unavailable.'); const width=options.width?Math.min(Math.max(Math.floor(options.width),1),4096):undefined; const height=options.height?Math.min(Math.max(Math.floor(options.height),1),4096):undefined; let image=sharp(source,{limitInputPixels:40_000_000,failOn:'warning'}).rotate(); if(width||height)image=image.resize({width,height,fit:options.resize||'cover',position:options.crop||'center',withoutEnlargement:true}); if(options.rotate)image=image.rotate(options.rotate); const quality=Math.min(Math.max(Number(options.quality)||82,1),100); let mime=found.mimeType; switch(options.format){case'webp':image=image.webp({quality});mime='image/webp';break;case'avif':image=image.avif({quality});mime='image/avif';break;case'jpeg':image=image.jpeg({quality});mime='image/jpeg';break;case'png':image=image.png({quality});mime='image/png';break;default: if(found.mimeType==='image/jpeg')image=image.jpeg({quality}); else if(found.mimeType==='image/png')image=image.png({quality}); else if(found.mimeType==='image/webp')image=image.webp({quality});}
     const buffer=await image.toBuffer(); return {buffer,mimeType:mime,etag:createHash('sha256').update(buffer).digest('hex')}; }
   public async applyLifecycle(ctx:StorageOpContext,bucketName:string):Promise<{expiredObjects:number;abortedMultipart:number}> { const bucketDef=await this.getBucket(ctx,bucketName); if(!bucketDef)throw new Error('Bucket not found.'); let expiredObjects=0,abortedMultipart=0; for(const rule of (bucketDef.lifecycleRules||[])){if(!rule.enabled)continue; const prefix=rule.prefix?(StoragePathUtils.normalizePrefix(rule.prefix)||''):''; if(rule.expireAfterDays&&rule.expireAfterDays>0){const result=await postgres.query<any>('UPDATE storage_objects SET deleted_at=now(),deleted_by=\'lifecycle\' WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3) AND updated_at<now()-($4||\' days\')::interval RETURNING id',[bucketDef.id,prefix,`${prefix}%`,String(rule.expireAfterDays)]);expiredObjects+=result.length;} if(rule.abortIncompleteMultipartAfterDays&&rule.abortIncompleteMultipartAfterDays>0){const uploads=await postgres.query<any>('SELECT id FROM storage_multipart_uploads WHERE bucket_id=$1 AND status=\'pending\' AND created_at<now()-($2||\' days\')::interval',[bucketDef.id,String(rule.abortIncompleteMultipartAfterDays)]);for(const upload of uploads)if(await this.abortMultipart(ctx,upload.id))abortedMultipart+=1;}}
