@@ -401,11 +401,14 @@ export class BrisaBaseClient {
     schema?: string;
     table: string;
     event?: '*' | 'INSERT' | 'UPDATE' | 'DELETE';
+    durable?:boolean;
+    cursor?:string;
+    onCursor?(cursor:string):void;
     onEvent(payload: any): void;
     onState?(state: 'connecting' | 'authenticated' | 'connected' | 'error' | 'disconnected'): void;
     onError?(message: string): void;
   }): RealtimeSubscription {
-    if (!this.session?.accessToken) throw new BrisaBaseError('Realtime requires an authenticated user session.', 401, 'UNAUTHORIZED');
+    if (!this.session?.accessToken&&!this.options.apiKey) throw new BrisaBaseError('Realtime requires an authenticated credential.', 401, 'UNAUTHORIZED');
     if (!this.WebSocketCtor) throw new BrisaBaseError('WebSocket is not available in this runtime.', 500, 'WEBSOCKET_UNAVAILABLE');
 
     let active = true;
@@ -413,12 +416,15 @@ export class BrisaBaseClient {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let reconnectAttempts = 0;
+    let cursor=options.cursor,pollTimer:ReturnType<typeof setTimeout>|null=null;
+    let refreshing=false;
     const seenEvents=new Set<string>();
     const channel = options.channel || `public.${options.table}`;
 
     const clearTimers = () => {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if(pollTimer)clearTimeout(pollTimer);pollTimer=null;
       reconnectTimer = null;
       heartbeatTimer = null;
     };
@@ -432,7 +438,7 @@ export class BrisaBaseClient {
     };
 
     const connect = () => {
-      if (!active||!this.session?.accessToken) return;
+      if (!active||(!this.session?.accessToken&&!this.options.apiKey)) return;
       const base = new URL(this.options.url);
       base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
       base.pathname = '/realtime/v1/websocket';
@@ -443,7 +449,7 @@ export class BrisaBaseClient {
       options.onState?.('connecting');
 
       socket.onopen = () => {
-        socket.send(JSON.stringify({ type: 'connect', token: this.session!.accessToken, projectId: this.options.projectId, environmentId: this.options.environmentId }));
+        socket.send(JSON.stringify({ type: 'connect', ...(this.session?.accessToken?{token:this.session.accessToken}:{apiKey:this.options.apiKey}), projectId: this.options.projectId, environmentId: this.options.environmentId }));
         heartbeatTimer = setInterval(() => {
           if (active && socket.readyState === this.WebSocketCtor!.OPEN) socket.send(JSON.stringify({ type: 'heartbeat', ref: `hb_${Date.now()}` }));
         }, 20_000);
@@ -457,10 +463,20 @@ export class BrisaBaseClient {
             options.onState?.('authenticated');
             socket.send(JSON.stringify({ type: 'join', channel }));
           } else if (message.type === 'joined') {
-            socket.send(JSON.stringify({ type: 'subscribe', channel, schema: options.schema || 'public', table: options.table, event: options.event || '*' }));
+            socket.send(JSON.stringify({ type: 'subscribe', channel, schema: options.schema || 'public', table: options.table, event: options.event || '*',...(options.durable?{durable:true,cursor}:{}) }));
           } else if (message.type === 'subscribed') {
             reconnectAttempts = 0;
             options.onState?.('connected');
+            if(options.durable){cursor=String(message.payload?.cursor??cursor??'0');socket.send(JSON.stringify({type:'replay',channel,cursor}));}
+          } else if(message.type==='replay_batch'&&options.durable){
+            if(!authenticated||message.channel!==channel)return;
+            for(const item of message.payload.events){const id=item.eventId;if(seenEvents.has(id))continue;options.onEvent(item.payload);seenEvents.add(id);if(seenEvents.size>4096)seenEvents.delete(seenEvents.values().next().value!);}
+            const next=String(message.payload.cursor);
+            options.onCursor?.(next);cursor=next;
+            socket.send(JSON.stringify({type:'ack',channel,cursor}));
+          } else if(message.type==='acked'&&options.durable){
+            if(pollTimer)clearTimeout(pollTimer);
+            pollTimer=setTimeout(()=>{pollTimer=null;if(active&&ws===socket&&socket.readyState===this.WebSocketCtor!.OPEN)socket.send(JSON.stringify({type:'replay',channel,cursor}));},1000);
           } else if (message.type === 'event') {
             if(!authenticated)return;
             const eventId=message.eventId||message.payload?.eventId;
@@ -475,18 +491,25 @@ export class BrisaBaseClient {
           } else if (message.type === 'error') {
             options.onState?.('error');
             options.onError?.(message.error?.message || 'Realtime error.');
+            if(message.error?.code==='REPLAY_GAP'){active=false;clearTimers();socket.close(1000,'resync required');}
+            else if(['AUTH_FAILED','AUTH_REVOKED','AUTH_EXPIRED'].includes(message.error?.code))socket.close(1008,'credential refresh required');
           }
         } catch (error) {
           options.onError?.(error instanceof Error ? error.message : 'Invalid Realtime message.');
         }
       };
       socket.onerror = () => { if (active) options.onState?.('error'); };
-      socket.onclose = () => {
+      socket.onclose = async (event) => {
         if(ws!==socket)return;
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         heartbeatTimer = null;
+        if(pollTimer)clearTimeout(pollTimer);pollTimer=null;
         if (!active) return;
         options.onState?.('disconnected');
+        if(this.session?.refreshToken&&(event.code===1008||(this.session.expiresAt??Infinity)<=Date.now()+30000)&&!refreshing){
+          refreshing=true;
+          try{await this.refreshSession();}catch(error){options.onError?.('Realtime session refresh failed.');active=false;return;}finally{refreshing=false;}
+        }
         scheduleReconnect();
       };
     };

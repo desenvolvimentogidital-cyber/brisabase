@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { deliveryJournal } from './deliveryJournal';
 import { logger } from '../logger';
 import { db } from '../db/database';
 import { redisClient } from '../redis';
@@ -113,6 +114,10 @@ export class RealtimeEngine extends EventEmitter {
    */
   public async ingestCdcEvent(event: RealtimeCdcEvent): Promise<void> {
     const scopedId=JSON.stringify([event.organizationId,event.projectId,event.environmentId,event.eventId]);
+    if(this.recentEventIds.has(scopedId))return;
+    // Persist before fanout. A committed API mutation and this journal write
+    // are not yet a single transaction; upstream outbox remains future work.
+    if(!await deliveryJournal.append(event))return;
     if(this.recentEventIds.has(scopedId))return;
     this.rememberEvent(scopedId);
     const startTime = performance.now();

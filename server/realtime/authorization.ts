@@ -248,6 +248,15 @@ export class RealtimePermissionEngine {
     return context.role === 'anon' ? { allowed: false, reason: 'Presence requires an authenticated credential.' } : { allowed: true };
   }
 
+  // Reserved private names are case-insensitive in the channel manager.
+  // User channels are self-only; service channels require a service key.
+  public static canJoinPrivate(channel:string,context:{userId?:string;apiKeyType?:string}):boolean{
+    const name=channel.toLowerCase();
+    if(!name.startsWith('private:'))return true;
+    if(name==='private:service'||name.startsWith('private:service:'))return context.apiKeyType==='service';
+    return !!context.userId&&!context.apiKeyType&&name==='private:user:'+context.userId.toLowerCase();
+  }
+
   public static isValidChannel(channel: string): boolean {
     return typeof channel === 'string' && channel.length > 0 && channel.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(channel);
   }

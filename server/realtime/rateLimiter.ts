@@ -29,6 +29,8 @@ export class RealtimeRateLimiter {
     }
 
     this.store.set(key, entry);
+    if(this.store.size>20000){for(const [k,v] of this.store){if(v.resetTime<=now)this.store.delete(k);if(this.store.size<=20000)break;}}
+    if(this.store.size>20000)this.store.delete(this.store.keys().next().value!);
 
     if (entry.count > limit) {
       const retryAfterSeconds = Math.ceil((entry.resetTime - now) / 1000);

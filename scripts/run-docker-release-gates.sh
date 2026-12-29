@@ -233,6 +233,13 @@ fi
 # Age only the disposable fixtures, then exercise lifecycle and resume by SDK.
 "${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "UPDATE storage_multipart_uploads SET created_at=now()-interval '2 days' WHERE path LIKE 'old%/pending'; UPDATE storage_objects SET updated_at=now()-interval '2 days' WHERE path IN ('old_%/expire.txt','old_X/keep.txt')"
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts
+BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
+# Replay path uses PostgreSQL and its own bounded recovery budget. Simulate
+# loss of Redis after the runtime is ready, then restore the disposable service.
+"${PRODUCTION_COMPOSE[@]}" stop redis
+BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
+"${PRODUCTION_COMPOSE[@]}" up --detach redis
+if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'stack após recuperação Redis'; then exit 1; fi
 rm -f -- "$STORAGE_RESTART_FIXTURE"
 STORAGE_RESTART_FIXTURE=""
 

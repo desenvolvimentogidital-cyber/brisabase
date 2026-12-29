@@ -210,7 +210,8 @@ async function runContract(): Promise<void> {
     await sdk.storage.upload(bucketName,'old_X/keep.txt','keep','text/plain');
     await sdk.storage.upload(bucketName,'orphan.txt','old','text/plain');
     await sdk.storage.upload(bucketName,'orphan.txt','new','text/plain');
-    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
+    await json(`/api/database/tables/${table}/rows`,201,'POST',{id:'replay-before-restart',tenant:'A'},scopeA);
+    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
 

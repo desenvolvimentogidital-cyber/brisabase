@@ -53,6 +53,10 @@ export type RealtimeMessageType =
   | 'heartbeat'
   | 'ping'
   | 'pong'
+  | 'replay'
+  | 'replay_batch'
+  | 'ack'
+  | 'acked'
   | 'error';
 
 export interface RealtimeClientMessage {
@@ -62,6 +66,8 @@ export interface RealtimeClientMessage {
   schema?: string;
   table?: string;
   filter?: string;
+  durable?:boolean;
+  cursor?:string;
   token?: string;
   apiKey?: string;
   projectId?: string;
@@ -97,6 +103,7 @@ export interface RealtimeSubscription {
   event: RealtimeOperation | '*';
   filter?: string;
   authorization?: RealtimeAuthorizationContext;
+  durable?:boolean;
 }
 
 export interface RealtimeConnection {

@@ -2,6 +2,9 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { verifyJwt } from '../auth/jwt';
+import {config} from '../config';
+import {deliveryJournal,ReplayGap} from './deliveryJournal';
+import {sharedPresence} from './sharedPresence';
 import { logger } from '../logger';
 import { realtimeEngine } from './realtimeEngine';
 import { RealtimeConnection, RealtimeClientMessage, RealtimeServerMessage } from './types';
@@ -19,6 +22,7 @@ export class RealtimeWebSocketServer {
   private credentials=new Map<string,{token?:string;apiKey?:string}>();
   private leaseTimer:NodeJS.Timeout|null=null;
   private checking=new Set<string>();
+  private replayStates=new Map<string,{acked:string;offered?:string}>();
 
   public attach(server: any): void {
     if (this.wss) return;
@@ -84,7 +88,7 @@ export class RealtimeWebSocketServer {
         await this.handleMessage(connection,message);
       }).catch(()=>{this.sendError(socket,'PROTOCOL_FAILED','Realtime operation failed.');}).finally(()=>{pending--;pendingBytes-=raw.byteLength;});
     });
-    socket.once('close',()=>{clearTimeout(authDeadline);this.credentials.delete(connection.id);this.checking.delete(connection.id);});
+    socket.once('close',()=>{clearTimeout(authDeadline);this.credentials.delete(connection.id);this.checking.delete(connection.id);for(const id of connection.subscriptions.keys())this.replayStates.delete(id);void sharedPresence.remove(connection).catch(()=>undefined);});
     socket.on('pong', () => realtimeEngine.connectionManager.markAlive(connection.id));
     socket.on('close', () => realtimeEngine.connectionManager.removeConnection(connection.id, 'client_closed'));
     socket.on('error', (error) => {
@@ -103,6 +107,7 @@ export class RealtimeWebSocketServer {
       if(!RealtimePermissionEngine.canConnect(context).allowed||context.organizationId!==c.organizationId||context.projectId!==c.projectId||context.environmentId!==c.environmentId||context.userId!==c.userId||context.sessionId!==c.sessionId||context.role!==c.role||context.apiKeyType!==c.apiKeyType)throw Error('credential revoked');
       const expiry=credential.token?verifyJwt(credential.token.replace(/^Bearer /,'')).exp*1000:Infinity;
       c.authorizedUntil=Math.min(Date.now()+10000,expiry);
+      await sharedPresence.renew(c);
     }catch{
       c.authorizedUntil=0;
       this.sendError(c.socket,'AUTH_REVOKED','Realtime credential is no longer valid.');
@@ -114,7 +119,10 @@ export class RealtimeWebSocketServer {
   private async handleMessage(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const socket = connection.socket as WebSocket;
     realtimeEngine.connectionManager.markAlive(connection.id);
-    const messageRate = connection.projectId ? await realtimeEngine.rateLimiter.checkMessageDistributed(connection.projectId, connection.environmentId) : realtimeEngine.rateLimiter.checkMessage(connection.ip, connection.id);
+    // Recovery and handshake frames have a stricter local budget independent
+    // of Redis; regular broadcast/mutations retain distributed fail-closed rate limits.
+    const recovery=['connect','join','subscribe','replay','ack','heartbeat','ping'].includes(message.type);
+    const messageRate=recovery?realtimeEngine.rateLimiter.check('recovery:'+connection.id,30,1000):connection.projectId?await realtimeEngine.rateLimiter.checkMessageDistributed(connection.projectId,connection.environmentId):realtimeEngine.rateLimiter.checkMessage(connection.ip,connection.id);
     if (!messageRate.allowed) {
       this.sendError(socket, 'MESSAGE_RATE_LIMITED', 'Message rate limit exceeded.');
       return;
@@ -135,10 +143,10 @@ export class RealtimeWebSocketServer {
         this.join(connection, message);
         return;
       case 'leave':
-        this.leave(connection, message);
+        await this.leave(connection, message);
         return;
       case 'subscribe':
-        this.subscribe(connection, message);
+        await this.subscribe(connection, message);
         return;
       case 'unsubscribe':
         this.unsubscribe(connection, message);
@@ -147,7 +155,13 @@ export class RealtimeWebSocketServer {
         await this.broadcast(connection, message);
         return;
       case 'presence':
-        this.presence(connection, message);
+        await this.presence(connection, message);
+        return;
+      case 'replay':
+        await this.replay(connection,message);
+        return;
+      case 'ack':
+        this.ack(connection,message);
         return;
       case 'heartbeat':
       case 'ping':
@@ -198,6 +212,7 @@ export class RealtimeWebSocketServer {
   private join(connection: RealtimeConnection, message: RealtimeClientMessage): void {
     const channel = message.channel || '';
     if (!RealtimePermissionEngine.isValidChannel(channel)) return this.sendError(connection.socket, 'INVALID_CHANNEL', 'Invalid channel name.');
+    if(!RealtimePermissionEngine.canJoinPrivate(channel,connection))return this.sendError(connection.socket,'FORBIDDEN','Private channel access denied.');
     if (!connection.channels.has(channel) && connection.channels.size >= MAX_CHANNELS_PER_CONNECTION) {
       return this.sendError(connection.socket, 'CHANNEL_LIMIT_EXCEEDED', `At most ${MAX_CHANNELS_PER_CONNECTION} channels are allowed per connection.`);
     }
@@ -206,18 +221,19 @@ export class RealtimeWebSocketServer {
     this.send(connection.socket, { type: 'joined', channel, ref: message.ref, timestamp: new Date().toISOString() });
   }
 
-  private leave(connection: RealtimeConnection, message: RealtimeClientMessage): void {
+  private async leave(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     if (connection.channels.has(channel)) {
       channelManager.leaveChannel(connection.projectId, connection.environmentId, channel, connection.id);
       connection.channels.delete(channel);
-      for(const [id,sub] of connection.subscriptions)if(sub.channel===channel){subscriptionManager.removeSubscription(id);connection.subscriptions.delete(id);}
+      for(const [id,sub] of connection.subscriptions)if(sub.channel===channel){subscriptionManager.removeSubscription(id);connection.subscriptions.delete(id);this.replayStates.delete(id);}
+      await sharedPresence.remove(connection,channel);
       realtimeEngine.presenceManager.untrack(connection.projectId, connection.environmentId, channel, connection.id);
     }
     this.send(connection.socket, { type: 'left', channel, ref: message.ref, timestamp: new Date().toISOString() });
   }
 
-  private subscribe(connection: RealtimeConnection, message: RealtimeClientMessage): void {
+  private async subscribe(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     const schema = message.schema || 'public';
     const table = message.table || '';
@@ -226,8 +242,11 @@ export class RealtimeWebSocketServer {
       return this.sendError(connection.socket, 'INVALID_SUBSCRIPTION', 'Channel, table, and a valid event are required.');
     }
     if (!EventFilterEngine.isValidFilter(message.filter)) return this.sendError(connection.socket, 'INVALID_FILTER', 'Invalid realtime row filter.');
-    if([...connection.subscriptions.values()].some(s=>s.channel===channel&&s.schema===schema&&s.table===table&&s.event===event&&s.filter===message.filter)){
-      this.send(connection.socket,{type:'subscribed',channel,ref:message.ref,timestamp:new Date().toISOString()});return;
+    if(!RealtimePermissionEngine.canJoinPrivate(channel,connection))return this.sendError(connection.socket,'FORBIDDEN','Private channel access denied.');
+    if(message.durable&&config.testMode)return this.sendError(connection.socket,'REPLAY_UNAVAILABLE','Durable delivery requires PostgreSQL.');
+    const same=[...connection.subscriptions.values()].find(s=>s.channel===channel&&s.schema===schema&&s.table===table&&s.event===event&&s.filter===message.filter&&!!s.durable===!!message.durable);
+    if(same){
+      this.send(connection.socket,{type:'subscribed',channel,ref:message.ref,timestamp:new Date().toISOString(),payload:this.replayStates.has(same.id)?{cursor:this.replayStates.get(same.id)!.acked}:undefined});return;
     }
     if(!connection.channels.has(channel)&&connection.channels.size>=MAX_CHANNELS_PER_CONNECTION)return this.sendError(connection.socket,'CHANNEL_LIMIT_EXCEEDED','Channel limit exceeded.');
     const limit = realtimeEngine.rateLimiter.checkSubscription(connection.id, connection.subscriptions.size);
@@ -242,11 +261,18 @@ export class RealtimeWebSocketServer {
     }
     if (!connection.channels.has(channel)) this.join(connection, { type: 'join', channel });
     if(!connection.channels.has(channel))return;
+    if([...connection.subscriptions.values()].some(s=>s.channel===channel&&(s.durable||message.durable)))return this.sendError(connection.socket,'INVALID_SUBSCRIPTION','Durable channels support one subscription.');
+    let cursor:string|undefined;
+    if(message.durable){
+      cursor=message.cursor??await deliveryJournal.head(connection);
+      try{await deliveryJournal.read(connection,cursor);}catch(error){if(error instanceof ReplayGap)return this.sendError(connection.socket,'REPLAY_GAP',error.message);throw error;}
+      if(connection.socket.readyState!==WebSocket.OPEN||(connection.authorizedUntil??0)<=Date.now())return;
+    }
     const id = `sub_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const subscription = {
       id, connectionId: connection.id, channel, organizationId: connection.organizationId,
       projectId: connection.projectId, environmentId: connection.environmentId, schema, table,
-      event: event as 'INSERT' | 'UPDATE' | 'DELETE' | '*', filter: message.filter,
+      event: event as 'INSERT' | 'UPDATE' | 'DELETE' | '*', filter: message.filter,durable:message.durable===true,
       authorization: RealtimePermissionEngine.buildAuthorizationContext({
         valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId,
         userId: connection.userId, sessionId: connection.sessionId, claims: connection.claims, apiKeyType: connection.apiKeyType, role: connection.role,
@@ -254,11 +280,12 @@ export class RealtimeWebSocketServer {
     };
     subscriptionManager.addSubscription(subscription);
     connection.subscriptions.set(id, subscription);
+    if(cursor!==undefined)this.replayStates.set(id,{acked:cursor});
     realtimeEngine.logAudit('realtime.subscribed', {
       organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId,
       metadata: { channel, schema, table, event, subscriptionId: id },
     });
-    this.send(connection.socket, { type: 'subscribed', channel, ref: message.ref, timestamp: new Date().toISOString() });
+    this.send(connection.socket, { type: 'subscribed', channel, ref: message.ref, timestamp: new Date().toISOString(),payload:cursor===undefined?undefined:{cursor} });
   }
 
   private unsubscribe(connection: RealtimeConnection, message: RealtimeClientMessage): void {
@@ -266,10 +293,31 @@ export class RealtimeWebSocketServer {
     for (const [id, subscription] of connection.subscriptions) {
       if (subscription.channel === channel) {
         subscriptionManager.removeSubscription(id);
-        connection.subscriptions.delete(id);
+        connection.subscriptions.delete(id);this.replayStates.delete(id);
       }
     }
     this.send(connection.socket, { type: 'unsubscribed', channel, ref: message.ref, timestamp: new Date().toISOString() });
+  }
+
+  private async replay(c:RealtimeConnection,message:RealtimeClientMessage):Promise<void>{
+    const sub=[...c.subscriptions.values()].find(s=>s.channel===message.channel&&s.durable);
+    const state=sub&&this.replayStates.get(sub.id);
+    if(!sub||!state)return this.sendError(c.socket,'INVALID_SUBSCRIPTION','Durable subscription required.');
+    if(message.cursor!==state.acked)return this.sendError(c.socket,'INVALID_CURSOR','Resume from the acknowledged cursor.');
+    try{
+      const batch=await deliveryJournal.read(c,state.acked);
+      if(c.socket.readyState!==WebSocket.OPEN||(c.authorizedUntil??0)<=Date.now())return;
+      const messages=batch.events.map(e=>realtimeEngine.dispatcher.buildMessage(e,sub,c)).filter(Boolean);
+      state.offered=batch.cursor;
+      this.send(c.socket,{type:'replay_batch',channel:sub.channel,ref:message.ref,payload:{cursor:batch.cursor,events:messages}});
+    }catch(error){if(error instanceof ReplayGap)return this.sendError(c.socket,'REPLAY_GAP',error.message);throw error;}
+  }
+  private ack(c:RealtimeConnection,message:RealtimeClientMessage):void{
+    const sub=[...c.subscriptions.values()].find(s=>s.channel===message.channel&&s.durable);
+    const state=sub&&this.replayStates.get(sub.id);
+    if(!sub||!state||message.cursor!==state.offered||message.cursor===undefined)return this.sendError(c.socket,'INVALID_CURSOR','Only a delivered batch may be acknowledged.');
+    state.acked=message.cursor;state.offered=undefined;
+    this.send(c.socket,{type:'acked',channel:sub.channel,ref:message.ref,payload:{cursor:state.acked}});
   }
 
   private async broadcast(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
@@ -291,20 +339,23 @@ export class RealtimeWebSocketServer {
     });
   }
 
-  private presence(connection: RealtimeConnection, message: RealtimeClientMessage): void {
+  private async presence(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     if (!connection.channels.has(channel)) return this.sendError(connection.socket, 'NOT_JOINED', 'Join a channel before using presence.');
     const permission = RealtimePermissionEngine.canPresence(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, role: connection.role }), channel);
     if (!permission.allowed) return this.sendError(connection.socket, 'FORBIDDEN', permission.reason || 'Presence is not permitted.');
     if (!['track', 'untrack', 'sync'].includes(message.event || 'sync')) return this.sendError(connection.socket, 'INVALID_PRESENCE_EVENT', 'Unsupported presence event.');
     if (message.event === 'track') {
+      await sharedPresence.track(connection,channel,message.state||{});
       realtimeEngine.presenceManager.track(connection.projectId, connection.environmentId, channel, connection.id, connection.userId || 'anonymous', message.state || {});
       realtimeEngine.logAudit('realtime.presence_join', { organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, metadata: { channel } });
     } else if (message.event === 'untrack') {
+      await sharedPresence.remove(connection,channel);
       realtimeEngine.presenceManager.untrack(connection.projectId, connection.environmentId, channel, connection.id);
       realtimeEngine.logAudit('realtime.presence_leave', { organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, metadata: { channel } });
     } else {
-      realtimeEngine.presenceManager.sync(connection.projectId, connection.environmentId, channel, connection.id);
+      if(config.testMode)realtimeEngine.presenceManager.sync(connection.projectId, connection.environmentId, channel, connection.id);
+      else this.send(connection.socket,{type:'presence_state',channel,state:await sharedPresence.sync(connection,channel)});
     }
   }
 
@@ -322,7 +373,7 @@ export class RealtimeWebSocketServer {
   public close(): void {
     if(this.leaseTimer)clearInterval(this.leaseTimer);
     this.leaseTimer=null;
-    this.credentials.clear();this.checking.clear();
+    this.credentials.clear();this.checking.clear();this.replayStates.clear();
     this.wss?.close();
     this.wss = null;
   }
