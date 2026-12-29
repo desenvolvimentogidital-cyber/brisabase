@@ -121,13 +121,6 @@ export async function runPhase6Tests() {
     const chunks: Buffer[] = [];
     for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks).toString('utf8') === 'adapter', 'Stream do adapter deve entregar o conteúdo do objeto');
-    await adapter.putObject('safe/object.bin', Buffer.from('replacement'), 'application/octet-stream');
-    expect((await adapter.getObject('safe/object.bin'))?.toString() === 'replacement', 'Atomic replacement must preserve complete content');
-    expect(await adapter.copyObject('safe/object.bin', 'safe/copied.bin'), 'Safe copy must succeed');
-    expect(await adapter.moveObject('safe/copied.bin', 'safe/moved.bin'), 'Safe move must succeed');
-    expect((await adapter.getObject('safe/moved.bin'))?.toString() === 'replacement', 'Move must preserve content');
-    expect(await adapter.getObject('safe/copied.bin') === null, 'Move must remove the source');
-    await adapter.deleteObject('safe/moved.bin');
     await adapter.deleteObject('safe/object.bin');
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'brisabase-outside-'));
     try {

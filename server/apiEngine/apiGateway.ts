@@ -237,13 +237,10 @@ export class ApiGateway {
       : userId
         ? `user:${userId}`
         : `anonymous-ip:${clientIp}`;
-    // Scope identifiers are not credentials. Encode the tuple without delimiter
-    // ambiguity, and keep raw client IPs out of Redis keys.
-    const scopedPrincipal = apiKeyObj ? ['key', apiKeyObj.id] : userId ? ['user', userId] : ['anonymous', rateLimitHash(clientIp)];
-    const scopedKey = JSON.stringify([orgId, projId, envId, scopedPrincipal]);
+    const scopedKey = `${orgId}:${projId}:${envId}:${principal}`;
     let scopedCount: number;
     try {
-      scopedCount = await incrementRateLimit(`rate:api:scope:v2:${scopedKey}`);
+      scopedCount = await incrementRateLimit(`rate:api:scope:${rateLimitHash(scopedKey)}`);
     } catch (error) { next(error); return; }
     applyRateLimitHeaders(res, maxRequestsPerMinute, scopedCount);
     if (scopedCount > maxRequestsPerMinute) {
