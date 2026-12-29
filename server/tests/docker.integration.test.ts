@@ -444,6 +444,7 @@ async function run(): Promise<void> {
           const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'cancelled session still reserved');
           assert.ok(held.usage.workloads>=1);
           await assert.rejects(()=>invoke('recover-session-local',cliCredential,cliPolicy,session.id));
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
           // Natural expiration of the 20-second renewal lease.
           for(let i=0;i<50;i++){
             state=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'expired session');
@@ -451,8 +452,10 @@ async function run(): Promise<void> {
             await new Promise(resolve=>setTimeout(resolve,500));
           }
           assert.equal(state.state,'recovery_required');
-          const recovered=await invoke('recover-session-local',cliCredential,cliPolicy,session.id);
+          const recovered=await invoke('reconcile-sessions-local',cliCredential,cliPolicy);
           assert.match(recovered.stdout,/Expired session fenced, recovered and durably stopped: PASS/);
+          assert.match(recovered.stdout,/Reconciled sessions: 1/);
+          assert.match((await invoke('reconcile-sessions-local',cliCredential,cliPolicy)).stdout,/Reconciled sessions: 0/);
           const stopped=await expectStatus(await request(crashPath+'/session',{headers:controlHeaders}),200,'recovered session');
           assert.equal(stopped.state,'stopped');assert.ok(stopped.recovered_at);
           assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+crashSessionWork.id])).stdout.trim(),'');
@@ -461,6 +464,29 @@ async function run(): Promise<void> {
           console.log('Persistent session SIGKILL, held quota, natural expiry, server-authorized recovery, durable identities and quota release: PASS');
         }finally{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');await ended;}
       }finally{await jsonRequest(crashPath+'/cancel','POST',{},controlHeaders);}
+      // Crash with host lock held, after Docker start returned successfully.
+      // A wrong lease or missing checkpoint must never retire the lock.
+      const locked=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_locked_start',image:releaseImage,port:8443},controlHeaders,201);
+      const lockDir=join(dir,'executor.lock'),checkpointPath=join(lockDir,'completed-start.json');
+      try{
+        await assert.rejects(()=>run(process.execPath,['scripts/cloud-worker.mjs','qualify-release-local',origin.origin,cliCredential,cliPolicy],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true',BRISABASE_TEST_KILL_AFTER_DOCKER_START:'true'}}),(error:any)=>error.signal==='SIGKILL');
+        const journal=JSON.parse(readFileSync(join(dir,'release-'+locked.id,'journal.json'),'utf8'));
+        const checkpoint=readFileSync(checkpointPath);
+        assert.equal(JSON.parse(checkpoint.toString('utf8')).lease,journal.lease);
+        await jsonRequest(centralPath+'/workloads/'+locked.id+'/cancel','POST',{},controlHeaders);
+        await assert.rejects(()=>invoke('recover-release-local',cliPolicy,locked.id,crypto.randomUUID()));
+        rmSync(checkpointPath);
+        await assert.rejects(()=>invoke('recover-release-local',cliPolicy,locked.id,journal.lease));
+        assert.ok(existsSync(lockDir));
+        assert.ok((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+locked.id])).stdout.trim());
+        // Restore the exact recorded proof only in this test fixture.
+        writeFileSync(checkpointPath,checkpoint,{mode:0o600,flag:'wx'});
+        await invoke('recover-release-local',cliPolicy,locked.id,journal.lease);
+        assert.equal(existsSync(lockDir),false);
+        assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+locked.id])).stdout.trim(),'');
+        assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+locked.id])).stdout.trim(),'');
+        console.log('Actual SIGKILL with completed Docker start, ambiguous lock denial, scoped checkpoint recovery and cleanup: PASS');
+      }finally{await jsonRequest(centralPath+'/workloads/'+locked.id+'/cancel','POST',{},controlHeaders);}
       // Actual process death after authenticated promotion, followed by an
       // explicit recovery. Cancel in the real API first to fence the lease.
       const interrupted=await jsonRequest(centralPath+'/workloads','POST',{...localSpec,requestKey:runId+'_interrupted_release',image:releaseImage,port:8443},controlHeaders,201);

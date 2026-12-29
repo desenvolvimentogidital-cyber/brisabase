@@ -2,7 +2,7 @@
 // Only an operator-approved, already-local, immutable image may be started.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmdirSync, lstatSync, realpathSync } from 'node:fs';
+import { mkdirSync, rmdirSync, lstatSync, realpathSync, openSync, closeSync, writeFileSync, fsyncSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hostCapacity, classifyInventory, assertDiskReserve, liveMemoryHeadroom, assertEssentialContainers } from './cloud-host-policy.mjs';
@@ -106,7 +106,9 @@ export class QualificationHost {
     // Shared lock spans accounting, create, healthcheck and failure cleanup.
     // A stale lock fails closed. No automatic deletion or bypass.
     this.#lock();
-    let id;
+    let id,checkpoint=false;
+    const checkpointFile=join(this.#lockPath,'completed-start.json');
+    const clearCheckpoint=()=>{if(checkpoint){unlinkSync(checkpointFile);checkpoint=false;}};
     try{
       const network=this.#networks.get(group)||'none';
       if(network!=='none'){
@@ -142,6 +144,14 @@ export class QualificationHost {
       id=docker(args);
       if(!containerId.test(id))throw new Error('Invalid container ID.');
       docker(['start',id]);
+      if(this.#identity&&this.#identity.group===group){
+        // This checkpoint exists only after synchronous create/start returned.
+        // No mutating Docker command may occur while the checkpoint exists.
+        // A missing/incomplete checkpoint deliberately requires manual review.
+        const fd=openSync(checkpointFile,'wx',0o600);checkpoint=true;
+        try{writeFileSync(fd,JSON.stringify({version:1,group,lease:this.#identity.leaseId,pid:process.pid,boot:readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim(),container:id})+'\n');fsyncSync(fd);}finally{closeSync(fd);}
+        if(process.env.BRISABASE_TEST_KILL_AFTER_DOCKER_START==='true')process.kill(process.pid,'SIGKILL');
+      }
       for(let i=0;i<20;i++){
         const state=inspect(id).State;
         if(state.Health?.Status==='healthy'&&state.Running){
@@ -159,8 +169,9 @@ export class QualificationHost {
       }
       throw new Error('Candidate health check timed out.');
     }catch(error){
+      clearCheckpoint();
       if(id&&containerId.test(id))this.#remove(group,id);
       throw error;
-    }finally{rmdirSync(this.#lockPath);}
+    }finally{clearCheckpoint();rmdirSync(this.#lockPath);}
   }
 }

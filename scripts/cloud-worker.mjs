@@ -36,17 +36,22 @@ async function call(path,body={},workerToken){
   if(!res.ok){const error=new Error('Worker protocol HTTP '+res.status);error.status=res.status;throw error;}
   return res.json();
 }
-if(command==='recover-session-local'){
-  if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!uuidPattern.test(process.argv[6]||''))throw new Error('Disposable recovery requires explicit session ID.');
+if(command==='recover-session-local'||command==='reconcile-sessions-local'){
+  if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||(command==='recover-session-local'&&!uuidPattern.test(process.argv[6]||'')))throw new Error('Disposable recovery requires private operator policy and a valid scope.');
   readPrivate(outputPath);
-  const {workerToken}=readPrivate(credentialPath),id=process.argv[6];
+  const {workerToken}=readPrivate(credentialPath);
   if(typeof workerToken!=='string'||!secretPattern.test(workerToken))throw new Error('Invalid worker credential.');
-  const fenced=await call('session-recovery',{id},workerToken);
-  if(!uuidPattern.test(fenced.workload_id||'')||!uuidPattern.test(fenced.lease_id||''))throw new Error('Invalid recovery authorization.');
-  recoverRelease(join(dirname(resolve(outputPath)),'executor.lock'),fenced.workload_id,fenced.lease_id);
-  const result=await call('session-finish',{id,leaseId:fenced.lease_id},workerToken);
-  if(result.id!==id||result.state!=='stopped')throw new Error('Recovery receipt not confirmed.');
-  console.log('Expired session fenced, recovered and durably stopped: PASS');
+  const discovered=command==='recover-session-local'?{sessions:[{id:process.argv[6]}]}:await call('session-recoverable',{},workerToken);
+  if(!Array.isArray(discovered.sessions)||discovered.sessions.length>4||discovered.sessions.some(s=>!s||!uuidPattern.test(s.id||'')))throw new Error('Invalid recovery inventory.');
+  for(const {id} of discovered.sessions){
+    const fenced=await call('session-recovery',{id},workerToken);
+    if(!uuidPattern.test(fenced.workload_id||'')||!uuidPattern.test(fenced.lease_id||''))throw new Error('Invalid recovery authorization.');
+    recoverRelease(join(dirname(resolve(outputPath)),'executor.lock'),fenced.workload_id,fenced.lease_id);
+    const result=await call('session-finish',{id,leaseId:fenced.lease_id},workerToken);
+    if(result.id!==id||result.state!=='stopped')throw new Error('Recovery receipt not confirmed.');
+    console.log('Expired session fenced, recovered and durably stopped: PASS');
+  }
+  if(command==='reconcile-sessions-local')console.log('Reconciled sessions: '+discovered.sessions.length);
 }else if(command==='serve-release-local'){
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.BRISABASE_DISPOSABLE_EXECUTOR_TEST!=='true'||endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1'||!outputPath||!uuidPattern.test(process.argv[6]||''))throw new Error('Disposable lifecycle requires loopback, private policy and explicit session ID.');
   const operator=readPrivate(outputPath),{workerToken}=readPrivate(credentialPath),id=process.argv[6];
@@ -137,4 +142,4 @@ if(command==='recover-session-local'){
     }
     console.log(local?'Disposable local qualification recorded; no running container retained.':'Specification qualification recorded (no container executed).');
   }
-}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|serve-release-local|recover-session-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');
+}else throw new Error('Usage: cloud-worker.mjs enroll|qualify|qualify-local|qualify-release-local|serve-release-local|recover-session-local|reconcile-sessions-local|recover-release-local ORIGIN PRIVATE_JSON [NEW_PRIVATE_JSON_OR_OPERATOR_POLICY]');

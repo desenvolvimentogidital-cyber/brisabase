@@ -188,3 +188,12 @@ cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-recovery',async(
     noCache(res);return res.json(result);
   }catch(e){return fail(res,e);}
 });
+
+cloudWorkerProtocolRouter.post('/internal/cloud-workers/session-recoverable',async(req,res)=>{
+  try{
+    integrationSessionOnly();
+    if(Object.keys(req.body||{}).length)throw new CentralError(400,'Unexpected recovery discovery parameters.');
+    const rows=await withWorker(req,async(client,w)=>(await client.query("SELECT s.id FROM cloud_release_sessions s JOIN cloud_workload_requests r ON r.id=s.workload_id WHERE s.worker_id=$1 AND r.organization_id=$2 AND r.project_id=$3 AND r.environment_id=$4 AND s.state IN ('starting','running','stopping') AND s.lease_until<=now() AND s.lease_id IS NOT NULL ORDER BY s.created_at,s.id LIMIT 4",[w.id,w.organization_id,w.project_id,w.environment_id])).rows);
+    noCache(res);return res.json({sessions:rows});
+  }catch(e){return fail(res,e);}
+});
