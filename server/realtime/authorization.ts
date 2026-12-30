@@ -267,9 +267,9 @@ export class RealtimePermissionEngine {
     for (const [key, value] of Object.entries(record)) {
       const normalized = key.toLowerCase();
       if (['__proto__','constructor','prototype'].includes(normalized) || this.PROTECTED_FIELDS.has(normalized) || /(?:^|_)(?:password|secret|token|recovery_code)(?:_|$)/.test(normalized)) continue;
-      sanitized[key] = Array.isArray(value)
+      Object.defineProperty(sanitized, key, { enumerable:true, configurable:true, writable:true, value: Array.isArray(value)
         ? value.map((item) => item && typeof item === 'object' ? this.sanitizeRecord(item) : item)
-        : value && typeof value === 'object' ? this.sanitizeRecord(value) : value;
+        : value && typeof value === 'object' ? this.sanitizeRecord(value) : value });
     }
     return sanitized;
   }

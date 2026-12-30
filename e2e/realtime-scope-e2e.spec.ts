@@ -3,7 +3,7 @@ import { WebSocket } from 'ws';
 import { ensureReleaseScope } from './helpers/releaseAdmin';
 
 const API_URL = process.env.ADMIN_UI_URL || 'http://localhost:3000';
-const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+const runId = `${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
 const table = `realtime_scope_${runId}`;
 
 function waitForSocketMessage(socket: WebSocket, predicate: (message: any) => boolean, timeoutMs = 10_000): Promise<any> {

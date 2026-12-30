@@ -110,7 +110,7 @@ export const SecurityPage: React.FC = () => {
       const userId = 'example-user';
       const storagePath = `${userId}/arquivo-teste.png`;
       const simulatedResource = resourceType === 'storage'
-        ? resource.trim().replace('*', storagePath)
+        ? resource.trim().replaceAll('*', () => storagePath)
         : resource.trim();
       const row = resourceType === 'storage'
         ? { path: storagePath, owner_id: userId }

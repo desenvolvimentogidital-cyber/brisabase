@@ -151,7 +151,7 @@ async function functions(action, rest) {
   if (action === 'health') return print(await request('GET', '/api/functions/health'));
   if (action === 'create') {
     const name = rest[0]; if (!name) throw new Error('Function name is required.');
-    const code = rest[1] ? await readFile(path.resolve(rest[1]), 'utf8') : `export default async (_req, ctx) => ctx.response.json({ ok: true, function: ${JSON.stringify(name)} });`;
+    const code = rest[1] ? await readFile(path.resolve(rest[1]), 'utf8') : `export default async (_req, ctx) => ctx.response.json({ ok: true });`;
     return print(await request('POST', '/api/functions', { name, code, access: 'authenticated' }));
   }
   if (action === 'deploy') return print(await request('POST', `/api/functions/${encodeURIComponent(rest[0] || '')}/deploy`, rest[1] ? { version: Number(rest[1]) } : {}));

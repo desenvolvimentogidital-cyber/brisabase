@@ -216,7 +216,10 @@ function parseMultipart(body: Buffer, contentType: string): { path?: string; mim
       data = Buffer.from(value, 'latin1');
       mimeType = /content-type:\s*([^\r\n]+)/i.exec(headers)?.[1]?.trim();
     } else {
-      fields[name] = value;
+      // Only recognized text parts are used by this upload contract.
+      if (name === 'path') fields.path = value;
+      else if (name === 'mimeType') fields.mimeType = value;
+      else if (name === 'metadata') fields.metadata = value;
     }
   }
   let metadata: Record<string, unknown> | undefined;
