@@ -35,3 +35,13 @@ jobs:
         uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
         with:
           category: /language:javascript-typescript
+          output: ${{ runner.temp }}/brisabase-codeql-sarif
+
+      - name: Retain complete CodeQL evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: brisabase-codeql-${{ github.event_name }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/brisabase-codeql-sarif
+          if-no-files-found: error
+          retention-days: 7

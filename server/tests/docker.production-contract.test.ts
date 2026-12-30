@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {request as httpRequest} from 'node:http';
+import {request as httpsRequest} from 'node:https';
 import {writeRestartFixture} from './restartFixture';
 import {createClient} from '../../developer/sdk/client';
 import {WebSocket} from 'ws';
@@ -19,6 +21,24 @@ const password = 'ProductionContractPassword-2026!';
 const run = Date.now().toString(36);
 
 async function response(path: string, init: RequestInit = {}): Promise<Response> { return fetch(`${base}${path}`, init); }
+// Fetch implementations can rewrite Host. Use the Node transport directly
+// and explicitly verify the transmitted header; do not follow redirects.
+async function explicitHostStatus(route:string,host:string):Promise<number>{
+  const target=new URL(route,base);
+  const send=target.protocol==='https:'?httpsRequest:httpRequest;
+  return new Promise((resolve,reject)=>{
+    const req=send(target,{method:'GET',headers:{Host:host}},res=>{
+      const status=res.statusCode;
+      res.on('error',reject);
+      res.on('end',()=>status===undefined?reject(new Error('Missing HTTP status')):resolve(status));
+      res.resume();
+    });
+    req.setTimeout(10000,()=>req.destroy(new Error('Virtual host request timed out')));
+    req.on('error',reject);
+    assert.equal(req.getHeader('host'),host,'Transport must preserve the explicit Host header');
+    req.end();
+  });
+}
 async function payload(res: Response): Promise<any> { const raw = await res.text(); try { return raw ? JSON.parse(raw) : null; } catch { return raw; } }
 async function expect(path: string, status: number, init: RequestInit = {}): Promise<any> {
   const res = await response(path, init); const value = await payload(res);
@@ -348,8 +368,10 @@ async function runContract(): Promise<void> {
       const restricted=await response(route,{headers:{...scopeA,'x-brisabase-hosting-only':'1'}});
       assert.equal(restricted.status,404,'Hosting-only virtual hosts must never expose platform routes');
     }
-    const unknown=await response('/',{headers:{host:'unverified-host.contract.invalid'}});
-    assert.equal(unknown.status,404);
+    assert.equal(await explicitHostStatus('/','app.contract.invalid'),200,'Configured platform hostname remains reachable');
+    assert.equal(await explicitHostStatus('/','unverified-host.contract.invalid'),404,'Unverified virtual hostname must fail closed');
+    assert.equal(await explicitHostStatus('/health/required','unverified-host.contract.invalid'),404,'Unknown hostname must not reach platform health API');
+    assert.equal(await explicitHostStatus('/','UNVERIFIED-HOST.CONTRACT.INVALID.'),404,'Canonicalization must not permit an unknown hostname');
     const siteConfig=`/api/hosting/sites/${hostingSite.id}/config`;
     for(const target of ['//foreign.invalid/path','/\\foreign.invalid/path']){
       await json(siteConfig,400,'PATCH',{redirects:[{from:'go',to:target}]},scopeA);
