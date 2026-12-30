@@ -14,9 +14,9 @@ jobs:
       matrix:
         include:
           - label: approved
-            sha: 668e23411b9fec7db7a41f59214e8653f15777fe
+            sha: 23bfbbbb1b05b9818c2c07f76befd0b777107f5b
           - label: candidate
-            sha: c0a7b20ace816d3e4dac4e27145ce4f6f4438c7c
+            sha: 02ce092a72072856720154ea73102736d974bb25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,7 +53,7 @@ jobs:
                       counts[(rule,str(severity))]+=1
                       loc=r['locations'][0]['physicalLocation']
                       uri=loc['artifactLocation']['uri']
-                      if float(severity)>=9 or uri.endswith(('server/platform/hostingEngine.ts','server/storage/realStorageEngine.ts','server/routes/realStorage.ts')):
+                      if float(severity)>=7 or uri.endswith(('server/platform/hostingEngine.ts','server/routes/hosting.ts','server/middleware/cors.ts','server/realtime/websocketServer.ts')):
                           traces=[]
                           for flow in r.get('codeFlows',[]):
                               for thread in flow.get('threadFlows',[]):
