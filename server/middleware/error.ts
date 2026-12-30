@@ -14,6 +14,14 @@ export function errorHandler(err: any, req: Request, res: Response, next: NextFu
     return;
   }
 
+  // Body parser rejects malformed JSON (including disallowed scalar roots)
+  // before route handlers. Never reflect or log the rejected payload.
+  if (err?.type === 'entity.parse.failed' && (err.statusCode === 400 || err.status === 400)) {
+    logger.warn(`Malformed request body on ${req.method} ${req.path}`, { code: 'INVALID_REQUEST_BODY', statusCode: 400 });
+    res.status(400).json({ error: { code: 'INVALID_REQUEST_BODY', message: 'Malformed request body.' } });
+    return;
+  }
+
   const statusCode = err.statusCode || err.status || 500;
   const code = err.code || (statusCode === 404 ? 'NOT_FOUND' : statusCode === 409 ? 'CONFLICT' : 'INTERNAL_SERVER_ERROR');
   if (process.env.NODE_ENV === 'production') logger.error(`Request failed: ${req.method} ${req.path}`, { statusCode, code, errorName: err?.name || 'Error' });

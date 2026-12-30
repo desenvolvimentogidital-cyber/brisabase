@@ -234,12 +234,23 @@ async function runContract(): Promise<void> {
     const binaryHeaders={...scopeA,'content-type':'application/octet-stream'};
     const invalidBody=await json(`${uploadRoute}?path=index.html`,400,'PUT',{length:100},scopeA);
     assert.equal(invalidBody.error.code,'INVALID_UPLOAD_BODY');
-    for(const invalid of ['not binary',[1,2,3],{type:'Buffer',data:[1,2,3],length:3}]){
+    // JSON scalar roots fail at Express strict parsing, before the upload handler.
+    const scalar=await json(`${uploadRoute}?path=invalid.txt`,400,'PUT','not binary',scopeA);
+    assert.equal(scalar.error.code,'INVALID_REQUEST_BODY');
+    assert.equal(scalar.error.message,'Malformed request body.');
+    const malformed=await expect(`${uploadRoute}?path=invalid.txt`,400,{method:'PUT',headers:{...scopeA,'content-type':'application/json'},body:'{"invalid":'});
+    assert.equal(malformed.error.code,'INVALID_REQUEST_BODY');
+    assert.equal(malformed.error.message,'Malformed request body.');
+    for(const invalid of [[1,2,3],{type:'Buffer',data:[1,2,3],length:3}]){
       const rejected=await json(`${uploadRoute}?path=invalid.txt`,400,'PUT',invalid,scopeA);
       assert.equal(rejected.error.code,'INVALID_UPLOAD_BODY');
     }
     const empty=await expect(`${uploadRoute}?path=empty.txt`,400,{method:'PUT',headers:binaryHeaders,body:Buffer.alloc(0)});
     assert.equal(empty.error.code,'INVALID_UPLOAD_BODY');
+    const afterRejected=(await json(`/api/hosting/sites/${hostingSite.id}/deployments`,200,'GET',undefined,scopeA)).find((item:any)=>item.id===hostingDeployment.id);
+    assert.equal(afterRejected.fileCount,0,'Rejected inputs must not mutate the deployment manifest');
+    assert.equal(afterRejected.sizeBytes,0);
+    assert.deepEqual(afterRejected.manifest,{});
     const repeatedPath=await expect(`${uploadRoute}?path=index.html&path=other.html`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
     assert.equal(repeatedPath.error.code,'INVALID_UPLOAD_PATH');
     await expect(`${uploadRoute}?path=${encodeURIComponent('../index.html')}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
