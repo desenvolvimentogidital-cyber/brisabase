@@ -37,7 +37,7 @@ try{
   // The sole config change is the local issuer; no production routes are replaced.
   writeFileSync(local,cfg.replace(email,'  local_certs\n  skip_install_trust'),{mode:0o644});
   docker(['network','create',network]);
-  docker(['run','-d','--pull','never','--name',backend,'--network',network,'--network-alias','brisabase','--mount','type=bind,source='+fixture+',target=/fixture.mjs,readonly',node,'node','/fixture.mjs']);
+  docker(['run','-d','--pull','never','--name',backend,'--network',network,'--network-alias','brisabase','-e','BRISABASE_DISPOSABLE_CADDY_FIXTURE=true','--mount','type=bind,source='+fixture+',target=/fixture.mjs,readonly',node,'node','/fixture.mjs']);
   docker(['run','--rm','--pull','never','--network',network,...env,'--mount','type=bind,source='+original+',target=/etc/caddy/Caddyfile,readonly',caddy,'caddy','validate','--config','/etc/caddy/Caddyfile','--adapter','caddyfile']);
   docker(['run','-d','--pull','never','--name',edge,'--network',network,'-p','127.0.0.1::443',...env,'--mount','type=bind,source='+local+',target=/etc/caddy/Caddyfile,readonly',caddy,'caddy','run','--config','/etc/caddy/Caddyfile','--adapter','caddyfile']);
   const mapping=docker(['port',edge,'443/tcp']);
@@ -48,7 +48,7 @@ try{
     return existsSync(ca)&&readFileSync(ca,'utf8').includes('BEGIN CERTIFICATE');
   });
   function request(host,path,extra=[]){
-    return spawnSync('curl',['--noproxy','*','--silent','--show-error','--max-time','10','--cacert',ca,'--resolve',host+':'+port+':127.0.0.1',...extra,'--write-out','\n%{http_code}','https://'+host+':'+port+path],{encoding:'utf8',timeout:15000,maxBuffer:65536});
+    return spawnSync('curl',['--noproxy','*','--http1.1','--silent','--show-error','--max-time','10','--cacert',ca,'--resolve',host+':'+port+':127.0.0.1',...extra,'--write-out','\n%{http_code}','https://'+host+':'+port+path],{encoding:'utf8',timeout:15000,maxBuffer:65536});
   }
   function expect(host,path,status,body,extra=[]){
     const r=request(host,path,extra);
