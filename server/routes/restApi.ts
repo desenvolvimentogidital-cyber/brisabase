@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router, Response } from 'express';
 import { ApiGateway, ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { SchemaIntrospectionService } from '../apiEngine/schemaIntrospection';
@@ -15,7 +17,7 @@ function denyRls(res: Response, operation: string): void {
 export const restApiRouter = Router();
 
 // Apply Gateway Middleware (Context Resolution, CORS, Rate Limiting, API Key & JWT Auth)
-restApiRouter.use('/rest/v1', ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
+restApiRouter.use('/rest/v1', rateLimit(routeLimitOptions('restApi-18', 6000)), ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
 
 // 1. OpenAPI Specification Endpoint
 restApiRouter.get('/rest/v1/docs', (req: ApiGatewayRequest, res: Response) => {

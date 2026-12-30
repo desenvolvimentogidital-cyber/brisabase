@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from './server/security/httpRateLimit';
 import 'express-async-errors';
 import express from 'express';
 import path from 'path';
@@ -147,7 +149,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist', 'client');
     app.use('/assets', express.static(path.join(distPath, 'assets'), { fallthrough: true, index: false, dotfiles: 'deny' }));
-    app.get('*', (req, res, next) => {
+    app.get('*', rateLimit({ ...routeLimitOptions('frontend-entry', 6000), skip: req => !isFrontendRequest(req) }), (req, res, next) => {
       if (!isFrontendRequest(req) || path.extname(req.path) || path.basename(req.path).startsWith('.')) return next();
       return res.sendFile(path.join(distPath, 'index.html'));
     });
@@ -162,7 +164,7 @@ async function startServer() {
     next();
   });
 
-  app.use(authMiddleware);
+  app.use(rateLimit(routeLimitOptions('control-plane-entry', 6000)), authMiddleware);
   app.use(controlPlaneAuthorizationMiddleware);
   if (config.realtime.enabled) app.use(realtimeRouter);
   else app.use('/api/realtime', (_req, res) => res.status(503).json({ error: { code: 'REALTIME_DISABLED', message: 'Realtime is disabled by configuration.' } }));

@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import express from 'express';
@@ -130,7 +132,7 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
   next();
 }
 
-storageRouter.use(['/api/storage', '/storage/v1'], storageGateway);
+storageRouter.use(['/api/storage', '/storage/v1'], rateLimit(routeLimitOptions('storage-133', 6000)), storageGateway);
 
 function context(req: StorageRequest): StorageOpContext {
   return req.storageContext!;

@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router } from 'express';
 import { ApiGateway, ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { advancedPlatformEngine, AdvancedContext } from '../platform/advancedPlatformEngine';
@@ -5,7 +7,7 @@ import { advancedPlatformEngine, AdvancedContext } from '../platform/advancedPla
 export const advancedDataRouter = Router();
 export const advancedManagementRouter = Router();
 
-advancedDataRouter.use(['/config/v1','/experiments/v1','/analytics/v1','/quality/v1','/search/v1','/ai/v1'], ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
+advancedDataRouter.use(['/config/v1','/experiments/v1','/analytics/v1','/quality/v1','/search/v1','/ai/v1'], rateLimit(routeLimitOptions('advancedPlatform-8', 6000)), ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
 
 function dataContext(req: ApiGatewayRequest): AdvancedContext {
   const ctx=req.apiContext;if(!ctx)throw new Error('Advanced platform API context is unavailable.');

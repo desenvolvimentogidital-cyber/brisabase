@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router } from 'express';
 import { enterpriseEngine, EnterpriseContext } from '../enterprise/enterpriseEngine';
 import { controlRepository } from '../db/controlRepository';
@@ -12,7 +14,7 @@ function fail(res:any,error:any,code='ENTERPRISE_ERROR'){const m=String(error?.m
 
 enterpriseManagementRouter.get('/api/enterprise/domains',async(req,res)=>{try{res.json(await enterpriseEngine.listDomains(ctx(req)));}catch(e){fail(res,e);}});
 enterpriseManagementRouter.post('/api/enterprise/domains',async(req,res)=>{try{res.status(201).json(await enterpriseEngine.createDomain(ctx(req),req.body?.domain));}catch(e){fail(res,e);}});
-enterpriseManagementRouter.post('/api/enterprise/domains/:id/verify',async(req,res)=>{try{res.json(await enterpriseEngine.verifyDomain(ctx(req),req.params.id));}catch(e){fail(res,e);}});
+enterpriseManagementRouter.post('/api/enterprise/domains/:id/verify',rateLimit(routeLimitOptions('enterprise-15', 120)), async(req,res)=>{try{res.json(await enterpriseEngine.verifyDomain(ctx(req),req.params.id));}catch(e){fail(res,e);}});
 enterpriseManagementRouter.delete('/api/enterprise/domains/:id',async(req,res)=>{try{(await enterpriseEngine.removeDomain(ctx(req),req.params.id))?res.status(204).end():res.status(404).json({error:{code:'DOMAIN_NOT_FOUND',message:'Enterprise domain not found.'}});}catch(e){fail(res,e);}});
 enterpriseManagementRouter.get('/api/enterprise/sso',async(req,res)=>{try{res.json(await enterpriseEngine.listSso(ctx(req)));}catch(e){fail(res,e);}});
 enterpriseManagementRouter.post('/api/enterprise/sso',async(req,res)=>{try{res.status(201).json(await enterpriseEngine.saveSso(ctx(req),req.body||{}));}catch(e){fail(res,e);}});

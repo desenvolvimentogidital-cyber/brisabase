@@ -1,10 +1,15 @@
 // Destructive operations are restricted to the disposable release-gate project.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createReadStream, createWriteStream, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { S3StorageAdapter } from '../server/storage/s3StorageAdapter';
-import { readBoundedBackupStream, MAX_BACKUP_ARTIFACT_BYTES } from '../server/backup/backupLimits';
+import { assertBackupSize, MAX_BACKUP_ARTIFACT_BYTES } from '../server/backup/backupLimits';
 import { encryptBackup, decryptAndVerify } from '../server/backup/encryption';
 import { persistVerifiedReplica } from '../server/backup/backupReplica';
 import type { BackupArtifact, BackupRecord } from '../server/backup/types';
@@ -21,6 +26,25 @@ const created: string[] = [];
 const volumes: string[] = [];
 const digest = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const max = 64 * 1024 * 1024;
+const objectLimit = 128 * 1024 * 1024; // 112 MiB resume fixture, not a platform capacity promise.
+const totalLimit = 256 * 1024 * 1024;
+const scratch = mkdtempSync(join(tmpdir(), 'bb-catalog-copy-'));
+function measurement(limit: number) {
+  let size=0; const hash=createHash('sha256');
+  const add=(chunk:Buffer)=>{size+=chunk.length;assertBackupSize(size,limit);hash.update(chunk);};
+  return { add, result:()=>({size,sha256:hash.digest('hex')}) };
+}
+async function verifyStream(stream:Readable, limit:number) {
+  const meter=measurement(limit);
+  try { for await (const chunk of stream) meter.add(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)); return meter.result(); }
+  finally { stream.destroy(); }
+}
+async function stageObject(stream:Readable, file:string, limit:number) {
+  const meter=measurement(limit);
+  const tap=new Transform({transform(chunk:Buffer,_encoding,done){try{meter.add(chunk);done(null,chunk);}catch(error){done(error as Error);}}});
+  await pipeline(stream,tap,createWriteStream(file,{flags:'wx',mode:0o600}));
+  return meter.result();
+}
 let stage = 'discovery';
 function docker(args: string[], input?: Buffer | string, limit = max): Buffer {
   return execFileSync('docker', args, {input, timeout: 180000, maxBuffer: limit, stdio:['pipe','pipe','pipe']});
@@ -136,17 +160,21 @@ async function main(){
     stage='source-read-'+captured.length+(item.bucket===backupBucket?'-backup':'-storage');
     const stream=await src(item.bucket).getObjectStream(item.key);assert.ok(stream,'Catalog references missing object');
     stage='source-stream-'+captured.length;
-    const bytes=await readBoundedBackupStream(stream,max);
-    const sha256=digest(bytes);
-    if(item.size!==undefined)assert.equal(bytes.length,item.size);
+    const limit=Math.min(item.bucket===backupBucket?MAX_BACKUP_ARTIFACT_BYTES:objectLimit,totalLimit-total,item.size??objectLimit);
+    const file=join(scratch,'object-'+captured.length);
+    const {size,sha256}=await stageObject(stream,file,limit);
+    if(item.size!==undefined)assert.equal(size,item.size);
     if(item.checksum!==undefined)assert.equal(sha256,item.checksum);
-    total+=bytes.length;assert.ok(total<=256*1024*1024,'Disposable catalog copy budget exceeded');
+    total+=size;assertBackupSize(total,totalLimit);
     stage='target-write-'+captured.length;
-    await dst(item.bucket).putObject(item.key,bytes,'application/octet-stream');
+    const upload=createReadStream(file);
+    try { await dst(item.bucket).putObjectStream(item.key,upload,'application/octet-stream',size,sha256); }
+    finally { upload.destroy(); }
     stage='target-readback-'+captured.length;
     const copied=await dst(item.bucket).getObjectStream(item.key);assert.ok(copied);
-    assert.equal(digest(await readBoundedBackupStream(copied,max)),sha256);
-    captured.push({bucket:item.bucket,key:item.key,size:bytes.length,sha256});
+    assert.deepEqual(await verifyStream(copied,size),{size,sha256});
+    unlinkSync(file);
+    captured.push({bucket:item.bucket,key:item.key,size,sha256});
   }
   stage='encrypt-catalog';
   process.env.BACKUP_ENCRYPTION_KEY=randomBytes(32).toString('hex');
@@ -175,8 +203,8 @@ async function main(){
   const verified=new Map<string,string>();
   for(const item of recovered.objects){
     const stream=await dst(item.bucket).getObjectStream(item.key);assert.ok(stream);
-    const bytes=await readBoundedBackupStream(stream,max);
-    assert.equal(bytes.length,item.size);assert.equal(digest(bytes),item.sha256);
+    const verifiedBytes=await verifyStream(stream,Math.min(item.size,item.bucket===backupBucket?MAX_BACKUP_ARTIFACT_BYTES:objectLimit));
+    assert.equal(verifiedBytes.size,item.size);assert.equal(verifiedBytes.sha256,item.sha256);
     verified.set(item.bucket+'/'+item.key,item.sha256);
   }
   let active=0,rollback=0,pruned=0;
@@ -213,4 +241,5 @@ main().catch(error=>{
 }).finally(()=>{
   for(const name of created.reverse())try{docker(['rm','-fv',name]);}catch{process.exitCode=1;}
   for(const name of volumes.reverse())try{docker(['volume','rm',name]);}catch{process.exitCode=1;}
+  rmSync(scratch,{recursive:true,force:true});
 });

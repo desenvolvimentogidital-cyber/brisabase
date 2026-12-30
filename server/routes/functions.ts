@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import { verifyJwt } from '../auth/jwt';
@@ -108,7 +110,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
   }
 }
 
-functionsRouter.use(['/api/functions', '/functions/v1'], (req, res, next) => { void gateway(req as FunctionRequest, res, next); });
+functionsRouter.use(['/api/functions', '/functions/v1'], rateLimit(routeLimitOptions('functions-111', 6000)), (req, res, next) => { void gateway(req as FunctionRequest, res, next); });
 
 function context(req: FunctionRequest): FunctionOperationContext { return req.functionContext!; }
 function sendError(res: Response, status: number, code: string, message: string) { return res.status(status).json({ error: { code, message } }); }
