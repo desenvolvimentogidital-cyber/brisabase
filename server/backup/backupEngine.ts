@@ -18,6 +18,7 @@ import { securityEngine } from '../security/securityEngine';
 import { observability } from '../observability';
 import { decryptAndVerify, encryptBackup } from './encryption';
 import { assertBackupArtifactScope, sameBackupScope, MAX_BACKUP_CHAIN } from './artifactScope';
+import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from './backupReplica';
 import { BackupArtifact, BackupComponent, BackupContext, BackupManifest, BackupPayload, BackupRecord, BackupRetentionPolicy, BackupSchedule, BackupType, RestoreOptions, RestorePreview } from './types';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -48,6 +49,14 @@ export class BackupEngine {
     accessKey: config.storage.s3AccessKey,
     secretKey: config.storage.s3SecretKey,
   });
+  private readonly replicaStore = (() => {
+    if (config.testMode) return undefined;
+    const options = backupReplicaOptions(process.env, {
+      endpoint: config.storage.s3Endpoint, region: config.storage.s3Region,
+      bucket: config.backup.bucket, accessKey: config.storage.s3AccessKey, secretKey: config.storage.s3SecretKey,
+    }, config.integrationMode);
+    return options ? new S3StorageAdapter(options) : undefined;
+  })();
   private hydrated = false;
   private hydration: Promise<void> | null = null;
 
@@ -112,7 +121,9 @@ export class BackupEngine {
       await writeFile(this.file(artifact.record.id), JSON.stringify(artifact), { encoding: 'utf8', mode: 0o600 });
     } else {
       const storageKey = this.artifactKey(artifact.record);
-      await this.artifactStore.putObject(storageKey, Buffer.from(JSON.stringify(artifact), 'utf8'), 'application/json');
+      const bytes = Buffer.from(JSON.stringify(artifact), 'utf8');
+      await this.artifactStore.putObject(storageKey, bytes, 'application/json');
+      if (this.replicaStore) await persistVerifiedReplica(this.replicaStore, storageKey, bytes);
       await postgres.execute('INSERT INTO backup_records(id,project_id,environment_id,storage_key,status,checksum,encrypted,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,TRUE,$7,$8) ON CONFLICT(id) DO UPDATE SET storage_key=EXCLUDED.storage_key,status=EXCLUDED.status,checksum=EXCLUDED.checksum,encrypted=EXCLUDED.encrypted,metadata=EXCLUDED.metadata', [artifact.record.id,artifact.record.projectId,artifact.record.environmentId,storageKey,artifact.record.status,artifact.record.checksum,JSON.stringify(artifact.record),artifact.record.createdAt]);
     }
     this.records.set(artifact.record.id, artifact.record);
@@ -133,7 +144,7 @@ export class BackupEngine {
     const record = await this.getRecord(id);
     if (!record) throw new Error('Backup not found.');
     if (config.testMode) return JSON.parse(await readFile(this.file(id), 'utf8')) as BackupArtifact;
-    const content = await this.artifactStore.getObject(this.artifactKey(record));
+    const content = await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
     if (!content) throw new Error('Backup artifact is missing from backup storage.');
     return JSON.parse(content.toString('utf8')) as BackupArtifact;
   }
@@ -547,6 +558,7 @@ export class BackupEngine {
     if ((await this.listBackupsAsync(ctx)).some((item) => item.baseBackupId === id)) throw new Error('Backup is a base for an incremental chain and cannot be deleted.');
     if (config.testMode) await rm(this.file(id), { force: true });
     else {
+      // The independent copy has its own operator-controlled retention; primary deletion must not propagate.
       await this.artifactStore.deleteObject(this.artifactKey(record));
       await postgres.execute('DELETE FROM backup_records WHERE id=$1', [id]);
     }
@@ -657,7 +669,7 @@ export class BackupEngine {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
     if (config.testMode) return readFile(this.file(id));
-    const artifact = await this.artifactStore.getObject(this.artifactKey(record));
+    const artifact = await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
     if (!artifact) throw new Error('Backup artifact is missing from backup storage.');
     return artifact;
   }

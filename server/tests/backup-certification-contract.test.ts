@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from '../backup/backupReplica';
 
 const routeSource = readFileSync('server/routes/backup.ts', 'utf8');
 
@@ -56,3 +57,37 @@ assert.match(
 );
 
 console.log('Backup certification contract passed: safe backup operations and destructive recovery are independently gated.');
+
+async function testBackupReplica(): Promise<void> {
+  const primary = { endpoint: 'https://storage.example.test', region: 'us-east-1', bucket: 'primary-backups', accessKey: 'primary-fixture', secretKey: 'primary-fixture-secret' };
+  const env = { BACKUP_REPLICA_ENABLED: 'true', BACKUP_REPLICA_ENDPOINT: 'https://replica.example.test', BACKUP_REPLICA_BUCKET: 'independent-backups', BACKUP_REPLICA_ACCESS_KEY: 'replica-fixture', BACKUP_REPLICA_SECRET_KEY: 'replica-fixture-secret' };
+  assert.equal(backupReplicaOptions({}, primary), undefined);
+  assert.equal(backupReplicaOptions(env, primary)?.endpoint, env.BACKUP_REPLICA_ENDPOINT);
+  assert.throws(() => backupReplicaOptions({ ...env, BACKUP_REPLICA_ENABLED: 'false' }, primary));
+  for (const patch of [
+    { BACKUP_REPLICA_ENDPOINT: primary.endpoint + '/' },
+    { BACKUP_REPLICA_ENDPOINT: 'https://storage.example.test:9443' },
+    { BACKUP_REPLICA_ENDPOINT: 'http://replica.example.test' },
+    { BACKUP_REPLICA_ENDPOINT: 'https://replica.example.test/path' },
+    { BACKUP_REPLICA_BUCKET: primary.bucket },
+    { BACKUP_REPLICA_ACCESS_KEY: primary.accessKey },
+    { BACKUP_REPLICA_SECRET_KEY: primary.secretKey },
+    { BACKUP_REPLICA_SECRET_KEY: '' },
+  ]) assert.throws(() => backupReplicaOptions({ ...env, ...patch }, primary));
+  const objects = new Map<string, Buffer>();
+  const replica = {
+    async putObject(key: string, bytes: Buffer) { objects.set(key, Buffer.from(bytes)); },
+    async getObject(key: string) { return objects.get(key) || null; },
+  };
+  const key = 'fixture-key';
+  const bytes = Buffer.from('encrypted-fixture');
+  await persistVerifiedReplica(replica, key, bytes);
+  const unavailable = { ...replica, async getObject(): Promise<Buffer | null> { throw new Error('primary unavailable'); } };
+  assert.deepEqual(await readBackupArtifactBytes(unavailable, replica, key), bytes);
+  assert.deepEqual(await readBackupArtifactBytes({ ...replica, async getObject() { return null; } }, replica, key), bytes);
+  await assert.rejects(readBackupArtifactBytes(unavailable, undefined, key));
+  await assert.rejects(persistVerifiedReplica({ ...replica, async getObject() { return Buffer.from('corrupted'); } }, key, bytes));
+  await assert.rejects(persistVerifiedReplica({ ...replica, async putObject() { throw new Error('write failed'); } }, key, bytes));
+  console.log('Backup replica contract passed: distinct configuration, verified write, primary loss fallback and fail-closed replication.');
+}
+testBackupReplica().catch(error => { console.error(error); process.exitCode = 1; });
