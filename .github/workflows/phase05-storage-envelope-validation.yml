@@ -1,0 +1,70 @@
+name: Phase 05 storage envelope isolated qualification
+on:
+  push:
+    branches: [validation/brisabase-cloud-phase-05-storage-envelope]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=low && npm audit --omit=dev --audit-level=low
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:sdk && npm run phase8:verify
+      - run: npm run release:manifest:generate && npm run release:manifest:verify
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: storage-envelope-manifest
+          path: SOURCE_SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          upload: never
+          output: ${{ runner.temp }}/storage-sarif
+      - name: Inspect entire scan and storage findings
+        run: |
+          python3 - <<'PY'
+          import collections, glob, json, os
+          files=glob.glob(os.environ['RUNNER_TEMP']+'/storage-sarif/**/*.sarif',recursive=True)
+          assert files, 'SARIF missing'
+          counts=collections.Counter()
+          remaining=[]
+          for filename in files:
+              for run in json.load(open(filename))['runs']:
+                  for r in run.get('results',[]):
+                      loc=r['locations'][0]['physicalLocation']
+                      uri=loc['artifactLocation']['uri']
+                      counts[r['ruleId']]+=1
+                      if uri.endswith('server/storage/localStorageAdapter.ts'):
+                          remaining.append(r['ruleId'])
+                          print(json.dumps({'rule':r['ruleId'],'path':uri,'region':loc['region'],'message':r['message']},ensure_ascii=False))
+          print('Full scan totals:',dict(counts))
+          print('Local adapter findings:',remaining)
+          assert 'js/http-to-file-access' not in remaining,'Original upload-to-file alert remains'
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: storage-envelope-sarif
+          path: ${{ runner.temp }}/storage-sarif
+          if-no-files-found: error
+          retention-days: 7
