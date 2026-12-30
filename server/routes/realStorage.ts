@@ -68,6 +68,7 @@ function ctx(req: StorageRequest): StorageOpContext { return req.storageContext!
  * but the PostgreSQL/MinIO route had not yet wired the check in.
  */
 function allowed(context: StorageOpContext, bucket: string, operation: 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE', objectPath = '', row?: Record<string, unknown>, proposedRow?: Record<string, unknown>): boolean {
+  if (typeof bucket!=='string'||bucket.toLowerCase()==='bb-hosting') return false;
   return securityEngine.evaluate({
     organizationId: context.organizationId,
     projectId: context.projectId,

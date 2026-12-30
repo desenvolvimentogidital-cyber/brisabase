@@ -269,6 +269,44 @@ async function runContract(): Promise<void> {
     assert.equal(rolledBack.filter((item:any)=>item.status==='active').length,1);
     assert.equal(rolledBack.find((item:any)=>item.status==='active').id,hostingDeployment.id);
     console.log('Hosting concurrent version allocation, scoped activation and rollback: PASS');
+    // The previously allocated third version is still uploading.
+    const thirdFiles=`${deploymentBase}/${versionThree.id}/files`;
+    const home='<!doctype html><title>Integrity contract</title>';
+    const asset='body { color: #123456; }';
+    const [homeUpload,assetUpload]=await Promise.all([
+      expect(`${thirdFiles}?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:home}),
+      expect(`${thirdFiles}?path=style.css`,201,{method:'PUT',headers:binaryHeaders,body:asset}),
+    ]);
+    assert.equal(homeUpload.checksum,createHash('sha256').update(home).digest('hex'));
+    assert.equal(assetUpload.checksum,createHash('sha256').update(asset).digest('hex'));
+    let third=(await json(deploymentBase,200,'GET',undefined,scopeA)).find((item:any)=>item.id===versionThree.id);
+    assert.equal(third.fileCount,2);
+    assert.equal(third.sizeBytes,Buffer.byteLength(home)+Buffer.byteLength(asset));
+    const replacement='body { color: #abcdef; } /* replacement */';
+    await expect(`${thirdFiles}?path=style.css`,201,{method:'PUT',headers:binaryHeaders,body:replacement});
+    const [racingUpload,seal]=await Promise.all([
+      response(`${thirdFiles}?path=race.txt`,{method:'PUT',headers:binaryHeaders,body:'race'}),
+      json(`${deploymentBase}/${versionThree.id}/finalize`,200,'POST',{activate:false},scopeA),
+    ]);
+    assert.ok([201,409].includes(racingUpload.status),'Upload racing finalization must commit fully or be rejected');
+    assert.equal(seal.status,'ready');
+    const included=racingUpload.status===201;
+    assert.equal(Object.hasOwn(seal.manifest,'race.txt'),included);
+    assert.equal(seal.fileCount,included?3:2);
+    assert.equal(seal.sizeBytes,Buffer.byteLength(home)+Buffer.byteLength(replacement)+(included?4:0));
+    assert.equal(seal.manifest['style.css'].checksum,createHash('sha256').update(replacement).digest('hex'));
+    await expect(`${thirdFiles}?path=index.html`,409,{method:'PUT',headers:binaryHeaders,body:'late mutation'});
+    const directPath=`sites/${hostingSite.id}/${versionThree.id}/index.html`;
+    const directWrite=await response(`/storage/v1/object/bb-hosting/${directPath}`,{method:'POST',headers:{apikey:keyA.fullSecretKey,'x-brisabase-service-bypass':'true','content-type':'application/octet-stream'},body:'out-of-band mutation'});
+    assert.ok([400,403,404].includes(directWrite.status),'Application credentials must not mutate hosting artifacts');
+    const directList=await json('/api/storage/buckets',200,'GET',undefined,scopeA);
+    assert.ok(!directList.some((item:any)=>item.name==='bb-hosting'),'Reserved hosting bucket must be hidden from general storage');
+    await json(`${deploymentBase}/${versionThree.id}/activate`,200,'POST',undefined,scopeA);
+    assert.equal(await expect(publicPath,200),home);
+    assert.equal(await expect(publicPath.replace(/index\.html$/,'style.css'),200),replacement);
+    await json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA);
+    assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
+    console.log('Hosting concurrent uploads, verified SHA-256 manifest, atomic seal and reserved storage isolation: PASS');
     await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
