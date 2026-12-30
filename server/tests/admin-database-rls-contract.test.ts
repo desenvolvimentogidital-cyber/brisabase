@@ -75,10 +75,10 @@ assert.match(restRouter, /securityEngine\.evaluate\(ApiGateway\.toSecurityContex
 
 // Database control-plane routes must stay behind both authentication and tenant
 // authorization. Data-plane credentials must not be able to reach them.
-const authIndex = server.indexOf('app.use(authMiddleware);');
+const authIndex = server.indexOf("app.use(rateLimit(routeLimitOptions('control-plane-entry', 6000)), authMiddleware);");
 const controlPlaneIndex = server.indexOf('app.use(controlPlaneAuthorizationMiddleware);');
 const databaseIndex = server.indexOf('app.use(config.testMode ? databaseRouter : realDatabaseRouter);');
-assert.ok(authIndex >= 0 && controlPlaneIndex > authIndex && databaseIndex > controlPlaneIndex, 'Database management routes must remain behind authMiddleware and controlPlaneAuthorizationMiddleware.');
+assert.ok(authIndex >= 0 && controlPlaneIndex > authIndex && databaseIndex > controlPlaneIndex, 'Database management routes must remain behind the rate limiter, authMiddleware and controlPlaneAuthorizationMiddleware, in that order.');
 assert.match(authMiddleware, /if \(req\.authKind !== 'admin' \|\| !req\.user\)/, 'Control-plane authorization must require an admin credential.');
 assert.match(
   authMiddleware,

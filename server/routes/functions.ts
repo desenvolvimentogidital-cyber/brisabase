@@ -2,7 +2,7 @@ import { rateLimit as httpRateLimit } from 'express-rate-limit';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response, Router } from 'express';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { db } from '../db/database';
 import { controlRepository } from '../db/controlRepository';
 import { realAuthRepository } from '../auth/realAuthRepository';
@@ -83,7 +83,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     role = key.type === 'service' ? 'service' : key.type === 'secret' ? 'authenticated' : 'anonymous';
   } else if (authorization?.startsWith('Bearer ')) {
     try {
-      const token = verifyJwt(authorization.slice(7).trim());
+      const token = verifyJwt(authorization.slice(7).trim()); assertAccessToken(token);
       const project = config.testMode ? db.getProjectById(token.project_id) : await controlRepository.getProject(token.project_id);
       if (!project || !await validScope(project.organization_id, token.project_id, token.environment_id)) throw new Error('JWT function scope is invalid.');
       const [session, user] = config.testMode ? [undefined, undefined] : await Promise.all([realAuthRepository.findSession(token.session_id), realAuthRepository.findUserById(token.sub)]);

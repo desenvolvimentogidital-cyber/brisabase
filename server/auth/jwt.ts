@@ -123,6 +123,15 @@ export function verifyJwt(token: string): JwtPayload {
   return payload;
 }
 
+/** Require an access credential, never an MFA/preauthentication or control-plane ticket.
+ * Legacy access tokens omitted token_use; the real gateway must still verify the session.
+ */
+export function assertAccessToken(payload: JwtPayload): void {
+  if ((payload.token_use !== undefined && payload.token_use !== 'access') || payload.session_id === 'preauth') {
+    throw new Error('JWT is not an access credential.');
+  }
+}
+
 export function decodeJwt(token: string): JwtPayload | null {
   try {
     const parts = token.split('.');

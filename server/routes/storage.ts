@@ -3,7 +3,7 @@ import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import express from 'express';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { db } from '../db/database';
 import { storageEngine } from '../storage/storageEngine';
 import { copyRawUploadBody } from '../storage/rawUploadBody';
@@ -102,7 +102,7 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
     role = authenticatedPrincipal.type === 'service' ? 'service' : authenticatedPrincipal.type === 'secret' ? 'authenticated' : 'anonymous';
   } else if (authorization?.startsWith('Bearer ')) {
     try {
-      const token = verifyJwt(authorization.slice(7).trim());
+      const token = verifyJwt(authorization.slice(7).trim()); assertAccessToken(token);
       const project = db.getProjectById(token.project_id);
       if (!project || !validateContext(project.organization_id, token.project_id, token.environment_id)) throw new Error('JWT storage context is invalid.');
       organizationId = project.organization_id;

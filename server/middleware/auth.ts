@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../db/database';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { authDatabase } from '../db/authDatabase';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -39,7 +39,7 @@ const rolePermissions: Record<string, ControlPlanePermission[]> = {
 };
 
 export function roleAllows(role: string | undefined, permission: ControlPlanePermission): boolean {
-  return Boolean(role && rolePermissions[role]?.includes(permission));
+  return Boolean(role && Object.hasOwn(rolePermissions, role) && rolePermissions[role]?.includes(permission));
 }
 
 function deny(res: Response, status: 401 | 403, code: string, message: string): void {
@@ -115,7 +115,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
         next();
         return;
       }
-      const payload = verifyJwt(rawToken);
+      const payload = verifyJwt(rawToken); assertAccessToken(payload);
       const project = config.testMode ? db.getProjectById(payload.project_id) : await controlRepository.getProject(payload.project_id);
       if (!project || project.organization_id !== ((req.headers['x-organization-id'] as string) || project.organization_id)) throw new Error('JWT project scope is invalid.');
       if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== payload.project_id) || (req.headers['x-environment-id'] && req.headers['x-environment-id'] !== payload.environment_id)) throw new Error('JWT scope does not match the requested project or environment.');

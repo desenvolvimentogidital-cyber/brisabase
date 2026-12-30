@@ -38,9 +38,8 @@ function safeDefault(value?: string | null): string | null {
 }
 
 function assertColumnType(type: ColumnDef['type']): string {
-  const physical = PHYSICAL_TYPE[type];
-  if (!physical) throw new Error(`Unsupported PostgreSQL column type '${String(type)}'.`);
-  return physical;
+  if (typeof type !== 'string' || !Object.hasOwn(PHYSICAL_TYPE, type)) throw new Error(`Unsupported PostgreSQL column type '${String(type)}'.`);
+  return PHYSICAL_TYPE[type];
 }
 
 function csvCell(value: unknown): string {

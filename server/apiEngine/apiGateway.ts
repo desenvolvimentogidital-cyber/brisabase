@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { db, ProjectPrincipal } from '../db/database';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { CallerRole } from './permissionEngine';
 import { SecurityContext } from '../security/types';
 import { applyCors } from '../middleware/cors';
@@ -183,7 +183,7 @@ export class ApiGateway {
     if (authHeader && authHeader.startsWith('Bearer ') && !rawApiKey) {
       const jwtToken = authHeader.substring(7).trim();
       try {
-        const payload = verifyJwt(jwtToken);
+        const payload = verifyJwt(jwtToken); assertAccessToken(payload);
         if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== payload.project_id) || (req.headers['x-environment-id'] && req.headers['x-environment-id'] !== payload.environment_id)) throw new Error('JWT scope does not match the requested project or environment.');
         userId = payload.sub;
         sessionId = typeof payload.session_id === 'string' ? payload.session_id : undefined;

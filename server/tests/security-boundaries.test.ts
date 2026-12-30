@@ -1,3 +1,4 @@
+import { assertAccessToken, type JwtPayload } from '../auth/jwt';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import { trimHyphens, isSimpleEmail } from '../security/linearInput';
 import { StoragePathUtils } from '../storage/pathUtils';
@@ -221,3 +222,13 @@ assert.equal(StoragePathUtils.normalizePrefix('folder//'), null);
 assert.equal(routeLimitOptions('fixture-route', 60).passOnStoreError, false);
 assert.throws(() => routeLimitOptions('../untrusted', 60));
 assert.throws(() => routeLimitOptions('fixture-route', 0));
+
+const accessFixture = {session_id:'session-fixture'} as JwtPayload;
+assert.doesNotThrow(() => assertAccessToken(accessFixture));
+assert.doesNotThrow(() => assertAccessToken({...accessFixture,token_use:'access'}));
+for (const token_use of ['mfa_challenge','mfa_enroll','control_plane','refresh','']) {
+  assert.throws(() => assertAccessToken({...accessFixture,token_use}), /not an access credential/);
+}
+assert.throws(() => assertAccessToken({...accessFixture,session_id:'preauth'}), /not an access credential/);
+assert.equal(roleAllows('__proto__','write'),false);
+assert.equal(roleAllows('constructor','write'),false);
