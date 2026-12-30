@@ -242,6 +242,33 @@ async function runContract(): Promise<void> {
     assert.equal(validUpload.path,'index.html');
     assert.equal(validUpload.size,Buffer.byteLength('<!doctype html><title>Contract</title>'));
     console.log('Hosting binary upload: malformed body and path denied, valid upload accepted: PASS');
+    const deploymentBase=`/api/hosting/sites/${hostingSite.id}/deployments`;
+    // Race two independent starts against the real PostgreSQL transaction lock.
+    const [versionTwo,versionThree]=await Promise.all([
+      json(`${deploymentBase}/start`,201,'POST',undefined,scopeA),
+      json(`${deploymentBase}/start`,201,'POST',undefined,scopeA),
+    ]);
+    assert.deepEqual([hostingDeployment.version,versionTwo.version,versionThree.version].sort((a,b)=>a-b),[1,2,3]);
+    await json(`${deploymentBase}/${hostingDeployment.id}/finalize`,200,'POST',{activate:false},scopeA);
+    const nextUpload=await expect(`${deploymentBase}/${versionTwo.id}/files?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:'<!doctype html><title>Second version</title>'});
+    assert.equal(nextUpload.path,'index.html');
+    await json(`${deploymentBase}/${versionTwo.id}/finalize`,200,'POST',{activate:false},scopeA);
+    const invalidActivation=await response(`${deploymentBase}/${versionThree.id}/activate`,{method:'POST',headers:scopeA});
+    assert.ok(invalidActivation.status>=400,'Uploading deployment must not activate');
+    const foreignActivation=await response(`${deploymentBase}/${hostingDeployment.id}/activate`,{method:'POST',headers:scopeB});
+    assert.ok([403,404].includes(foreignActivation.status),'Foreign scope must not activate a deployment');
+    await Promise.all([json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA),json(`${deploymentBase}/${versionTwo.id}/activate`,200,'POST',undefined,scopeA)]);
+    const versions=await json(deploymentBase,200,'GET',undefined,scopeA);
+    assert.equal(versions.filter((item:any)=>item.status==='active').length,1,'Exactly one deployment must remain active after a race');
+    await json(`${deploymentBase}/${versionTwo.id}/activate`,200,'POST',undefined,scopeA);
+    const publicPath=`/hosting/v1/${projectA.id}/${environmentA.id}/${hostingSite.slug}/index.html`;
+    assert.match(await expect(publicPath,200),/Second version/);
+    await json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA);
+    assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
+    const rolledBack=await json(deploymentBase,200,'GET',undefined,scopeA);
+    assert.equal(rolledBack.filter((item:any)=>item.status==='active').length,1);
+    assert.equal(rolledBack.find((item:any)=>item.status==='active').id,hostingDeployment.id);
+    console.log('Hosting concurrent version allocation, scoped activation and rollback: PASS');
     await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }

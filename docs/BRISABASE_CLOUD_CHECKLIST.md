@@ -259,3 +259,18 @@ HTTPS de ingresso público, WebSocket, DNS e implantação real continuam no esc
 
 - SHA 671fd3712c68e6190dcb33c221f3d38fb37fe20e: RustFS, CodeQL e executor verdes; [CI](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52538806619) e [Production Gate](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/52538796914) falharam na mesma asserção FASE 5, teste 7: o fixture síncrono observou o log antes da continuação do await introduzido pelo journal. Os gates não chegaram à certificação de replay/restart.
 - Preservar dispatch síncrono exclusivamente no modo isolado de teste, sem remover o await PostgreSQL no runtime real. Serializar captura CDC real antes do journal/dispatch para conservar ordem por processo, manter rejeição observável e não bloquear os eventos seguintes por falha anterior. Exercitar todas as páginas de replay e ACK, sem depender da posição do evento de prova. Nenhum teste anterior removido; exigir nova homologação no mesmo SHA.
+
+### Fase 05 — aceite técnico da homologação
+
+- SHA `cdcebc242859a2573f9e213bd46d66497004d783`: cinco gates e Code scanning aprovados, zero novos alertas no [PR 64](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/64/checks). Aceite técnico confirmado pelo responsável; sem merge. Limitações de entrega transacional, multi-instância e capacidade registradas acima não equivalem a certificação VPS.
+
+## Fase 06 — Hosting/Deploy: pacote inicial
+
+- Base preservada: SHA `cdcebc242859a2573f9e213bd46d66497004d783`; branch `hardening/brisabase-cloud-phase-06`. Sem deploy real, compra ou merge.
+- Candidato: lock PostgreSQL por site e escopo para alocar versões e serializar ativação/rollback, negar ativação de publicação incompleta, preservar status ativo após erro posterior à transição, negar hostnames reservados e não afirmar TLS ativo a partir de uma requisição HTTP.
+- Teste real descartável no Production Gate: dois starts concorrentes, versões únicas, rejeição de publicação incompleta e escopo estrangeiro, ativações concorrentes, publicação e rollback com leitura HTTP do conteúdo e uma única versão ativa.
+- [ ] Homologar cinco gates e Code scanning no mesmo SHA.
+- [ ] Resolver concorrência upload/finalização, integridade de artefatos e cotas/limpeza de versões; testar falha de storage e restart.
+- [ ] Isolamento de origem de conteúdo não confiável em relação ao painel/API, autorização de preview e domínio; HTTPS real com Caddy e teste de autorização/negação de hostname.
+- [ ] Verificar executor, roteamento e rollback de workloads reais em ambiente descartável, sem expor Docker socket ao plano público. Adaptadores lógicos não constituem deploy real.
+- [ ] Certificar fase 06 antes de avançar; VPS, DNS público e ACME real ficam condicionados à fase 10.

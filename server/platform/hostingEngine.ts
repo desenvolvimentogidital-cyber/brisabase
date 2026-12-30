@@ -247,8 +247,15 @@ export class HostingEngine {
 
   public async startDeployment(ctx: HostingContext, siteId: string): Promise<any> {
     this.assertManage(ctx); const current=await this.scopedSite(ctx,siteId); if(!current)throw new Error('Hosting site not found.'); await this.ensureBucket(ctx);
-    const versionRow=(await postgres.query<{version:string}>('SELECT coalesce(max(version),0)+1 AS version FROM hosting_deployments WHERE site_id=$1',[siteId]))[0]; const version=Number(versionRow?.version||1); const deploymentId=id('deploy');
-    const row=(await postgres.query<any>(`INSERT INTO hosting_deployments(id,site_id,organization_id,project_id,environment_id,version,status,manifest,file_count,size_bytes,created_by) VALUES($1,$2,$3,$4,$5,$6,'uploading','{}'::jsonb,0,0,$7) RETURNING *`,[deploymentId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId,version,ctx.userId]))[0]; return deployment(row);
+    // Serialize version allocation on the scoped site, including across runtimes.
+    return postgres.transaction(async client => {
+      const locked = (await client.query('SELECT id FROM hosting_sites WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4 FOR UPDATE', [siteId,ctx.organizationId,ctx.projectId,ctx.environmentId])).rows[0];
+      if (!locked) throw new Error('Hosting site not found.');
+      const versionRow = (await client.query<{version:string}>('SELECT coalesce(max(version),0)+1 AS version FROM hosting_deployments WHERE site_id=$1',[siteId])).rows[0];
+      const version = Number(versionRow?.version || 1);
+      const row = (await client.query(`INSERT INTO hosting_deployments(id,site_id,organization_id,project_id,environment_id,version,status,manifest,file_count,size_bytes,created_by) VALUES($1,$2,$3,$4,$5,$6,'uploading','{}'::jsonb,0,0,$7) RETURNING *`, [id('deploy'),siteId,ctx.organizationId,ctx.projectId,ctx.environmentId,version,ctx.userId])).rows[0];
+      return deployment(row);
+    });
   }
 
   public async uploadDeploymentFile(ctx: HostingContext, siteId:string, deploymentId:string, filePathInput:string, content:Buffer, suppliedMime?:string, cacheControl?:string):Promise<any>{
@@ -285,20 +292,14 @@ export class HostingEngine {
       if (!content.length) throw new Error(`Hosting file '${filePath}' is empty.`);
       return { path: filePath, content, mimeType: mimeFor(filePath, item.mimeType), cacheControl: item.cacheControl };
     });
+    if (new Set(prepared.map(item => item.path)).size !== prepared.length) throw new Error('Duplicate hosting file path.');
+    if (prepared.some(item => item.content.length > 10 * 1024 * 1024)) throw new Error('Hosting file exceeds the 10 MB per-file limit.');
     const totalBytes = prepared.reduce((sum, item) => sum + item.content.length, 0);
     if (totalBytes > MAX_DEPLOY_BYTES) throw new Error(`Hosting deployment exceeds the ${MAX_DEPLOY_BYTES} byte limit.`);
     if (!prepared.some((item) => item.path === 'index.html')) throw new Error('Static Hosting deployment requires index.html.');
 
-    await this.ensureBucket(ctx);
-    const versionRow = (await postgres.query<{ version: string }>('SELECT coalesce(max(version),0)+1 AS version FROM hosting_deployments WHERE site_id=$1', [siteId]))[0];
-    const version = Number(versionRow?.version || 1);
-    const deploymentId = id('deploy');
+    const deploymentId = (await this.startDeployment(ctx, siteId)).id;
     const storageCtx = this.storageContext(ctx);
-    await postgres.execute(
-      `INSERT INTO hosting_deployments(id,site_id,organization_id,project_id,environment_id,version,status,created_by)
-       VALUES($1,$2,$3,$4,$5,$6,'uploading',$7)`,
-      [deploymentId, siteId, ctx.organizationId, ctx.projectId, ctx.environmentId, version, ctx.userId],
-    );
 
     const manifest: Record<string, { mimeType: string; size: number; cacheControl?: string }> = Object.create(null);
     try {
@@ -319,7 +320,7 @@ export class HostingEngine {
       );
       await this.activate(ctx, siteId, deploymentId);
     } catch (error) {
-      await postgres.execute(`UPDATE hosting_deployments SET status='failed' WHERE id=$1`, [deploymentId]);
+      await postgres.execute(`UPDATE hosting_deployments SET status='failed' WHERE id=$1 AND status='uploading'`, [deploymentId]);
       throw error;
     }
 
@@ -330,12 +331,18 @@ export class HostingEngine {
     this.assertManage(ctx);
     const current = await this.scopedSite(ctx, siteId);
     if (!current) throw new Error('Hosting site not found.');
-    const target = (await postgres.query<any>('SELECT * FROM hosting_deployments WHERE id=$1 AND site_id=$2', [deploymentId, siteId]))[0];
-    if (!target || !['ready', 'active', 'superseded'].includes(target.status)) throw new Error('Hosting deployment is not ready for activation.');
-    await postgres.transaction(async (client) => {
+    const target = await postgres.transaction(async (client) => {
+      // The same site lock serializes activation, rollback and version allocation.
+      const locked = (await client.query('SELECT id FROM hosting_sites WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4 FOR UPDATE', [siteId,ctx.organizationId,ctx.projectId,ctx.environmentId])).rows[0];
+      if (!locked) throw new Error('Hosting site not found.');
+      const candidate = (await client.query('SELECT * FROM hosting_deployments WHERE id=$1 AND site_id=$2 AND organization_id=$3 AND project_id=$4 AND environment_id=$5 FOR UPDATE', [deploymentId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId])).rows[0];
+      if (!candidate || !['ready','active','superseded'].includes(candidate.status)) throw new Error('Hosting deployment is not ready for activation.');
+      const manifest = typeof candidate.manifest === 'string' ? JSON.parse(candidate.manifest) : candidate.manifest || {};
+      if (!Object.hasOwn(manifest, 'index.html')) throw new Error('Hosting deployment requires index.html.');
       await client.query(`UPDATE hosting_deployments SET status='superseded' WHERE site_id=$1 AND status='active' AND id<>$2`, [siteId, deploymentId]);
       await client.query(`UPDATE hosting_deployments SET status='active',activated_at=now() WHERE id=$1`, [deploymentId]);
       await client.query(`UPDATE hosting_sites SET active_deployment_id=$2,status='active',updated_at=now() WHERE id=$1`, [siteId, deploymentId]);
+      return candidate;
     });
     await controlRepository.logAudit({
       organization_id: ctx.organizationId,
@@ -370,7 +377,9 @@ export class HostingEngine {
   public async addDomain(ctx: HostingContext, siteId: string, value: string): Promise<any> {
     this.assertManage(ctx); if (!config.hosting.customDomainsEnabled) throw new Error('Custom hosting domains are disabled.');
     if (!await this.scopedSite(ctx,siteId)) throw new Error('Hosting site not found.');
-    const domain=hostname(value); const token=`bb-domain-verification=${crypto.randomBytes(24).toString('base64url')}`;
+    const domain=hostname(value);
+    if ([config.appUrl,config.storagePublicUrl,config.apiUrl].some(url => url && new URL(url).hostname.toLowerCase() === domain)) throw new Error('Reserved platform hostname is invalid for Hosting.');
+    const token=`bb-domain-verification=${crypto.randomBytes(24).toString('base64url')}`;
     const row=(await postgres.query<any>(`INSERT INTO hosting_domains(id,site_id,organization_id,project_id,environment_id,hostname,verification_token,status,tls_status,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,'pending','pending',$8) RETURNING *`,[id('domain'),siteId,ctx.organizationId,ctx.projectId,ctx.environmentId,domain,token,ctx.userId]))[0];
     await controlRepository.logAudit({ organization_id:ctx.organizationId,project_id:ctx.projectId,environment_id:ctx.environmentId,user_id:ctx.userId,action:'hosting.domain_added',resource_type:'hosting_domain',resource_id:row.id,metadata:{hostname:domain},ip_address:ctx.ip,user_agent:ctx.userAgent });
     return { ...row, dnsRecord: { type:'TXT', name:`_brisabase.${domain}`, value:token } };
@@ -397,7 +406,7 @@ export class HostingEngine {
 
   public async domainAuthorized(value: string): Promise<boolean> {
     let domain:string; try{domain=hostname(value);}catch{return false;}
-    const row=(await postgres.query<any>(`SELECT d.id FROM hosting_domains d JOIN hosting_sites s ON s.id=d.site_id WHERE lower(d.hostname)=lower($1) AND d.status='verified' AND s.status='active' LIMIT 1`,[domain]))[0];
+    const row=(await postgres.query<any>(`SELECT d.id FROM hosting_domains d JOIN hosting_sites s ON s.id=d.site_id WHERE lower(d.hostname)=lower($1) AND d.status='verified' AND s.status='active' AND s.active_deployment_id IS NOT NULL LIMIT 1`,[domain]))[0];
     return Boolean(row);
   }
 
@@ -441,7 +450,7 @@ export class HostingEngine {
   public async resolveCustomDomain(value:string,requestedPath:string){
     let domain:string; try{domain=hostname(value);}catch{return null;}
     const current=(await postgres.query<any>(`SELECT s.*,d.id AS hosting_domain_id,d.tls_status AS hosting_tls_status FROM hosting_domains d JOIN hosting_sites s ON s.id=d.site_id WHERE lower(d.hostname)=lower($1) AND d.status='verified' AND s.status='active' AND s.active_deployment_id IS NOT NULL LIMIT 1`,[domain]))[0]; if(!current)return null;
-    if(current.hosting_tls_status!=='active') await postgres.execute(`UPDATE hosting_domains SET tls_status='active',updated_at=now() WHERE id=$1 AND status='verified'`,[current.hosting_domain_id]).catch(()=>undefined);
+    // An application request is not evidence of successful TLS certificate issuance.
     return this.resolveDeployment(current,current.active_deployment_id,requestedPath);
   }
 
