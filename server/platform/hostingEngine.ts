@@ -43,6 +43,7 @@ function slug(value: string): string {
 }
 
 function safePath(value: string): string {
+  if (typeof value !== 'string' || value.includes('\\') || /[\x00-\x1f\x7f]/.test(value) || value.split('/').some(segment => segment === '..' || segment === '__proto__' || segment === 'constructor' || segment === 'prototype')) throw new Error('Invalid hosting file path.');
   const normalized = path.posix.normalize(`/${value}`).replace(/^\/+/, '');
   if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../')) throw new Error('Invalid hosting file path.');
   if (normalized.length > 512) throw new Error('Hosting file path is too long.');
@@ -251,9 +252,18 @@ export class HostingEngine {
   }
 
   public async uploadDeploymentFile(ctx: HostingContext, siteId:string, deploymentId:string, filePathInput:string, content:Buffer, suppliedMime?:string, cacheControl?:string):Promise<any>{
-    this.assertManage(ctx); const current=await this.scopedSite(ctx,siteId); if(!current)throw new Error('Hosting site not found.'); const filePath=safePath(filePathInput); if(!content.length)throw new Error('Hosting file is empty.'); if(content.length>10*1024*1024)throw new Error('Hosting file exceeds the 10 MB per-file limit.');
-    const row=(await postgres.query<any>(`SELECT * FROM hosting_deployments WHERE id=$1 AND site_id=$2 AND status='uploading'`,[deploymentId,siteId]))[0]; if(!row)throw new Error('Hosting deployment is not accepting files.'); const manifest=typeof row.manifest==='string'?JSON.parse(row.manifest):row.manifest||{}; const existing=manifest[filePath]; const nextCount=Number(row.file_count||0)+(existing?0:1); const nextBytes=Number(row.size_bytes||0)-Number(existing?.size||0)+content.length; if(nextCount>MAX_FILES)throw new Error(`A deployment may contain at most ${MAX_FILES} files.`); if(nextBytes>MAX_DEPLOY_BYTES)throw new Error(`Hosting deployment exceeds the ${MAX_DEPLOY_BYTES} byte limit.`);
-    const mimeType=mimeFor(filePath,suppliedMime); const storageCtx=this.storageContext(ctx); await realStorageEngine.upload(storageCtx,SYSTEM_BUCKET,`sites/${siteId}/${deploymentId}/${filePath}`,content,mimeType.split(';')[0],{cacheControl:cacheControl||defaultCacheControl(filePath)}); manifest[filePath]={mimeType,size:content.length,cacheControl}; await postgres.execute(`UPDATE hosting_deployments SET manifest=$2,file_count=$3,size_bytes=$4 WHERE id=$1`,[deploymentId,JSON.stringify(manifest),nextCount,nextBytes]); return {path:filePath,size:content.length,mimeType};
+    if (!Buffer.isBuffer(content)) throw new Error('Invalid hosting file content: Buffer required.');
+    if (typeof siteId !== 'string' || !siteId || typeof deploymentId !== 'string' || !deploymentId) throw new Error('Invalid hosting deployment scope.');
+    const fileSize = Buffer.byteLength(content);
+    if (typeof filePathInput !== 'string' || !filePathInput || filePathInput.length > 512 ||
+        filePathInput.includes('\\') || /[\x00-\x1f\x7f]/.test(filePathInput) || filePathInput.split('/').includes('..')) {
+      throw new Error('Invalid hosting file path.');
+    }
+    if (suppliedMime !== undefined && typeof suppliedMime !== 'string') throw new Error('Invalid hosting MIME type.');
+    if (cacheControl !== undefined && (typeof cacheControl !== 'string' || /[\r\n\x00]/.test(cacheControl))) throw new Error('Invalid hosting cache control.');
+    this.assertManage(ctx); const current=await this.scopedSite(ctx,siteId); if(!current)throw new Error('Hosting site not found.'); const filePath=safePath(filePathInput); if(!fileSize)throw new Error('Hosting file is empty.'); if(fileSize>10*1024*1024)throw new Error('Hosting file exceeds the 10 MB per-file limit.');
+    const row=(await postgres.query<any>(`SELECT * FROM hosting_deployments WHERE id=$1 AND site_id=$2 AND status='uploading'`,[deploymentId,siteId]))[0]; if(!row)throw new Error('Hosting deployment is not accepting files.'); const manifest=Object.assign(Object.create(null),typeof row.manifest==='string'?JSON.parse(row.manifest):row.manifest||{}); const existing=Object.hasOwn(manifest,filePath)?manifest[filePath]:undefined; const nextCount=Number(row.file_count||0)+(existing?0:1); const nextBytes=Number(row.size_bytes||0)-Number(existing?.size||0)+fileSize; if(nextCount>MAX_FILES)throw new Error(`A deployment may contain at most ${MAX_FILES} files.`); if(nextBytes>MAX_DEPLOY_BYTES)throw new Error(`Hosting deployment exceeds the ${MAX_DEPLOY_BYTES} byte limit.`);
+    const mimeType=mimeFor(filePath,suppliedMime); const storageCtx=this.storageContext(ctx); await realStorageEngine.upload(storageCtx,SYSTEM_BUCKET,`sites/${siteId}/${deploymentId}/${filePath}`,content,mimeType.split(';')[0],{cacheControl:cacheControl||defaultCacheControl(filePath)}); manifest[filePath]={mimeType,size:fileSize,cacheControl}; await postgres.execute(`UPDATE hosting_deployments SET manifest=$2,file_count=$3,size_bytes=$4 WHERE id=$1`,[deploymentId,JSON.stringify(manifest),nextCount,nextBytes]); return {path:filePath,size:fileSize,mimeType};
   }
 
   public async finalizeDeployment(ctx:HostingContext,siteId:string,deploymentId:string,activate=true):Promise<any>{
@@ -290,7 +300,7 @@ export class HostingEngine {
       [deploymentId, siteId, ctx.organizationId, ctx.projectId, ctx.environmentId, version, ctx.userId],
     );
 
-    const manifest: Record<string, { mimeType: string; size: number; cacheControl?: string }> = {};
+    const manifest: Record<string, { mimeType: string; size: number; cacheControl?: string }> = Object.create(null);
     try {
       for (const file of prepared) {
         await realStorageEngine.upload(
@@ -411,7 +421,7 @@ export class HostingEngine {
       return { stream:Readable.from(content),mimeType:'text/javascript; charset=utf-8',size:content.length,cacheControl:'no-store' };
     }
     const manifest=typeof deploymentRow.manifest==='string'?JSON.parse(deploymentRow.manifest):deploymentRow.manifest||{};
-    const chosen=manifest[filePath]?filePath:(!path.posix.extname(filePath)&&manifest['index.html']?'index.html':filePath); const meta=manifest[chosen]; if(!meta)return null;
+    const chosen=Object.hasOwn(manifest,filePath)?filePath:(!path.posix.extname(filePath)&&Object.hasOwn(manifest,'index.html')?'index.html':filePath); const meta=Object.hasOwn(manifest,chosen)?manifest[chosen]:undefined; if(!meta)return null;
     const project=await controlRepository.getProject(siteRow.project_id); const environment=await controlRepository.getEnvironment(siteRow.environment_id); if(!project||!environment||environment.project_id!==siteRow.project_id)return null;
     const storageCtx:StorageOpContext={organizationId:project.organization_id,projectId:siteRow.project_id,environmentId:siteRow.environment_id,userId:'hosting-public',role:'service',bypassRls:true} as StorageOpContext;
     const result=await realStorageEngine.stream(storageCtx,SYSTEM_BUCKET,`sites/${siteRow.id}/${deploymentId}/${chosen}`); if(!result)return null;

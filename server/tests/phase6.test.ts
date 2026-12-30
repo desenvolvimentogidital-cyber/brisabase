@@ -47,6 +47,14 @@ export async function runPhase6Tests() {
 
   const wrongMagic = await storageEngine.uploadObject(context, bucketName, 'users/forged.png', Buffer.from('not-a-png'), 'image/png');
   expect(!wrongMagic.success && wrongMagic.error?.code === 'INVALID_FILE_CONTENT', 'MIME e magic bytes incompatíveis devem ser bloqueados');
+  for (const invalid of [Buffer.alloc(0), Buffer.from([0x89]), Buffer.from([0x89, 0x50, 0x4e])]) {
+    const truncated = await storageEngine.uploadObject(context, bucketName, 'users/truncated.png', invalid, 'image/png');
+    expect(!truncated.success && truncated.error?.code === 'INVALID_FILE_CONTENT', 'Truncated file signatures must be rejected');
+  }
+  for (const malformed of ['not a buffer', [0x89, 0x50, 0x4e, 0x47], { length: 4, 0: 0x89 }, null]) {
+    const invalidType = await storageEngine.uploadObject(context, bucketName, 'users/invalid-type.png', malformed as unknown as Buffer, 'image/png');
+    expect(!invalidType.success && invalidType.error?.code === 'INVALID_INPUT', 'Non-buffer uploads must fail before binary validation');
+  }
   const oversized = await storageEngine.uploadObject(context, bucketName, 'users/large.png', Buffer.alloc(1025), 'image/png');
   expect(!oversized.success && oversized.error?.code === 'FILE_TOO_LARGE', 'Limite por bucket deve ser aplicado');
   console.log('✅ Teste 3: validação de MIME, magic bytes e tamanho.');
@@ -121,7 +129,62 @@ export async function runPhase6Tests() {
     const chunks: Buffer[] = [];
     for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks).toString('utf8') === 'adapter', 'Stream do adapter deve entregar o conteúdo do objeto');
+    const stored = await fs.readFile(path.join(tempDir, 'safe/object.bin'));
+    expect(!stored.includes(Buffer.from('adapter')), 'Fixture file must not contain raw upload bytes');
+    expect(stored.subarray(0, 4).toString() === 'BBF1', 'Fixture file must have an authenticated envelope');
+    const keyPath = path.join(tempDir, '.__bb_fixture_key');
+    const initialKey = await fs.readFile(keyPath);
+    const reopened = new LocalStorageAdapter(tempDir);
+    expect((await fs.readFile(keyPath)).equals(initialKey), 'Reopening must not replace an existing fixture key');
+    expect((await reopened.getObject('safe/object.bin'))?.toString() === 'adapter', 'Explicit fixture directory must reopen with its private key');
+    const partial = await adapter.getObjectStream('safe/object.bin', { start: 1, end: 3 });
+    const partialChunks: Buffer[] = [];
+    for await (const chunk of partial!) partialChunks.push(Buffer.from(chunk));
+    expect(Buffer.concat(partialChunks).toString() === 'dap', 'Authenticated partial read must preserve inclusive range');
+    expect(await adapter.copyObject('safe/object.bin', 'safe/copied.bin'), 'Copy must succeed');
+    expect(await adapter.moveObject('safe/copied.bin', 'safe/moved.bin'), 'Move must succeed');
+    expect((await adapter.getObject('safe/moved.bin'))?.toString() === 'adapter', 'Copy/move must rebind the authenticated envelope');
+    expect(await adapter.getObject('safe/copied.bin') === null, 'Moved source must disappear');
+    const diskCopy = path.join(tempDir, 'safe', 'disk-copy.bin');
+    await fs.copyFile(path.join(tempDir, 'safe/object.bin'), diskCopy);
+    await assert.rejects(adapter.getObject('safe/disk-copy.bin'), 'Raw file relocation must fail authentication');
+    await fs.unlink(diskCopy);
+    const modified = Buffer.from(stored);
+    modified[modified.length - 1] ^= 1;
+    await fs.writeFile(path.join(tempDir, 'safe/object.bin'), modified);
+    await assert.rejects(adapter.getObject('safe/object.bin'), 'Tampered ciphertext must never return plaintext');
+    await assert.rejects(adapter.getObjectStream('safe/object.bin'), 'Tampered ciphertext must never stream plaintext');
+    await adapter.putObject('safe/object.bin', Buffer.from('adapter'), 'application/octet-stream');
+    await assert.rejects(adapter.getObject('.__bb_fixture_key'), 'Private key must not be readable through the object API');
+    await assert.rejects(adapter.putObject('.__bb_fixture_key', Buffer.alloc(32), 'application/octet-stream'));
+    expect(!(await adapter.listObjects('')).some(name => name.includes('.__bb_fixture_')), 'Internal files must not be listed');
+    await adapter.deleteObject('safe/moved.bin');
     await adapter.deleteObject('safe/object.bin');
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'brisabase-outside-'));
+    try {
+      await fs.symlink(outside, path.join(tempDir, 'linked'), 'dir');
+      for (const unsafe of ['../escape.bin', 'linked/escape.bin', 'linked/new/escape.bin']) {
+        let denied = false;
+        try { await adapter.putObject(unsafe, Buffer.from('denied'), 'application/octet-stream'); }
+        catch { denied = true; }
+        expect(denied, 'Local adapter must reject unsafe path: ' + unsafe);
+      }
+      expect((await fs.readdir(outside)).length === 0, 'Local adapter must not create files or directories outside its root');
+      // Existing links must not allow reads or writes of another file.
+      const sentinel = path.join(outside, 'sentinel.bin');
+      await fs.writeFile(sentinel, 'unchanged');
+      await fs.link(sentinel, path.join(tempDir, 'hardlink.bin'));
+      await adapter.putObject('safe/source.bin', Buffer.from('source'), 'application/octet-stream');
+      await assert.rejects(adapter.putObject('hardlink.bin', Buffer.from('denied'), 'application/octet-stream'));
+      await assert.rejects(adapter.getObject('hardlink.bin'));
+      await assert.rejects(adapter.copyObject('safe/source.bin', 'hardlink.bin'));
+      await assert.rejects(adapter.moveObject('safe/source.bin', 'linked/escape.bin'));
+      expect((await fs.readFile(sentinel, 'utf8')) === 'unchanged', 'External file must remain unchanged');
+      expect((await adapter.getObject('safe/source.bin'))?.toString() === 'source', 'Rejected move must preserve source');
+      expect(!(await adapter.listObjects('')).includes('hardlink.bin'), 'Unsafe links must not be listed');
+      await adapter.putObject('root.bin', Buffer.from('root'), 'application/octet-stream');
+      expect((await adapter.getObject('root.bin'))?.toString() === 'root', 'Root-level legitimate uploads must still work');
+    } finally { await fs.rm(outside, { recursive: true, force: true }); }
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
   }

@@ -142,13 +142,17 @@ export class RealStorageEngine {
     return object(row);
   }
   public async upload(ctx:StorageOpContext,bucketName:string,rawPath:string,content:Buffer,mime:string,options:StorageUploadOptions={}):Promise<StorageObjectDef>{
+    if (!Buffer.isBuffer(content)) throw new Error('Invalid storage content: Buffer required.');
+    const fileSize = Buffer.byteLength(content);
+    if (typeof bucketName !== 'string' || typeof rawPath !== 'string') throw new Error('Invalid storage path or bucket.');
+    if (typeof mime !== 'string' || !mime || /[\r\n\x00]/.test(mime)) throw new Error('Invalid storage MIME type.');
     const normalized=StoragePathUtils.normalizePath(rawPath);
     if(!normalized)throw new Error('Invalid object path.');
     return postgres.transaction(async client=>{
       await this.lockOrganization(client,ctx);
       const row=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
       if(!row)throw new Error('Bucket not found.');
-      return this.publishObject(client,ctx,bucket(row),normalized,mime,content.length,createHash('sha256').update(content).digest('hex'),options,key=>adapter.putObject(key,content,mime));
+      return this.publishObject(client,ctx,bucket(row),normalized,mime,fileSize,createHash('sha256').update(content).digest('hex'),options,key=>adapter.putObject(key,content,mime));
     });
   }
   public async listObjects(ctx: StorageOpContext, bucketName: string, options: { prefix?: string; limit?: number; offset?: number } = {}): Promise<{ objects: StorageObjectDef[]; total: number }> { const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); const prefix = options.prefix ? StoragePathUtils.normalizePrefix(options.prefix) : ''; if (options.prefix && prefix === null) throw new Error('Invalid object prefix.'); const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3)',[bucketDef.id,prefix,`${prefix}%`]); const rows = await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3) ORDER BY path LIMIT $4 OFFSET $5',[bucketDef.id,prefix,`${prefix}%`,Math.min(Math.max(options.limit || 100,1),1000),Math.max(options.offset || 0,0)]); return { objects: rows.map(object), total: Number(count[0]?.count || 0) }; }

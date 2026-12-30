@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { db, ApiKeyRow } from '../db/database';
+import { db, ProjectPrincipal } from '../db/database';
 import { verifyJwt } from '../auth/jwt';
 import { CallerRole } from './permissionEngine';
 import { SecurityContext } from '../security/types';
@@ -17,7 +17,7 @@ export interface ApiContext {
   environmentId: string;
   callerRole: CallerRole;
   securityRole?: string;
-  apiKey?: ApiKeyRow;
+  apiKey?: ProjectPrincipal;
   userId?: string;
   sessionId?: string;
   apiKeyType?: 'public' | 'secret' | 'service';
@@ -121,7 +121,7 @@ export class ApiGateway {
 
     let callerRole: CallerRole = 'anonymous';
     let securityRole: string = 'anonymous';
-    let apiKeyObj: ApiKeyRow | undefined;
+    let authenticatedPrincipal: ProjectPrincipal | undefined;
     let userId: string | undefined;
     let sessionId: string | undefined;
     let claims: Record<string, unknown> | undefined;
@@ -135,7 +135,7 @@ export class ApiGateway {
 
     // 1. Validate API Key if provided
     if (rawApiKey) {
-      const foundKey = config.testMode ? db.findApiKeyByRawKey(rawApiKey) : await controlRepository.findApiKeyByRawKey(rawApiKey);
+      const foundKey = config.testMode ? db.resolveProjectPrincipal(rawApiKey) : await controlRepository.resolveProjectPrincipal(rawApiKey);
       if (!foundKey) {
         res.status(401).json({
           error: {
@@ -146,7 +146,7 @@ export class ApiGateway {
         return;
       }
 
-      apiKeyObj = foundKey;
+      authenticatedPrincipal = foundKey;
       if ((requestedProjectId && requestedProjectId !== foundKey.project_id)
         || (foundKey.environment_id && requestedEnvironmentId && requestedEnvironmentId !== foundKey.environment_id)) {
         res.status(401).json({ error: { code: 'INVALID_API_KEY_SCOPE', message: 'The requested project or environment does not match the API key scope.' } });
@@ -232,8 +232,8 @@ export class ApiGateway {
     // Layer 2: after authentication/scope resolution, rate-limit a stable
     // server-validated tenant/principal identity. Raw x-project-id values are
     // deliberately excluded from the key until they have been resolved above.
-    const principal = apiKeyObj
-      ? `api-key:${apiKeyObj.id}`
+    const principal = authenticatedPrincipal
+      ? `api-key:${authenticatedPrincipal.id}`
       : userId
         ? `user:${userId}`
         : `anonymous-ip:${clientIp}`;
@@ -277,10 +277,10 @@ export class ApiGateway {
       environmentId: envId,
       callerRole,
       securityRole,
-      apiKey: apiKeyObj,
+      apiKey: authenticatedPrincipal,
       userId,
       sessionId,
-      apiKeyType: apiKeyObj?.type,
+      apiKeyType: authenticatedPrincipal?.type,
       claims,
       requestId,
     };

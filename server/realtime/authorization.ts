@@ -96,12 +96,12 @@ export class RealtimePermissionEngine {
         };
       } catch {
         // A provided but invalid JWT must not be accepted as anonymous.
-        if (!apiKeyStr) return this.invalid('Invalid, expired, or revoked JWT.');
+        return this.invalid('Invalid, expired, or revoked JWT.');
       }
     }
 
     if (apiKeyStr) {
-      const key = db.findApiKeyByRawKey(apiKeyStr);
+      const key = db.resolveProjectPrincipal(apiKeyStr);
       if (!key || (key.expires_at && Date.parse(key.expires_at) <= Date.now())) return this.invalid('Invalid or expired API key.');
 
       const environmentId = key.environment_id || fallbackEnvId;
@@ -168,12 +168,12 @@ export class RealtimePermissionEngine {
         await realAuthRepository.touchSession(session.id);
         return { valid: true, organizationId: project.organization_id, projectId: payload.project_id, environmentId: payload.environment_id, userId: payload.sub, sessionId: payload.session_id, role: payload.role === 'admin' ? 'admin' : 'authenticated', claims: Object.fromEntries(Object.entries(payload).filter(([key]) => !['sub', 'role', 'project_id', 'environment_id', 'session_id', 'iat', 'exp', 'iss', 'aud'].includes(key))) };
       } catch {
-        if (!apiKeyStr) return this.invalid('Invalid, expired, or revoked JWT.');
+        return this.invalid('Invalid, expired, or revoked JWT.');
       }
     }
 
     if (apiKeyStr) {
-      const key = await controlRepository.findApiKeyByRawKey(apiKeyStr);
+      const key = await controlRepository.resolveProjectPrincipal(apiKeyStr);
       if (!key) return this.invalid('Invalid or expired API key.');
       const environmentId = key.environment_id || fallbackEnvId;
       if (!environmentId || !await activeScope(key.project_id, environmentId)) return this.invalid('API key does not belong to an active project environment.');
@@ -246,6 +246,15 @@ export class RealtimePermissionEngine {
   public static canPresence(context: RealtimeAuthorizationContext, channel: string): { allowed: boolean; reason?: string } {
     if (!this.isValidChannel(channel)) return { allowed: false, reason: 'Invalid channel name.' };
     return context.role === 'anon' ? { allowed: false, reason: 'Presence requires an authenticated credential.' } : { allowed: true };
+  }
+
+  // Reserved private names are case-insensitive in the channel manager.
+  // User channels are self-only; service channels require a service key.
+  public static canJoinPrivate(channel:string,context:{userId?:string;apiKeyType?:string}):boolean{
+    const name=channel.toLowerCase();
+    if(!name.startsWith('private:'))return true;
+    if(name==='private:service'||name.startsWith('private:service:'))return context.apiKeyType==='service';
+    return !!context.userId&&!context.apiKeyType&&name==='private:user:'+context.userId.toLowerCase();
   }
 
   public static isValidChannel(channel: string): boolean {

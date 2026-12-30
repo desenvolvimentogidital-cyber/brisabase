@@ -142,13 +142,14 @@ export class PostgresCdc extends EventEmitter {
   }
 
   private enqueue(event: RealtimeCdcEvent): Promise<void> {
-    // ingestCdcEvent dispatches synchronously before its transport await. Calling it
-    // now preserves mutation order for local clients; pending only serializes source
-    // shutdown and error observation without turning CDC into a polling queue.
     this.emit('change', event);
-    const work = realtimeEngine.ingestCdcEvent(event);
-    this.pending = this.pending
-      .then(() => work)
+    // Isolated in-memory fixtures retain synchronous event observation.
+    // In production serialize journal writes and dispatch in capture order;
+    // a failed write rejects its own caller but does not poison later work.
+    const work = config.testMode
+      ? realtimeEngine.ingestCdcEvent(event)
+      : this.pending.then(() => realtimeEngine.ingestCdcEvent(event));
+    this.pending = (config.testMode ? this.pending.then(() => work) : work)
       .catch((error) => logger.error('Failed to process realtime CDC event:', error));
     return work;
   }

@@ -270,7 +270,7 @@ export const config = {
     if (!['single-host','ha'].includes(config.infrastructure.productionTier)) throw new Error('[BRISABASE CONFIGURATION ERROR] BRISABASE_PRODUCTION_TIER must be single-host or ha.');
     if ((process.env.VITE_DATA_SOURCE || 'api') !== 'api') throw new Error('[BRISABASE CONFIGURATION ERROR] VITE_DATA_SOURCE must be api outside explicit test mode.');
     if (integrationMode && config.storage.enabled && (process.env.STORAGE_PROVIDER || 'minio').toLowerCase() === 'local') throw new Error('[BRISABASE CONFIGURATION ERROR] STORAGE_PROVIDER=local is forbidden in Docker integration mode.');
-    if (process.env.API_KEY_HASH_ALGORITHM && process.env.API_KEY_HASH_ALGORITHM.toLowerCase() !== 'sha256') throw new Error('[BRISABASE CONFIGURATION ERROR] API_KEY_HASH_ALGORITHM must be sha256.');
+    if (process.env.API_KEY_HASH_ALGORITHM && !['hmac-sha256', 'sha256'].includes(process.env.API_KEY_HASH_ALGORITHM.toLowerCase())) throw new Error('[BRISABASE CONFIGURATION ERROR] API_KEY_HASH_ALGORITHM must be hmac-sha256 (sha256 is a legacy configuration alias).');
     if (!production) return;
 
     if (process.env.BRISABASE_TEST_RATE_LIMIT || process.env.BRISABASE_LOAD_SMOKE) throw new Error('[BRISABASE CONFIGURATION ERROR] BRISABASE_TEST_RATE_LIMIT and BRISABASE_LOAD_SMOKE must not be set in production.');

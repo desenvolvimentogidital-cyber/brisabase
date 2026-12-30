@@ -43,7 +43,29 @@ hostingManagementRouter.post('/api/hosting/sites',async(req,res)=>{try{return re
 hostingManagementRouter.patch('/api/hosting/sites/:siteId/config',async(req,res)=>{try{return res.json(await hostingEngine.updateConfig(context(req),req.params.siteId,req.body||{}));}catch(e){return fail(res,e);}});
 hostingManagementRouter.get('/api/hosting/sites/:siteId/deployments',async(req,res)=>{try{return res.json(await hostingEngine.listDeployments(context(req),req.params.siteId));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/start',async(req,res)=>{try{return res.status(201).json(await hostingEngine.startDeployment(context(req),req.params.siteId));}catch(e){return fail(res,e);}});
-hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentId/files', raw({type:'application/octet-stream',limit:'10mb'}), async(req:any,res)=>{try{return res.status(201).json(await hostingEngine.uploadDeploymentFile(context(req),req.params.siteId,req.params.deploymentId,String(req.query.path||''),Buffer.isBuffer(req.body)?req.body:Buffer.alloc(0),String(req.headers['x-file-mime']||''),req.headers['x-cache-control']?String(req.headers['x-cache-control']):undefined));}catch(e){return fail(res,e);}});
+hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentId/files', raw({type:'application/octet-stream',limit:'10mb'}), async(req,res)=>{
+  try {
+    const content: unknown = req.body;
+    const siteId: unknown = req.params.siteId;
+    const deploymentId: unknown = req.params.deploymentId;
+    if (typeof siteId !== 'string' || !siteId || typeof deploymentId !== 'string' || !deploymentId) {
+      return res.status(400).json({error:{code:'INVALID_UPLOAD_SCOPE',message:'Valid site and deployment identifiers are required.'}});
+    }
+    const filePath = req.query.path;
+    const mime = req.headers['x-file-mime'];
+    const cacheControl = req.headers['x-cache-control'];
+    if (!Buffer.isBuffer(content) || content.length === 0) {
+      return res.status(400).json({error:{code:'INVALID_UPLOAD_BODY',message:'A non-empty binary upload is required.'}});
+    }
+    if (typeof filePath !== 'string' || filePath.length === 0 || filePath.length > 512) {
+      return res.status(400).json({error:{code:'INVALID_UPLOAD_PATH',message:'A single valid file path is required.'}});
+    }
+    if ((mime !== undefined && typeof mime !== 'string') || (cacheControl !== undefined && typeof cacheControl !== 'string')) {
+      return res.status(400).json({error:{code:'INVALID_UPLOAD_HEADERS',message:'Upload headers must be strings.'}});
+    }
+    return res.status(201).json(await hostingEngine.uploadDeploymentFile(context(req),siteId,deploymentId,filePath,content,typeof mime === 'string' ? mime : undefined,typeof cacheControl === 'string' ? cacheControl : undefined));
+  } catch(e) {return fail(res,e);}
+});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/finalize',async(req,res)=>{try{return res.json(await hostingEngine.finalizeDeployment(context(req),req.params.siteId,req.params.deploymentId,req.body?.activate!==false));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments',async(req,res)=>{try{return res.status(201).json(await hostingEngine.deploy(context(req),req.params.siteId,Array.isArray(req.body?.files)?req.body.files:[]));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/activate',async(req,res)=>{try{return res.json(await hostingEngine.activate(context(req),req.params.siteId,req.params.deploymentId));}catch(e){return fail(res,e);}});

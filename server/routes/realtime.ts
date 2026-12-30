@@ -1,4 +1,6 @@
 import { Router, Request, Response } from 'express';
+import {config} from '../config';
+import {deliveryJournal} from '../realtime/deliveryJournal';
 import { realtimeEngine } from '../realtime/realtimeEngine';
 import { channelManager } from '../realtime/channelManager';
 import { subscriptionManager } from '../realtime/subscriptionManager';
@@ -44,7 +46,7 @@ realtimeRouter.get('/api/realtime/status', async (req: ScopedRequest, res: Respo
 });
 
 // GET /api/realtime/metrics
-realtimeRouter.get('/api/realtime/metrics', (req: ScopedRequest, res: Response) => {
+realtimeRouter.get('/api/realtime/metrics', async (req: ScopedRequest, res: Response) => {
   try {
     const { projId, envId } = getContext(req);
     const metrics = realtimeEngine.getMetrics();
@@ -58,7 +60,7 @@ realtimeRouter.get('/api/realtime/metrics', (req: ScopedRequest, res: Response) 
     metrics.averageLatencyMs = 0;
     metrics.totalEventsProcessed = 0;
     metrics.errorsCount = 0;
-    res.json(metrics);
+    res.json({...metrics,...(!config.testMode?{delivery:await deliveryJournal.stats(projId,envId,req.organizationId!)}:{})});
   } catch (error) {
     fail(res, error, 401);
   }

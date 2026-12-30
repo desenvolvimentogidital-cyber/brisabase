@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {writeFile} from 'node:fs/promises';
+import {writeRestartFixture} from './restartFixture';
 import {createClient} from '../../developer/sdk/client';
+import {WebSocket} from 'ws';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -130,6 +131,9 @@ async function runContract(): Promise<void> {
 
   const keyA = await json(`/api/projects/${projectA.id}/api-keys`, 201, 'POST', { name: 'Contract A service', type: 'service', environment_id: environmentA.id }, scopeA);
   const keyB = await json(`/api/projects/${projectB.id}/api-keys`, 201, 'POST', { name: 'Contract B service', type: 'service', environment_id: environmentB.id }, scopeB);
+  assert.equal(keyA.apiKey.key_hash,undefined,'API response must not disclose stored digest');
+  const keysA=await json(`/api/projects/${projectA.id}/api-keys`,200,'GET',undefined,scopeA);
+  assert.ok(keysA.every((key:any)=>key.key_hash===undefined),'API key listing must not disclose digests');
   await json('/api/projects', 403, 'GET', undefined, { apikey: keyA.fullSecretKey, 'x-project-id': projectA.id, 'x-environment-id': environmentA.id });
   await json('/api/projects', 403, 'GET', undefined, { apikey: keyB.fullSecretKey, 'x-project-id': projectB.id, 'x-environment-id': environmentB.id });
   await json(`/rest/v1/${table}?select=id`, 401, 'GET', undefined, { apikey: keyA.fullSecretKey, 'x-project-id': projectB.id, 'x-environment-id': environmentB.id });
@@ -159,6 +163,11 @@ async function runContract(): Promise<void> {
   const bucketName='multipart-'+run;
   await json('/api/storage/buckets',201,'POST',{name:bucketName,fileSizeLimit:20*1024*1024},scopeA);
   await json('/api/security/policies',201,'POST',{name:'Multipart proof',resourceType:'storage',resource:bucketName+'/*',operation:'*',condition:'true'},scopeA);
+  for (const malformed of [12, true, ['invalid'], {length:32}]) {
+    const rejected=await json(`/api/storage/buckets/${bucketName}/upload`,400,'POST',{base64:malformed},{...scopeA,'x-storage-path':'invalid-type.bin'});
+    assert.equal(rejected.error.code,'INVALID_INPUT');
+  }
+  await expect(`/api/storage/buckets/${bucketName}/download/invalid-type.bin`,404,{headers:scopeA});
   const mp=await json(`/api/storage/buckets/${bucketName}/multipart`,201,'POST',{path:'large.bin',mimeType:'application/octet-stream'},scopeA);
   const mpPath=`/api/storage/multipart/${mp.id}`;
   const first=Buffer.alloc(6*1024*1024,17),second=Buffer.alloc(6*1024*1024,29);
@@ -209,9 +218,66 @@ async function runContract(): Promise<void> {
     await sdk.storage.upload(bucketName,'old_X/keep.txt','keep','text/plain');
     await sdk.storage.upload(bucketName,'orphan.txt','old','text/plain');
     await sdk.storage.upload(bucketName,'orphan.txt','new','text/plain');
-    await writeFile(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,JSON.stringify({projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id}),{mode:0o600});
+    // Dedicated recovery table; preserve the exact restored tenant fixtures.
+    const replayTable = `realtime_contract_${run}`;
+    await json('/api/database/tables',201,'POST',{name:replayTable,columns},scopeA);
+    await json('/api/security/policies',201,'POST',{name:'Realtime recovery fixture policy',resourceType:'table',resource:replayTable,operation:'*',condition:'true'},scopeA);
+    await json(`/api/database/tables/${replayTable}/rows`,201,'POST',{id:'replay-before-restart',tenant:'A'},scopeA);
+    const unchangedA=await json(`/api/database/tables/${table}/rows`,200,'GET',undefined,scopeA);
+    const unchangedB=await json(`/api/database/tables/${table}/rows`,200,'GET',undefined,scopeB);
+    assert.deepEqual(unchangedA.rows.map((row:any)=>row.tenant),['A']);
+    assert.deepEqual(unchangedB.rows.map((row:any)=>row.tenant),['B']);
+    // Exercise the actual hosting upload route with a disposable deployment.
+    const hostingSite=await json('/api/hosting/sites',201,'POST',{name:'Hosting upload contract',slug:`hosting-upload-${run}`},scopeA);
+    const hostingDeployment=await json(`/api/hosting/sites/${hostingSite.id}/deployments/start`,201,'POST',undefined,scopeA);
+    const uploadRoute=`/api/hosting/sites/${hostingSite.id}/deployments/${hostingDeployment.id}/files`;
+    const binaryHeaders={...scopeA,'content-type':'application/octet-stream'};
+    const invalidBody=await json(`${uploadRoute}?path=index.html`,400,'PUT',{length:100},scopeA);
+    assert.equal(invalidBody.error.code,'INVALID_UPLOAD_BODY');
+    const repeatedPath=await expect(`${uploadRoute}?path=index.html&path=other.html`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
+    assert.equal(repeatedPath.error.code,'INVALID_UPLOAD_PATH');
+    await expect(`${uploadRoute}?path=${encodeURIComponent('../index.html')}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
+    for(const reservedPath of ['__proto__','constructor','prototype','nested/../index.html']) await expect(`${uploadRoute}?path=${encodeURIComponent(reservedPath)}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
+    const validUpload=await expect(`${uploadRoute}?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:'<!doctype html><title>Contract</title>'});
+    assert.equal(validUpload.path,'index.html');
+    assert.equal(validUpload.size,Buffer.byteLength('<!doctype html><title>Contract</title>'));
+    console.log('Hosting binary upload: malformed body and path denied, valid upload accepted: PASS');
+    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
+
+  // Use a separate disposable credential so the storage restart fixture
+  // and other tenant contracts retain their original credentials.
+  const rtKey=await json(`/api/projects/${projectA.id}/api-keys`,201,'POST',{name:'Realtime revocation proof',type:'service',environment_id:environmentA.id},scopeA);
+  // Creation returns {apiKey, fullSecretKey}; the public ID belongs to apiKey.
+  const rtKeyId=rtKey.apiKey?.id;
+  assert.ok(typeof rtKeyId==='string'&&rtKeyId.length>0,'API key creation must return apiKey.id.');
+  assert.equal(rtKey.apiKey.project_id,projectA.id);
+  assert.equal(rtKey.apiKey.environment_id,environmentA.id);
+  assert.ok(typeof rtKey.fullSecretKey==='string'&&rtKey.fullSecretKey.length>0,'API key creation must return a usable secret.');
+  const rt=new WebSocket(base.replace(/^http/,'ws')+'/realtime/v1/websocket');
+  const wait=(predicate:(m:any)=>boolean)=>new Promise<any>((resolve,reject)=>{
+    const timer=setTimeout(()=>{rt.off('message',on);reject(new Error('Realtime protocol timeout'));},10000);
+    const on=(raw:any)=>{const m=JSON.parse(raw.toString());if(predicate(m)){clearTimeout(timer);rt.off('message',on);resolve(m);}};
+    rt.on('message',on);
+  });
+  try{
+    await new Promise<void>((resolve,reject)=>{rt.once('open',resolve);rt.once('error',reject);});
+    const connected=wait(m=>m.type==='connected'&&m.payload?.connectionId);
+    rt.send(JSON.stringify({type:'connect',apiKey:rtKey.fullSecretKey,projectId:projectA.id,environmentId:environmentA.id}));
+    // A pipelined join must wait for the asynchronous credential check.
+    const joined=wait(m=>m.type==='joined'&&m.channel==='phase-five');
+    rt.send(JSON.stringify({type:'join',channel:'phase-five'}));
+    await Promise.all([connected,joined]);
+    const denied=wait(m=>m.error?.code==='AUTH_ALREADY_BOUND');
+    rt.send(JSON.stringify({type:'connect',apiKey:keyB.fullSecretKey,projectId:projectB.id,environmentId:environmentB.id}));await denied;
+    const closed=new Promise<number>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Revoked socket remained open')),15000);rt.once('close',code=>{clearTimeout(timer);resolve(code);});});
+    // A foreign organization must not be able to revoke this key.
+    await json(`/api/api-keys/${encodeURIComponent(rtKeyId)}/revoke`,404,'POST',undefined,scopeB);
+    await json(`/api/api-keys/${encodeURIComponent(rtKeyId)}/revoke`,200,'POST',undefined,scopeA);
+    assert.equal(await closed,1008);
+    console.log('Realtime production: serialized authentication, pipelined join, scope rebinding denied and live key revocation: PASS');
+  }finally{rt.terminate();}
 
   const backups = await json('/api/backups', 200, 'GET', undefined, scopeA);
   assert.ok(Array.isArray(backups), 'Production encrypted backup listing must be available when BACKUP_ENABLED=true.');

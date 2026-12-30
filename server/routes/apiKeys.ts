@@ -8,7 +8,7 @@ export const apiKeysRouter = Router();
 
 apiKeysRouter.get('/api/projects/:id/api-keys', async (req: AuthenticatedRequest, res: Response) => {
   const keys = await controlRepository.listApiKeys(req.params.id);
-  res.json(keys);
+  res.json(keys.map(({ key_hash: _digest, ...key }) => key));
 });
 
 apiKeysRouter.post('/api/projects/:id/api-keys', async (req: AuthenticatedRequest, res: Response) => {
@@ -30,7 +30,7 @@ apiKeysRouter.post('/api/projects/:id/api-keys', async (req: AuthenticatedReques
 
   // Return the full secret key ONCE in response
   res.status(201).json({
-    apiKey,
+    apiKey: (({ key_hash: _digest, ...key }) => key)(apiKey),
     fullSecretKey,
     notice: 'Guarde esta chave em local seguro. Ela não será exibida novamente.',
   });

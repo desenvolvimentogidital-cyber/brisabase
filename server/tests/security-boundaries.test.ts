@@ -6,6 +6,7 @@ import { ApiGateway, type ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { db } from '../db/database';
 import { classifyFunctionRoute } from '../functions/routePlane';
 import { redisClient } from '../redis';
+import { generateRandomToken, matchesOAuthState } from '../auth/cryptoUtils';
 import { storageGateway } from '../routes/realStorage';
 
 type Captured = { statusCode: number; body?: unknown; nextCalled: boolean };
@@ -47,6 +48,19 @@ async function invokeStorage(headers: Record<string, string>): Promise<Captured>
 }
 
 async function main(): Promise<void> {
+  const state = generateRandomToken(32);
+  assert.equal(matchesOAuthState(state, state), true);
+  const consumeFixture = 'oauth-consume-regression:' + generateRandomToken(16);
+  await redisClient.set(consumeFixture, { marker: 'single-use' }, 60);
+  const consumed = await Promise.all([redisClient.consume<{ marker: string }>(consumeFixture), redisClient.consume<{ marker: string }>(consumeFixture)]);
+  assert.equal(consumed.filter(value => value?.marker === 'single-use').length, 1, 'OAuth state must be consumed exactly once');
+  assert.equal(await redisClient.consume(consumeFixture), null, 'Consumed OAuth state must not be reusable');
+  const different = (state[0] === 'a' ? 'b' : 'a') + state.slice(1);
+  assert.equal(matchesOAuthState(state, different), false);
+  for (const invalid of ['', state.slice(1), state + 'a', [state], { state }, null, undefined, 42, 'g'.repeat(64)]) {
+    assert.equal(matchesOAuthState(invalid, state), false, 'Malformed OAuth state must be rejected');
+    assert.equal(matchesOAuthState(state, invalid), false, 'Malformed OAuth cookie state must be rejected');
+  }
   assert.equal(roleAllows('owner', 'admin'), true);
   assert.equal(roleAllows('admin', 'billing'), true);
   assert.equal(roleAllows('developer', 'write'), true);
@@ -91,6 +105,27 @@ async function main(): Promise<void> {
   const targetEnvironment = db.getEnvironmentsByProject(targetProjectId).find((environment) => environment.type === 'production');
   assert.ok(sourceEnvironment && targetEnvironment, 'The isolated fixture must include production environments for both projects.');
   const serviceKey = db.createApiKey(sourceProjectId, { name: 'scope-regression', type: 'service', environment_id: sourceEnvironment.id });
+  const identity = db.resolveProjectPrincipal(serviceKey.fullSecretKey);
+  assert.ok(identity, 'Valid service credential must resolve its authorization identity');
+  assert.equal(identity.project_id, sourceProjectId);
+  assert.equal(identity.environment_id, sourceEnvironment.id);
+  assert.equal(Object.hasOwn(identity, 'key_hash'), false, 'Authorization identity must never include the credential verifier');
+  assert.equal(JSON.stringify(identity).includes(serviceKey.fullSecretKey), false, 'Authorization identity must never include the bearer credential');
+  // Returned authorization objects are independent snapshots, not mutable credential records.
+  identity.project_id = targetProjectId;
+  assert.equal(db.resolveProjectPrincipal(serviceKey.fullSecretKey)?.project_id, sourceProjectId);
+  assert.equal(db.resolveProjectPrincipal('bb_srv_invalid_regression'), undefined);
+  const disposable = db.createApiKey(sourceProjectId, { name: 'principal-lifecycle', type: 'service', environment_id: sourceEnvironment.id });
+  const project = db.getProjectById(sourceProjectId);
+  assert.ok(project);
+  const snapshot = db.exportProjectBackupState(project.organization_id, sourceProjectId, sourceEnvironment.id);
+  assert.ok(!JSON.stringify(snapshot).includes(disposable.fullSecretKey), 'Backup must never contain raw credentials');
+  assert.ok(db.revokeApiKey(disposable.apiKey.id));
+  assert.equal(db.resolveProjectPrincipal(disposable.fullSecretKey), undefined);
+  db.restoreProjectBackupState(project.organization_id, sourceProjectId, sourceEnvironment.id, snapshot);
+  assert.equal(db.resolveProjectPrincipal(disposable.fullSecretKey)?.id, disposable.apiKey.id, 'Existing backup format must restore the verifier and principal together');
+  assert.equal(db.deleteApiKey(disposable.apiKey.id), true);
+  assert.equal(db.resolveProjectPrincipal(disposable.fullSecretKey), undefined, 'Deletion must remove both records');
   const apiKeyScopeMismatch = await invokeDataPlane({
     apikey: serviceKey.fullSecretKey,
     'x-project-id': targetProjectId,

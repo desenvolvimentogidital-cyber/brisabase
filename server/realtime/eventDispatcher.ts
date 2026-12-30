@@ -1,4 +1,5 @@
-import { RealtimeCdcEvent, RealtimeServerMessage } from './types';
+import { RealtimeCdcEvent, RealtimeServerMessage, RealtimeConnection, RealtimeSubscription } from './types';
+import {EventFilterEngine} from './filters';
 import { subscriptionManager } from './subscriptionManager';
 import { RealtimeConnectionManager } from './connectionManager';
 import { RealtimePermissionEngine } from './authorization';
@@ -24,6 +25,20 @@ export class RealtimeEventDispatcher {
 
     let dispatched = 0;
     for (const { subscription, connection } of matches) {
+      if(subscription.durable)continue;
+      const message=this.buildMessage(event,subscription,connection);
+      if(!message)continue;
+
+      if (this.connectionManager.sendToConnection(connection, message)) {
+        dispatched += 1;
+        channelManager.incrementEventCount(subscription.projectId, subscription.environmentId, subscription.channel);
+      }
+    }
+
+    return dispatched;
+  }
+  public buildMessage(event:RealtimeCdcEvent,subscription:RealtimeSubscription,connection:RealtimeConnection):RealtimeServerMessage|null{
+    if(subscription.organizationId!==event.organizationId||subscription.projectId!==event.projectId||subscription.environmentId!==event.environmentId||!connection.channels.has(subscription.channel)||!EventFilterEngine.matches(subscription,event))return null;
       // Authorization check (re-verify at dispatch time)
       const auth = RealtimePermissionEngine.canReceive(subscription.authorization || {
         organizationId: subscription.organizationId,
@@ -38,7 +53,7 @@ export class RealtimeEventDispatcher {
 
       if (!auth.allowed) {
         logger.warn(`Realtime dispatch denied: ${auth.reason}`);
-        continue;
+        return null;
       }
 
       // Realtime is a read surface: a CDC event must never reveal a row that the
@@ -56,14 +71,15 @@ export class RealtimeEventDispatcher {
       const rls = securityEngine.evaluate({ ...securityContext, role: securityContext.role === 'anon' ? 'anonymous' : securityContext.role }, 'table', event.table, 'SELECT', row);
       if (!rls.allowed) {
         logger.warn(`Realtime RLS dispatch denied for ${event.table}.`);
-        continue;
+        return null;
       }
 
       // Sanitize payload (remove sensitive fields)
       const sanitizedNew = RealtimePermissionEngine.sanitizeRecord(event.new);
-      const sanitizedOld = RealtimePermissionEngine.sanitizeRecord(event.old);
+      const oldAllowed=!event.old||securityEngine.evaluate({...securityContext,role:securityContext.role==='anon'?'anonymous':securityContext.role},'table',event.table,'SELECT',event.old).allowed;
+      const sanitizedOld = oldAllowed?RealtimePermissionEngine.sanitizeRecord(event.old):null;
 
-      const message: RealtimeServerMessage = {
+      return {
         type: 'event',
         channel: subscription.channel,
         event: event.operation,
@@ -88,12 +104,5 @@ export class RealtimeEventDispatcher {
         },
       };
 
-      if (this.connectionManager.sendToConnection(connection, message)) {
-        dispatched += 1;
-        channelManager.incrementEventCount(subscription.projectId, subscription.environmentId, subscription.channel);
-      }
-    }
-
-    return dispatched;
   }
 }

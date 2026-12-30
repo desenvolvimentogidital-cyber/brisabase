@@ -87,7 +87,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
   const apiKey = (req.headers.apikey as string) || (req.headers['x-apikey'] as string);
   try {
     if (apiKey) {
-      const key = config.testMode ? db.findApiKeyByRawKey(apiKey) : await controlRepository.findApiKeyByRawKey(apiKey);
+      const key = config.testMode ? db.resolveProjectPrincipal(apiKey) : await controlRepository.resolveProjectPrincipal(apiKey);
       if (!key) throw new Error('Invalid API key.');
       const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
       if (!project) throw new Error('API key project was not found.');

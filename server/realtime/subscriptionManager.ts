@@ -29,6 +29,7 @@ export class RealtimeSubscriptionManager {
     for (const sub of this.subscriptions.values()) {
       // 1. Strict Project & Environment isolation
       if (
+        sub.organizationId !== event.organizationId ||
         sub.projectId !== event.projectId ||
         sub.environmentId !== event.environmentId
       ) {
