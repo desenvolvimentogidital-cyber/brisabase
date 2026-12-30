@@ -254,7 +254,7 @@ services:
       timeout: 5s
       retries: 20
       start_period: 15s
-    networks: [backend, functions-plane]
+    networks: [backend, functions-plane, public-edge]
 
   reverse-proxy:
     image: ${CADDY_IMAGE:?Set CADDY_IMAGE to an immutable digest-pinned image}
@@ -275,7 +275,7 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [backend]
+    networks: [public-edge]
 
 networks:
   backend:
@@ -283,6 +283,8 @@ networks:
   functions-plane:
     driver: bridge
     internal: true
+  public-edge:
+    driver: bridge
 
 volumes:
   postgres_data:
