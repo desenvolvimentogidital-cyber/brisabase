@@ -17,6 +17,7 @@ import { functionEngine } from '../functions/functionEngine';
 import { securityEngine } from '../security/securityEngine';
 import { observability } from '../observability';
 import { decryptAndVerify, encryptBackup } from './encryption';
+import { assertBackupArtifactScope, sameBackupScope, MAX_BACKUP_CHAIN } from './artifactScope';
 import { BackupArtifact, BackupComponent, BackupContext, BackupManifest, BackupPayload, BackupRecord, BackupRetentionPolicy, BackupSchedule, BackupType, RestoreOptions, RestorePreview } from './types';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -136,10 +137,19 @@ export class BackupEngine {
     if (!content) throw new Error('Backup artifact is missing from backup storage.');
     return JSON.parse(content.toString('utf8')) as BackupArtifact;
   }
-  private async payload(id: string, visited = new Set<string>()): Promise<BackupPayload> {
-    if (visited.has(id)) throw new Error('Backup chain cycle detected.'); visited.add(id); const parsed = JSON.parse(decryptAndVerify(await this.artifact(id))) as BackupPayload;
+  private async payload(id: string, expected: Pick<BackupContext, 'organizationId' | 'projectId' | 'environmentId'>, visited = new Set<string>()): Promise<BackupPayload> {
+    if (!/^bak_[a-f0-9]{20}$/.test(id)) throw new Error('Invalid backup identifier.');
+    if (visited.has(id)) throw new Error('Backup chain cycle detected.');
+    if (visited.size >= MAX_BACKUP_CHAIN) throw new Error('Backup chain length exceeds the recovery limit.');
+    visited.add(id);
+    const record = await this.getRecord(id);
+    if (!record || !sameBackupScope(record, expected)) throw new Error('Backup not found in the requested scope.');
+    const artifact = await this.artifact(id);
+    const parsed = JSON.parse(decryptAndVerify(artifact)) as BackupPayload;
+    assertBackupArtifactScope(record, artifact, parsed, expected);
     if (!parsed.baseBackupId) return parsed;
-    const base = await this.payload(parsed.baseBackupId, visited); return { ...parsed, components: { ...base.components, ...parsed.components } };
+    const base = await this.payload(parsed.baseBackupId, expected, visited);
+    return { ...parsed, components: { ...base.components, ...parsed.components } };
   }
 
   /** Runs pg_dump against the real PostgreSQL database for the project schema. */
@@ -340,7 +350,7 @@ export class BackupEngine {
     let selected = current;
     let baseBackupId: string | undefined;
     if (base) {
-      const baseline = await this.payload(base.id);
+      const baseline = await this.payload(base.id, ctx);
       selected = {};
       for (const [name, value] of Object.entries(current) as Array<[BackupComponent, unknown]>) {
         if (JSON.stringify(value) !== JSON.stringify(baseline.components[name])) selected[name] = value;
@@ -421,7 +431,7 @@ export class BackupEngine {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
     try {
-      const payload = await this.payload(id);
+      const payload = await this.payload(id, ctx);
       // Verify the manifest checksums against the actual payload.
       if (payload.manifest.database) {
         const dbComponent = payload.components.database as { checksum: string } | undefined;
@@ -448,7 +458,7 @@ export class BackupEngine {
     if (!config.testMode && (options.tableName || options.bucketName || options.functionId)) throw new Error('Partial restore by table, bucket, or function is not implemented. Restore a supported full component instead.');
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
-    const payload = await this.payload(id);
+    const payload = await this.payload(id, ctx);
     const available = Object.keys(payload.components) as BackupComponent[];
     const components = options.components?.length
       ? options.components.filter((component) => available.includes(component))
@@ -472,18 +482,20 @@ export class BackupEngine {
     this.assertManage(ctx);
     const restoreKey = scopeKey(ctx);
     if (this.activeRestores.has(restoreKey)) throw new Error('A restore is already in progress for this project environment.');
-    const preview = await this.previewRestore(ctx, id, options);
-    if (options.dryRun) return preview;
+    if (options.dryRun) return this.previewRestore(ctx, id, options);
     // Restore requires explicit confirmation to prevent accidental overwrites.
     // Test mode is exempt because tests explicitly exercise restore flows.
     if (!config.testMode && !options.confirm) throw new Error('Restore requires explicit confirmation. Set confirm=true to proceed.');
-    const record = await this.getRecord(id);
-    if (!record) throw new Error('Backup not found.');
+    // Reserve before the first asynchronous operation; release even when preview or catalog write fails.
     this.activeRestores.add(restoreKey);
-    record.status = 'restoring';
-    await this.saveRecord(record);
     try {
-      const payload = await this.payload(id);
+      const preview = await this.previewRestore(ctx, id, options);
+      const record = await this.getRecord(id);
+      if (!record || !sameBackupScope(record, ctx)) throw new Error('Backup not found.');
+      record.status = 'restoring';
+      await this.saveRecord(record);
+      try {
+      const payload = await this.payload(id, ctx);
       const components = preview.components;
       if (components.includes('database') && payload.components.database) {
         const dbComponent = payload.components.database as { dump: string; schema: string; nativeScopeGuard?:boolean };
@@ -512,6 +524,7 @@ export class BackupEngine {
       await this.audit(ctx, 'restore.failed', id, { reason: error.message });
       observability.metric('backup.restore_failed', 1, 'counter', {}, { ...ctx, service: 'backup' });
       throw error;
+      }
     } finally {
       this.activeRestores.delete(restoreKey);
     }
@@ -528,6 +541,7 @@ export class BackupEngine {
 
   public async deleteBackup(ctx: BackupContext, id: string): Promise<boolean> {
     this.assertManage(ctx);
+    if (this.activeRestores.has(scopeKey(ctx))) throw new Error('A restore is already in progress for this project environment.');
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) return false;
     if ((await this.listBackupsAsync(ctx)).some((item) => item.baseBackupId === id)) throw new Error('Backup is a base for an incremental chain and cannot be deleted.');

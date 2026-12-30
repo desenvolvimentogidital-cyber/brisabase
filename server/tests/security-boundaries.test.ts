@@ -10,6 +10,8 @@ import { generateRandomToken, matchesOAuthState } from '../auth/cryptoUtils';
 import { storageGateway } from '../routes/realStorage';
 import { resolveExecutorRpcCallback } from '../functions/rpcCallback';
 import { copyRawUploadBody } from '../storage/rawUploadBody';
+import { assertBackupArtifactScope } from '../backup/artifactScope';
+import type { BackupArtifact, BackupPayload, BackupRecord } from '../backup/types';
 
 type Captured = { statusCode: number; body?: unknown; nextCalled: boolean };
 
@@ -78,6 +80,16 @@ async function main(): Promise<void> {
   ]) {
     assert.throws(() => resolveExecutorRpcCallback(invalid, origin));
   }
+  const scope = { organizationId: 'org-a', projectId: 'proj-a', environmentId: 'env-a' };
+  const record = { ...scope, id: 'bak_' + 'a'.repeat(20), checksum: 'fixture', encryption: 'aes-256-gcm' } as BackupRecord;
+  const artifact = { record: { ...record }, payloadChecksum: 'fixture' } as BackupArtifact;
+  const payload = { scope: { ...scope }, schemaVersion: '2.0', manifest: { schemaVersion: '2.0', backupId: record.id, organization: scope.organizationId, project: scope.projectId, environment: scope.environmentId } } as BackupPayload;
+  assert.doesNotThrow(() => assertBackupArtifactScope(record, artifact, payload, scope));
+  assert.throws(() => assertBackupArtifactScope(record, artifact, payload, { ...scope, projectId: 'proj-b' }));
+  assert.throws(() => assertBackupArtifactScope(record, { ...artifact, record: { ...record, id: 'bak_' + 'b'.repeat(20) } }, payload, scope));
+  assert.throws(() => assertBackupArtifactScope(record, artifact, { ...payload, baseBackupId: 'bak_' + 'b'.repeat(20) }, scope));
+  assert.throws(() => assertBackupArtifactScope(record, artifact, { ...payload, scope: { ...scope, environmentId: 'env-b' } }, scope));
+  assert.throws(() => assertBackupArtifactScope(record, { ...artifact, payloadChecksum: 'different' }, payload, scope));
   const state = generateRandomToken(32);
   assert.equal(matchesOAuthState(state, state), true);
   const consumeFixture = 'oauth-consume-regression:' + generateRandomToken(16);

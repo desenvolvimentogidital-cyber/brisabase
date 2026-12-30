@@ -38,12 +38,15 @@ function error(res: any, status: number, code: string, message: string) {
 
 functionExecutorRpcRouter.post('/internal/functions/rpc/:sessionId', async (req, res) => {
   if (!executorAuthorized(req)) return error(res, 401, 'FUNCTION_EXECUTOR_UNAUTHORIZED', 'Executor authentication failed.');
+  // Keep compatibility with older executors; new executors use a fixed destination.
+  const sessionId: unknown = req.params.sessionId === 'invoke' ? req.body?.sessionId : req.params.sessionId;
+  if (typeof sessionId !== 'string' || !/^frpc_[a-f0-9]{32}$/.test(sessionId)) return error(res, 400, 'FUNCTION_RPC_SESSION_INVALID', 'Function RPC session is invalid.');
   const capability = String(req.headers['x-function-rpc-token'] || '');
   const action = String(req.body?.action || '');
   if (!capability) return error(res, 401, 'FUNCTION_RPC_CAPABILITY_REQUIRED', 'Function RPC capability is required.');
   if (!ALLOWED_ACTIONS.has(action)) return error(res, 403, 'FUNCTION_RPC_ACTION_FORBIDDEN', 'Function RPC action is not allowed.');
   try {
-    const data = await runtimeRpcRegistry.invoke(req.params.sessionId, capability, action, req.body?.args);
+    const data = await runtimeRpcRegistry.invoke(sessionId, capability, action, req.body?.args);
     return res.json({ data });
   } catch (cause: any) {
     const code = cause?.code || 'FUNCTION_RPC_FAILED';

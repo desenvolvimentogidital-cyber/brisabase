@@ -45,8 +45,9 @@ function childPath(): string {
   return process.env.FUNCTIONS_EXECUTOR_CHILD_PATH || path.join(process.cwd(), 'dist', 'server', 'functions-executor-child.cjs');
 }
 
-async function rpc(callback: URL, capability: string, action: string, args: unknown): Promise<unknown> {
-  const response = await fetch(callback, {
+async function rpc(sessionId: string, capability: string, action: string, args: unknown): Promise<unknown> {
+  // The network destination is configuration-only; session data travels in the body.
+  const response = await fetch(new URL('/internal/functions/rpc/invoke', API_ORIGIN), {
     method: 'POST',
     redirect: 'error',
     headers: {
@@ -54,7 +55,7 @@ async function rpc(callback: URL, capability: string, action: string, args: unkn
       'X-Function-RPC-Token': capability,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ action, args }),
+    body: JSON.stringify({ sessionId, action, args }),
     signal: AbortSignal.timeout(10_000),
   });
   const payload = await response.json().catch(() => null) as any;
@@ -67,7 +68,7 @@ async function execute(body: any): Promise<ExecutorEnvelope> {
   if (!source || Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) throw Object.assign(new Error('Function source is empty or exceeds the 256 KB limit.'), { status: 400 });
   const timeoutMs = Math.min(Math.max(Number(body?.limits?.timeoutMs || 30_000), 1_000), 60_000);
   const memoryMb = Math.min(Math.max(Number(body?.limits?.memoryMb || 256), 128), 1024);
-  const callback = resolveExecutorRpcCallback(body?.rpc?.url, API_ORIGIN);
+  const sessionId = resolveExecutorRpcCallback(body?.rpc?.url, API_ORIGIN).pathname.split('/').pop()!;
   const capability = String(body?.rpc?.token || '');
   if (Buffer.byteLength(capability, 'utf8') < 32) throw Object.assign(new Error('Function RPC capability is invalid.'), { status: 400 });
 
@@ -104,7 +105,7 @@ async function execute(body: any): Promise<ExecutorEnvelope> {
 
     child.on('message', (message: any) => {
       if (message?.type === 'rpc') {
-        void rpc(callback, capability, String(message.action || ''), message.args)
+        void rpc(sessionId, capability, String(message.action || ''), message.args)
           .then((data) => child.connected && child.send({ type: 'rpc_result', id: message.id, data }))
           .catch((error) => child.connected && child.send({ type: 'rpc_result', id: message.id, error: error instanceof Error ? error.message : String(error) }));
         return;
