@@ -9,6 +9,7 @@ import { realStorageEngine, hostingStorageContext } from '../storage/realStorage
 import type { PoolClient } from 'pg';
 import { StorageOpContext } from '../storage/types';
 import { config } from '../config';
+import { redisClient } from '../redis';
 
 export type HostingContext = {
   organizationId: string;
@@ -34,6 +35,11 @@ const MAX_FILES = 500;
 const MAX_DEPLOY_BYTES = 25 * 1024 * 1024;
 const MAX_RETAINED_DEPLOYMENTS = 20;
 const MAX_PENDING_DEPLOYMENTS = 5;
+const PREVIEW_TTL_SECONDS=300;
+type PreviewGrant={organizationId:string;projectId:string;environmentId:string;siteId:string;deploymentId:string;expiresAt:number};
+function previewGrantKey(ticket:string):string{
+  return 'hosting:preview:v1:'+crypto.createHash('sha256').update(ticket,'utf8').digest('hex');
+}
 
 function id(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -531,8 +537,26 @@ export class HostingEngine {
     return this.resolveDeployment(current,current.active_deployment_id,requestedPath);
   }
 
-  public async resolvePreview(projectId:string,environmentId:string,siteSlug:string,deploymentId:string,requestedPath:string){
-    const current=(await postgres.query<any>(`SELECT s.* FROM hosting_sites s WHERE s.project_id=$1 AND s.environment_id=$2 AND s.slug=$3 AND s.status='active'`,[projectId,environmentId,siteSlug]))[0]; if(!current)return null;
+  public async issuePreview(ctx:HostingContext,siteId:string,deploymentId:string){
+    this.assertManage(ctx);
+    if(!config.hosting.enabled)throw new Error('Hosting is disabled.');
+    const current=await this.scopedSite(ctx,siteId);
+    if(!current||current.status!=='active')throw new Error('Hosting site not found.');
+    const release=(await postgres.query<any>("SELECT id FROM hosting_deployments WHERE id=$1 AND site_id=$2 AND organization_id=$3 AND project_id=$4 AND environment_id=$5 AND status IN ('ready','active','superseded')",[deploymentId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId]))[0];
+    if(!release)throw new Error('Hosting deployment not found.');
+    const ticket=crypto.randomBytes(32).toString('hex');
+    const expiresAt=Date.now()+PREVIEW_TTL_SECONDS*1000;
+    const grant:PreviewGrant={organizationId:ctx.organizationId,projectId:ctx.projectId,environmentId:ctx.environmentId,siteId,deploymentId,expiresAt};
+    await redisClient.set(previewGrantKey(ticket),grant,PREVIEW_TTL_SECONDS);
+    return {path:'/hosting/v1/'+[ctx.projectId,ctx.environmentId,current.slug].map(encodeURIComponent).join('/')+'/_deploy/'+encodeURIComponent(deploymentId)+'/'+ticket+'/',expiresAt:new Date(expiresAt).toISOString()};
+  }
+
+  public async resolvePreview(projectId:string,environmentId:string,siteSlug:string,deploymentId:string,ticket:string,requestedPath:string){
+    if(!config.hosting.enabled||typeof ticket!=='string'||!/^[a-f0-9]{64}$/.test(ticket))return null;
+    const grant=await redisClient.get<PreviewGrant>(previewGrantKey(ticket));
+    if(!grant||grant.expiresAt<=Date.now()||grant.projectId!==projectId||grant.environmentId!==environmentId||grant.deploymentId!==deploymentId)return null;
+    const current=(await postgres.query<any>("SELECT s.* FROM hosting_sites s WHERE s.project_id=$1 AND s.environment_id=$2 AND s.slug=$3 AND s.status='active' AND s.organization_id=$4 AND s.id=$5",[projectId,environmentId,siteSlug,grant.organizationId,grant.siteId]))[0];
+    if(!current)return null;
     return this.resolveDeployment(current,deploymentId,requestedPath);
   }
 

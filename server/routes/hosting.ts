@@ -16,6 +16,44 @@ function context(req: any): HostingContext {
 }
 function fail(res:any,error:any){ const detail=error?.message||'Hosting operation failed.'; const status=/not found/i.test(detail)?404:/already|unique|duplicate|cannot be pruned/i.test(detail)?409:/requires|required|invalid|exceeds|at most|disabled|verification/i.test(detail)?400:500; const message=status>=500&&process.env.NODE_ENV==='production'?'Hosting operation failed.':detail; return res.status(status).json({error:{code:status===404?'HOSTING_NOT_FOUND':status===409?'HOSTING_CONFLICT':'HOSTING_ERROR',message}}); }
 
+// Shared Redis window: Caddy's authorization endpoint must not allow
+// unlimited authentication attempts across API replicas.
+const ASK_WINDOW_MS=60_000;
+class HostingAskStore implements Store {
+  readonly localKeys=false;
+  constructor(readonly prefix='rate:hosting:tls-ask:v1:'){}
+  async increment(key:string){return redisClient.incrementHttpWindow(this.prefix+key,ASK_WINDOW_MS);}
+  async decrement(key:string){await redisClient.decrementHttpWindow(this.prefix+key);}
+  async resetKey(key:string){await redisClient.del(this.prefix+key);}
+}
+const hostingAskLimit=rateLimit({
+  windowMs:ASK_WINDOW_MS,
+  limit:120,
+  ipv6Subnet:56,
+  standardHeaders:'draft-8',
+  legacyHeaders:false,
+  passOnStoreError:false,
+  store:new HostingAskStore(),
+  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many certificate authorization attempts.'}},
+});
+
+const hostingPruneLimit=rateLimit({
+  windowMs:ASK_WINDOW_MS,limit:30,ipv6Subnet:56,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
+  store:new HostingAskStore('rate:hosting:prune:v1:'),
+  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many hosting cleanup requests.'}},
+});
+
+const hostingPreviewIssueLimit=rateLimit({
+  windowMs:ASK_WINDOW_MS,limit:30,ipv6Subnet:56,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
+  store:new HostingAskStore('rate:hosting:preview-issue:v1:'),
+  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many preview grants.'}},
+});
+const hostingPreviewReadLimit=rateLimit({
+  windowMs:ASK_WINDOW_MS,limit:600,ipv6Subnet:56,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
+  store:new HostingAskStore('rate:hosting:preview-read:v1:'),
+  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many preview requests.'}},
+});
+
 // A shared-origin built-in site must never gain the panel's browser origin.
 // Do not combine allow-scripts with allow-same-origin on these documents.
 function serve(res:any,value:any,builtInBase?:string,preview=false){
@@ -57,17 +95,25 @@ hostingPublicRouter.get('/hosting/v1/:projectId/:environmentId/:siteSlug',(req,r
   res.setHeader('Cache-Control','no-store');
   return res.redirect(308,prefix);
 });
-hostingPublicRouter.get('/hosting/v1/:projectId/:environmentId/:siteSlug/_deploy/:deploymentId/*',async(req,res)=>{
+// Private previews are mounted before the public SPA fallback.
+function denyPreview(res:any){return res.status(404).setHeader('Cache-Control','no-store').type('text/plain').send('Not found.');}
+hostingPublicRouter.get('/hosting/v1/:projectId/:environmentId/:siteSlug/_deploy/:deploymentId/:ticket/*',hostingPreviewReadLimit,async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('Referrer-Policy','no-referrer');
   try{
-    const value=await hostingEngine.resolvePreview(req.params.projectId,req.params.environmentId,req.params.siteSlug,req.params.deploymentId,String((req.params as any)[0]||'index.html'));
-    if(!value)return res.status(404).type('text/plain').send('Not found.');
-    const prefix=builtInPrefix(req.params.projectId,req.params.environmentId,req.params.siteSlug)+'_deploy/'+encodeURIComponent(req.params.deploymentId)+'/';
+    const ticket=req.params.ticket;
+    if(typeof ticket!=='string'||!/^[a-f0-9]{64}$/.test(ticket))return denyPreview(res);
+    const value=await hostingEngine.resolvePreview(req.params.projectId,req.params.environmentId,req.params.siteSlug,req.params.deploymentId,ticket,String((req.params as any)[0]||'index.html'));
+    if(!value)return denyPreview(res);
+    const prefix=builtInPrefix(req.params.projectId,req.params.environmentId,req.params.siteSlug)+'_deploy/'+encodeURIComponent(req.params.deploymentId)+'/'+ticket+'/';
     serve(res,value,prefix,true);return undefined;
-  }catch{return res.status(404).type('text/plain').send('Not found.');}
+  }catch{return denyPreview(res);}
 });
 hostingPublicRouter.get('/hosting/v1/:projectId/:environmentId/:siteSlug/*',async(req,res)=>{
   try{
-    const value=await hostingEngine.resolvePublic(req.params.projectId,req.params.environmentId,req.params.siteSlug,String((req.params as any)[0]||'index.html'));
+    const requested=String((req.params as any)[0]||'index.html');
+    if(requested.split('/')[0]==='_deploy')return denyPreview(res);
+    const value=await hostingEngine.resolvePublic(req.params.projectId,req.params.environmentId,req.params.siteSlug,requested);
     if(!value)return res.status(404).type('text/plain').send('Not found.');
     serve(res,value,builtInPrefix(req.params.projectId,req.params.environmentId,req.params.siteSlug));return undefined;
   }catch{return res.status(404).type('text/plain').send('Not found.');}
@@ -92,33 +138,6 @@ hostingCustomDomainRouter.use(async(req,res,next)=>{
     if(!value)return deny();
     serve(res,value);return undefined;
   }catch{return deny();}
-});
-
-// Shared Redis window: Caddy's authorization endpoint must not allow
-// unlimited authentication attempts across API replicas.
-const ASK_WINDOW_MS=60_000;
-class HostingAskStore implements Store {
-  readonly localKeys=false;
-  constructor(readonly prefix='rate:hosting:tls-ask:v1:'){}
-  async increment(key:string){return redisClient.incrementHttpWindow(this.prefix+key,ASK_WINDOW_MS);}
-  async decrement(key:string){await redisClient.decrementHttpWindow(this.prefix+key);}
-  async resetKey(key:string){await redisClient.del(this.prefix+key);}
-}
-const hostingAskLimit=rateLimit({
-  windowMs:ASK_WINDOW_MS,
-  limit:120,
-  ipv6Subnet:56,
-  standardHeaders:'draft-8',
-  legacyHeaders:false,
-  passOnStoreError:false,
-  store:new HostingAskStore(),
-  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many certificate authorization attempts.'}},
-});
-
-const hostingPruneLimit=rateLimit({
-  windowMs:ASK_WINDOW_MS,limit:30,ipv6Subnet:56,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
-  store:new HostingAskStore('rate:hosting:prune:v1:'),
-  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many hosting cleanup requests.'}},
 });
 
 function operatorAuthorized(req:any):boolean{
@@ -170,6 +189,11 @@ hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentI
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/finalize',async(req,res)=>{try{return res.json(await hostingEngine.finalizeDeployment(context(req),req.params.siteId,req.params.deploymentId,req.body?.activate!==false));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments',async(req,res)=>{try{return res.status(201).json(await hostingEngine.deploy(context(req),req.params.siteId,Array.isArray(req.body?.files)?req.body.files:[]));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/activate',async(req,res)=>{try{return res.json(await hostingEngine.activate(context(req),req.params.siteId,req.params.deploymentId));}catch(e){return fail(res,e);}});
+hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/preview',hostingPreviewIssueLimit,async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  try{return res.status(201).json(await hostingEngine.issuePreview(context(req),req.params.siteId,req.params.deploymentId));}
+  catch(e){return fail(res,e);}
+});
 hostingManagementRouter.delete('/api/hosting/sites/:siteId/deployments/:deploymentId',hostingPruneLimit,async(req,res)=>{
   try{
     const ctx=context(req);
