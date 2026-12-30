@@ -15,7 +15,7 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 | 04 Storage | EM IMPLEMENTAÇÃO | S3 compatível mantido; streaming, multipart concorrente e retomável, quotas, checksums, lifecycle, testes de objetos grandes |
 | 05 Realtime | EM IMPLEMENTAÇÃO | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
 | 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
-| 07 Segurança e backup | PENDENTE | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
+| 07 Segurança e backup | EM PREPARAÇÃO | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
 | 08 Console | PENDENTE | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
 | 09 Certificação integrada | PENDENTE | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
 | 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
@@ -334,3 +334,29 @@ HTTPS de ingresso público, WebSocket, DNS e implantação real continuam no esc
 
 - Candidato: validar o Caddyfile de produção com o binário real; executar a mesma configuração com CA interna exclusivamente no CI descartável, imagens fixadas por identidade local, porta loopback, certificado validado sem desabilitar verificação. Fixture HTTP isolada representa a decisão de autorização de domínio. Exigir HTTPS de plataforma, HTTPS de domínio autorizado, handshake negado para nomes pendentes/desconhecidos, bloqueio do ask público e de Upgrade no catch-all, remoção de cookies/autorização e marcador hosting-only. A fixture não usa credenciais reais nem altera o DNS ou banco da aplicação.
 - Limitação explícita: o teste de borda usa uma fixture upstream; a API real já tem testes separados de autorização negativa, isolamento e rate limit, mas a emissão integrada a um DNS verificado real e a revogação com certificado em cache ainda não foram demonstradas. ACME público/VPS e perda física total ficam fora desta certificação local. Não encerrar fase 06 antes dos resultados e da revisão dessas limitações.
+
+## Fase 07 — preparação e critérios de aceite
+
+Base imutável: `27ddb8b67654a5a5e1daa1cc6fd5436e644fd3b2`, branch `hardening/brisabase-cloud-phase-06`, PR 65. [Auditoria técnica](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/65#issuecomment-8225471347): sete checks verdes, manifesto 612 arquivos, zero novos alertas, 600 requisições/0 falhas, p95 958,7 ms, 88 browser. Preservar SHA e main; não mesclar PRs nem implantar sem autorização.
+
+Branch da fase: `hardening/brisabase-cloud-phase-07`; gates cumulativos mantidos, mesmas consultas CodeQL security-extended, sem supressões ou redução de limiares. Este pacote prepara governança e critérios, não certifica novos controles de segurança.
+
+### 07.1 — Inventário e triagem de segurança
+- [ ] Inventariar SARIF integral do SHA base (não apenas delta), classificar críticos/altos/médios por fluxo, alcance real, exposição e dependências; preservar evidência por SHA. Não declarar zero vulnerabilidades com base em zero novos alertas. Priorizar críticos e altos comprovados, incluindo achados históricos em Storage e executor. Corrigir causa e adicionar regressões; exceções apenas justificadas e aprovadas.
+- [ ] Revisar dependências npm integral/produção, SBOM, ações e digests de imagens; verificar segredos em logs/artefatos/configuração e permissões de runtime; produzir inventário de ameaças e controles. Não usar credenciais reais nos testes.
+
+### 07.2 — Backup independente e integridade
+- [ ] Auditar catálogo e artefato (escopo, assinatura, checksums, criptografia autenticada, limites de tamanho, retenção, concorrência e cadeia incremental); rejeitar corrupção, troca de escopo e chave errada sem mutar dados. Verificar comportamento de rotação e restauração de chaves.
+- [ ] Separar destino e credenciais de backup do Storage ativo, com opção de exportação/segunda cópia criptografada sob controle do operador. Hoje o bucket de backup usa mesmo endpoint e identidade S3 do runtime; não equivale a outro domínio de falha. Provar em ambiente descartável com destino independente, indisponibilidade do primário e recuperação da cópia. Nenhum serviço externo contratado; definir mídia/host real na fase 10.
+
+### 07.3 — Recuperação real de banco e objetos
+- [ ] Executar drill PostgreSQL + RustFS com dados sintéticos, objetos/checksums, políticas e isolamento de escopo; incluir perda simulada do primário em ambiente descartável e restauração em destino limpo. Medir RPO/RTO observados e publicar evidências (metas iniciais propostas: RPO <=24h, RTO <=60min para o fixture; não garantias de produção).
+- [ ] Revisar certificação de restore: atualmente flag + registro de drill aprovado, com fixture local; vincular evidência ao provedor/versão/escopo e validade, negar restore sem confirmação e sem certificação válida, tratar falha parcial, exclusão concorrente e restauração simultânea. Testar com papéis PostgreSQL separados e credenciais mínimas; não sobrescrever dados reais.
+- [ ] Auditar recuperação de artefatos de Hosting e de chaves, consistência de referências e rollback; validar limites do backup em memória e estratégia de PITR sem depender de serviço pago. Não prometer PITR real até prova de WAL e restauração no alvo escolhido.
+
+### 07.4 — Perímetro, credenciais e privacidade
+- [ ] Verificar exposição de portas e ausência de Docker socket no plano público; política de rede/ingress, acesso administrativo e firewall (teste descartável antes de qualquer configuração de VPS). Segredos distintos, rotação/revogação, mínimo privilégio, redaction e auditoria de ações sensíveis.
+- [ ] Revisar autorização de domínio/preview, isolamento de projetos, acesso a backup, rate limits e falhas Redis; testar acesso negativo, evitar regressão da fase 06. DNS/ACME real, revalidação DNS, revogação com certificado em cache e firewall do servidor serão validados na fase operacional; registrar o que puder ser provado localmente.
+
+### 07.5 — Auditoria e encerramento
+- [ ] Todos os checks obrigatórios verdes no mesmo SHA, sem novos alertas e com tratamento documentado dos achados preexistentes relevantes. Evidências de restore independente e isolamento, RPO/RTO observados, manifesto atualizado, runbook de recuperação e lista de limitações. Não avançar fase 08 automaticamente. Certificação integrada na 09; validação VPS, capacidade e recuperação física real na 10; migração somente após autorização e requisitos atendidos.
