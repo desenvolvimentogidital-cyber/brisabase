@@ -43,12 +43,17 @@ function scrubSingleQuotedStrings(sql: string): string {
   return output;
 }
 
+/** The lexical gate handles standard SQL strings, not escape-string syntax. */
+export function assertScopedSqlInput(value: string): void {
+  if (typeof value !== 'string' || value.length > 262144 || value.includes('\u0000') || value.includes('\\')) throw new Error('SQL exceeds the scoped editor input format.');
+}
+
 function normalizeSingleStatement(sql: string): { sql: string; scrubbed: string } {
   let normalized = String(sql || '').trim();
   if (!normalized) throw new Error('SQL statement is required.');
   // The lexical gate models standard quoted SQL, not PostgreSQL escape-string
   // or Unicode-escape syntax. Reject those forms before scanning.
-  if (normalized.length > 262144 || normalized.includes('\u0000') || normalized.includes('\\')) throw new Error('SQL exceeds the scoped editor input format.');
+  assertScopedSqlInput(normalized);
 
   let scrubbed = scrubSingleQuotedStrings(normalized);
   if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('SQL comments are not accepted in the scoped editor.');
@@ -128,6 +133,7 @@ export function prepareScopedSql(sql: string): ScopedSqlStatement {
 export function validateScopedFunctionBody(body: string): string {
   const normalized = String(body || '').trim();
   if (!normalized) throw new Error('Function body is required.');
+  assertScopedSqlInput(normalized);
   const scrubbed = scrubSingleQuotedStrings(normalized);
   if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or Schema-qualified relations are not permitted.');
   if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('Function body comments are not accepted by the scoped Functions editor.');

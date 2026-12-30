@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { prepareScopedSql, validateScopedFunctionBody } from '../db/scopedSql';
+import { prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput } from '../db/scopedSql';
 
 function expectReject(sql: string, pattern: RegExp): void {
   assert.throws(() => prepareScopedSql(sql), pattern);
@@ -87,3 +87,9 @@ assert.throws(() => validateScopedFunctionBody('BEGIN UPDATE other_schema.notes 
 console.log('✓ dynamic, system-schema, physical-schema, sequence and cross-schema function access are blocked');
 
 console.log('SCOPED SQL SAFETY PASS');
+
+assert.doesNotThrow(() => assertScopedSqlInput("'normal literal'"));
+assert.throws(() => assertScopedSqlInput('a'.repeat(262145)), /input format/);
+assert.throws(() => assertScopedSqlInput(String.fromCharCode(0)), /input format/);
+assert.throws(() => assertScopedSqlInput(String.fromCharCode(92)), /input format/);
+assert.throws(() => validateScopedFunctionBody('BEGIN RETURN '+String.fromCharCode(92)+'; END;'), /input format/);

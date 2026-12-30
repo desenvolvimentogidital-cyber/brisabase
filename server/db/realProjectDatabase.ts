@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { postgres } from './postgres';
 import type { PoolClient } from 'pg';
 import { ColumnDef, DbIndexDef, DbRelationshipDef, DbSchemaDef, TableDef } from './projectDatabase';
-import { prepareScopedSql, validateScopedFunctionBody } from './scopedSql';
+import { prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput } from './scopedSql';
 import { migrateLegacyProjectMigrationHistory } from './legacy-compat.cjs';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
@@ -48,6 +48,7 @@ function typeFromPg(type: string): ColumnDef['type'] {
 function safeDefault(value: string | undefined, type: ColumnDef['type'], primary: boolean): string {
   if (!value && primary && type === 'uuid') return ' DEFAULT gen_random_uuid()';
   if (!value) return '';
+  assertScopedSqlInput(value);
   const normalized = value.trim();
   if (/^(?:now\(\)|gen_random_uuid\(\)|true|false|null|-?\d+(?:\.\d+)?|'(?:''|[^'])*')$/i.test(normalized)) return ` DEFAULT ${normalized}`;
   throw new Error('Unsupported column default expression.');

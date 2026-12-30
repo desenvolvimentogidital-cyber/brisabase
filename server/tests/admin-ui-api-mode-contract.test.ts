@@ -266,7 +266,11 @@ async function main(): Promise<void> {
     ];
     for (const relative of avatarSources) {
       const source = readFileSync(path.resolve(__dirname, relative), 'utf-8');
-      assert.ok(!source.toLowerCase().includes('images.unsplash.com'), `${relative} must not load a third-party avatar.`);
+      // Inspect actual URL authorities, not substring matches in arbitrary text.
+      for (const match of source.matchAll(/https?:\/\/[^\s"'\x60<>/?#]+/gi)) {
+        const authority = new URL(match[0]);
+        assert.notEqual(authority.hostname.toLowerCase().replace(/\.$/, ''), 'images.unsplash.com', `${relative} must not load a third-party avatar.`);
+      }
     }
   });
 

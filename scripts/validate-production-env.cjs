@@ -239,4 +239,6 @@ if (mode === 'managed') {
 }
 
 if (failures.length) { console.error('[BRISABASE CONFIGURATION ERROR]'); for (const failure of failures) console.error(`- ${failure}`); process.exit(1); }
-console.log('[BRISABASE] production environment validation passed.');
+// Emit only fixed labels, never an interpolated environment value.
+if (mode === 'managed') console.log('[BRISABASE] production environment validation passed (managed).');
+else console.log('[BRISABASE] production environment validation passed (self-hosted).');
