@@ -15,9 +15,18 @@ const backup = adapter('brisabase-backups');
 const outside = adapter('other-project');
 const payload = Buffer.from('BrisaBase disposable S3 qualification');
 async function main() {
+  if(process.env.BRISABASE_S3_TEST_UNAVAILABLE==='true'){
+    // Both operations must reject rather than silently report success or
+    // substitute empty data. The caller has stopped only its CI container.
+    await assert.rejects(()=>app.getObject('qualification/persistent'));
+    await assert.rejects(()=>app.putObject('qualification/unavailable-write',payload,'text/plain'));
+    console.log('RustFS unavailable: read and write failed closed: PASS');
+    return;
+  }
   if (process.env.BRISABASE_S3_TEST_AFTER_RESTART === 'true') {
     assert.deepEqual(await app.getObject('qualification/persistent'), payload);
     assert.deepEqual(await backup.getObject('qualification/persistent'), payload);
+    assert.equal(await app.getObject('qualification/unavailable-write'),null,'Failed write must not appear after recovery.');
     await assert.rejects(() => outside.putObject('forbidden', payload, 'text/plain'), /403/);
     await app.deleteObject('qualification/persistent');
     await backup.deleteObject('qualification/persistent');

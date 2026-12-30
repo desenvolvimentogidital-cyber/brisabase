@@ -324,3 +324,8 @@ HTTPS de ingresso público, WebSocket, DNS e implantação real continuam no esc
 
 - SHA `d6ec2f6879c6009bba1259c47e2451435d23b5cd`: Code scanning verde (zero novos alertas), executor e RustFS aprovados. CI 52767716755 e Production Gate 52767707119 interrompidos pelo mesmo requisito textual de `scripts/verify-phase6.cjs:38`: `HostingPage.tsx missing: preview imutável`. Os testes integrados posteriores ainda não foram executados nesse SHA.
 - Candidato: manter a indicação de preview imutável na UI junto à proteção privada e validade de cinco minutos. Preservar a verificação existente e acrescentar requisitos de emissão, expiração, rate limits e negação. Nenhum acesso público restaurado, nenhum teste removido. Homologação integral pendente; Caddy e interrupção de RustFS continuam pendentes.
+
+### Fase 06 — qualificação de indisponibilidade do provedor S3
+
+- Base `63bc0e0cc503544a9ce8080132d00a643a5d8a6c`: sete checks verdes, zero novos alertas, Production Gate 52768841654 (600 requisições, p95 1498,4 ms, 88 browser), contratos de preview autorizado, armazenamento e rollback aprovados.
+- Candidato: estender o teste do RustFS descartável existente para interromper o container de teste, exigir rejeição de leitura e escrita pelo adaptador S3, reativar o mesmo volume e verificar conteúdo persistente, ausência de escrita malsucedida e IAM preservado. Não modificar ambiente real. Este teste cobre indisponibilidade do provedor, não perda definitiva de volume nem falha de ativação do Hosting durante a interrupção. Requer homologação.
