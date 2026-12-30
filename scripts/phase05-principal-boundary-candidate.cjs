@@ -101,6 +101,26 @@ change('server/tests/security-boundaries.test.ts', s => {
   assert.equal(db.findApiKeyByRawKey(disposable.fullSecretKey), undefined, 'Deletion must remove both records');`);
   return s;
 });
+// Exercise legacy migration using persisted fixture state instead of mutating a returned snapshot.
+change('server/tests/phase1.test.ts', s => {
+  return once(s,`  keyResult.apiKey.key_hash = legacyApiKeyDigest(keyResult.fullSecretKey);
+  const authenticated = db.findApiKeyByRawKey(keyResult.fullSecretKey);
+  assert(authenticated?.id === keyResult.apiKey.id, 'Chave antiga deve autenticar');
+  assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve migrar');`,`  const projectId = projResult.project.id;
+  const environmentId = projResult.environments[0].id;
+  const snapshot = db.exportProjectBackupState(org.id, projectId, environmentId);
+  const rows = snapshot.apiKeys as import('../db/database').ApiKeyRow[];
+  const persisted = rows.find(row => row.id === keyResult.apiKey.id);
+  assert(!!persisted, 'Credencial criada deve estar presente no backup');
+  const legacyDigest = legacyApiKeyDigest(keyResult.fullSecretKey);
+  persisted!.key_hash = legacyDigest;
+  db.restoreProjectBackupState(org.id, projectId, environmentId, snapshot);
+  assert(db.getApiKeysByProject(projectId).find(row => row.id === keyResult.apiKey.id)?.key_hash === legacyDigest, 'Fixture deve armazenar realmente o digest legado antes da migracao');
+  const authenticated = db.findApiKeyByRawKey(keyResult.fullSecretKey);
+  assert(authenticated?.id === keyResult.apiKey.id, 'Chave antiga deve autenticar');
+  assert(db.getApiKeysByProject(projectId).find(row => row.id === keyResult.apiKey.id)?.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve migrar');
+  assert(keyResult.apiKey.key_hash === digest, 'Snapshot original nao deve alterar o armazenamento interno');`);
+});
 // An internal API now resolves authenticated authorization metadata, not the supplied key.
 // Migrate every tracked source reference and type/contract reference together.
 let migrated=0;
