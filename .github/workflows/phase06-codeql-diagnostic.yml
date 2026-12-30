@@ -1,0 +1,72 @@
+name: Phase 06 exact-commit security comparison
+on:
+  push:
+    branches: [validation/brisabase-cloud-phase-06-codeql-diagnostic]
+permissions:
+  contents: read
+jobs:
+  analyze:
+    name: Scan ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: approved
+            sha: 668e23411b9fec7db7a41f59214e8653f15777fe
+          - label: candidate
+            sha: c0a7b20ace816d3e4dac4e27145ce4f6f4438c7c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Verify exact source identity
+        env:
+          EXPECTED: ${{ matrix.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          upload: never
+          output: ${{ runner.temp }}/phase06-sarif
+      - name: Print rule severity, source and sink locations
+        run: |
+          python3 - <<'PY'
+          import collections, glob, json, os
+          files=glob.glob(os.environ['RUNNER_TEMP']+'/phase06-sarif/**/*.sarif',recursive=True)
+          assert files, 'SARIF missing'
+          counts=collections.Counter()
+          for filename in files:
+              for run in json.load(open(filename))['runs']:
+                  rules={r['id']:r for r in run['tool']['driver'].get('rules',[])}
+                  for ext in run['tool'].get('extensions',[]):
+                      rules.update({r['id']:r for r in ext.get('rules',[])})
+                  for r in run.get('results',[]):
+                      rule=r['ruleId']
+                      severity=rules.get(rule,{}).get('properties',{}).get('security-severity','0')
+                      counts[(rule,str(severity))]+=1
+                      loc=r['locations'][0]['physicalLocation']
+                      uri=loc['artifactLocation']['uri']
+                      if float(severity)>=9 or uri.endswith(('server/platform/hostingEngine.ts','server/storage/realStorageEngine.ts','server/routes/realStorage.ts')):
+                          traces=[]
+                          for flow in r.get('codeFlows',[]):
+                              for thread in flow.get('threadFlows',[]):
+                                  points=thread.get('locations',[])
+                                  if points:
+                                      traces.append([p['location'].get('physicalLocation',{}) for p in [points[0],points[-1]]])
+                          print(json.dumps({'rule':rule,'severity':severity,'path':uri,'region':loc['region'],'message':r['message'],'traces':traces},ensure_ascii=False))
+          print('Full scan totals:',json.dumps([{'rule':k[0],'severity':k[1],'count':v} for k,v in sorted(counts.items())]))
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: phase06-${{ matrix.label }}-sarif
+          path: ${{ runner.temp }}/phase06-sarif
+          if-no-files-found: error
+          retention-days: 7
