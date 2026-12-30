@@ -59,7 +59,7 @@ jobs:
                           print(json.dumps({'rule':r['ruleId'],'path':uri,'region':loc['region'],'message':r['message']},ensure_ascii=False))
           print('Full scan totals:',dict(counts))
           print('Local adapter findings:',remaining)
-          assert 'js/http-to-file-access' not in remaining,'Original upload-to-file alert remains'
+          assert not remaining, 'Local adapter has unresolved CodeQL findings'
           PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()

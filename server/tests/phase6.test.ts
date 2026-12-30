@@ -132,7 +132,10 @@ export async function runPhase6Tests() {
     const stored = await fs.readFile(path.join(tempDir, 'safe/object.bin'));
     expect(!stored.includes(Buffer.from('adapter')), 'Fixture file must not contain raw upload bytes');
     expect(stored.subarray(0, 4).toString() === 'BBF1', 'Fixture file must have an authenticated envelope');
+    const keyPath = path.join(tempDir, '.__bb_fixture_key');
+    const initialKey = await fs.readFile(keyPath);
     const reopened = new LocalStorageAdapter(tempDir);
+    expect((await fs.readFile(keyPath)).equals(initialKey), 'Reopening must not replace an existing fixture key');
     expect((await reopened.getObject('safe/object.bin'))?.toString() === 'adapter', 'Explicit fixture directory must reopen with its private key');
     const partial = await adapter.getObjectStream('safe/object.bin', { start: 1, end: 3 });
     const partialChunks: Buffer[] = [];

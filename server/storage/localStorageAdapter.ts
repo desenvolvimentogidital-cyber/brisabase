@@ -29,17 +29,18 @@ export class LocalStorageAdapter implements StorageAdapter {
     // A dedicated, owner-only key persists for explicit fixture directories.
     // It is never exposed through the object API or included in object listings.
     const secretPath = path.join(this.rootDir, KEY_FILE);
-    if (!fs.existsSync(secretPath)) {
-      let fd: number | undefined;
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(secretPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    if (fd !== undefined) {
       try {
-        fd = fs.openSync(secretPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+        this.assertPrivateFile(fs.fstatSync(fd));
         fs.writeFileSync(fd, crypto.randomBytes(32));
         fs.fsyncSync(fd);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      } finally {
-        if (fd !== undefined) fs.closeSync(fd);
-      }
+      } finally { fs.closeSync(fd); }
     }
     this.fixtureSecret = this.readPrivateFile(secretPath);
     if (this.fixtureSecret.length !== 32) throw new Error('Invalid fixture storage key.');
@@ -47,7 +48,12 @@ export class LocalStorageAdapter implements StorageAdapter {
   }
 
   private assertPrivateDirectory(directory: string): void {
-    const info = fs.lstatSync(directory);
+    const root = this.rootDir;
+    const normalized = path.resolve(directory);
+    if (normalized !== directory || (normalized !== root && !normalized.startsWith(root + path.sep))) {
+      throw new Error('Directory is outside the fixture root.');
+    }
+    const info = fs.lstatSync(normalized);
     if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && info.uid !== process.getuid()) ||
         (process.platform !== 'win32' && (info.mode & 0o077) !== 0)) throw new Error('Storage directory must be private and owned by the current user.');
   }
@@ -145,7 +151,11 @@ export class LocalStorageAdapter implements StorageAdapter {
       } finally { fs.closeSync(fd); }
       this.resolveKey(storageKey);
       if (fs.realpathSync(parent) !== parent) throw new Error('Storage parent changed.');
-      fs.renameSync(temporary, fullPath);
+      const destination = path.resolve(fullPath);
+      if (destination !== fullPath || !destination.startsWith(root + path.sep) || path.dirname(destination) !== parent) {
+        throw new Error('Invalid atomic replacement destination.');
+      }
+      fs.renameSync(temporary, destination);
     } finally {
       if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
     }
