@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { postgres } from './postgres';
 import { apiKeyDigest, previousApiKeyDigests, legacyApiKeyDigest, validApiKeyInput } from '../auth/apiKeyDigest';
-import { ApiKeyIdentity, ApiKeyRow, AuditLogRow, EnvironmentRow, OrganizationMemberRow, OrganizationRow, ProjectRow, ProjectSettingRow, UserRow } from './database';
+import { ProjectPrincipal, ApiKeyRow, AuditLogRow, EnvironmentRow, OrganizationMemberRow, OrganizationRow, ProjectRow, ProjectSettingRow, UserRow } from './database';
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -83,19 +83,19 @@ export class ControlRepository {
   public async createEnvironment(projectId: string, data: { name: string; type: EnvironmentRow['type'] }): Promise<EnvironmentRow> { const record: EnvironmentRow = { id: `env_${projectId}_${data.type}_${crypto.randomUUID().slice(0, 8)}`, project_id: projectId, name: data.name, slug: data.type, type: data.type, status: 'active', created_at: now(), updated_at: now() }; return (await postgres.query<EnvironmentRow>('INSERT INTO project_environments(id,project_id,name,slug,type,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *', [record.id,record.project_id,record.name,record.slug,record.type,record.status,record.created_at,record.updated_at]))[0]; }
   public async updateEnvironment(environmentId: string, updates: Partial<Pick<EnvironmentRow, 'name' | 'status'>>): Promise<EnvironmentRow | null> { const current = await this.getEnvironment(environmentId); if (!current) return null; return (await postgres.query<EnvironmentRow>('UPDATE project_environments SET name=$2,status=$3,updated_at=$4 WHERE id=$1 RETURNING *', [environmentId,updates.name ?? current.name,updates.status ?? current.status,now()]))[0] || null; }
 
-  public async findApiKeyByRawKey(rawKey: string): Promise<ApiKeyIdentity | null> {
+  public async resolveProjectPrincipal(rawKey: string): Promise<ProjectPrincipal | null> {
     if (!validApiKeyInput(rawKey)) return null;
     const current = apiKeyDigest(rawKey);
-    const find = async (digest: string) => (await postgres.query<ApiKeyIdentity>('SELECT id, project_id, environment_id, name, type, key_prefix, last_used_at, expires_at, created_at, revoked_at FROM api_keys WHERE key_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [digest]))[0] || null;
+    const find = async (digest: string) => (await postgres.query<ProjectPrincipal>('SELECT id, project_id, environment_id, name, type, key_prefix, last_used_at, expires_at, created_at, revoked_at FROM api_keys WHERE key_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [digest]))[0] || null;
     const currentRow = await find(current);
     if (currentRow) return currentRow;
     for (const candidate of [...previousApiKeyDigests(rawKey), legacyApiKeyDigest(rawKey)]) {
       const old = await find(candidate);
       if (!old) continue;
-      const migrated = (await postgres.query<ApiKeyIdentity>('UPDATE api_keys SET key_hash=$1 WHERE id=$2 AND key_hash=$3 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) RETURNING id, project_id, environment_id, name, type, key_prefix, last_used_at, expires_at, created_at, revoked_at', [current, old.id, candidate]))[0];
+      const migrated = (await postgres.query<ProjectPrincipal>('UPDATE api_keys SET key_hash=$1 WHERE id=$2 AND key_hash=$3 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) RETURNING id, project_id, environment_id, name, type, key_prefix, last_used_at, expires_at, created_at, revoked_at', [current, old.id, candidate]))[0];
       if (migrated) return migrated;
       // Concurrent rotation is safe; a concurrent revocation remains denied.
-      return (await postgres.query<ApiKeyIdentity>('SELECT id, project_id, environment_id, name, type, key_prefix, last_used_at, expires_at, created_at, revoked_at FROM api_keys WHERE id=$1 AND key_hash=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [old.id, current]))[0] || null;
+      return (await postgres.query<ProjectPrincipal>('SELECT id, project_id, environment_id, name, type, key_prefix, last_used_at, expires_at, created_at, revoked_at FROM api_keys WHERE id=$1 AND key_hash=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())', [old.id, current]))[0] || null;
     }
     return null;
   }

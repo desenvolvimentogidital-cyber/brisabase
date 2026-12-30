@@ -73,8 +73,19 @@ export interface ApiKeyRow {
 
 // The credential verifier is private to authentication and recovery storage.
 // Authorization callers receive only the non-secret identity and scope.
-export type ApiKeyIdentity = Omit<ApiKeyRow, 'key_hash'>;
-function keyIdentity(row: ApiKeyRow): ApiKeyIdentity {
+export interface ProjectPrincipal {
+  id: string;
+  project_id: string;
+  environment_id?: string;
+  name: string;
+  type: 'public' | 'secret' | 'service';
+  key_prefix: string;
+  last_used_at?: string;
+  expires_at?: string;
+  created_at: string;
+  revoked_at?: string;
+}
+function keyIdentity(row: ApiKeyRow): ProjectPrincipal {
   return { id: row.id, project_id: row.project_id, environment_id: row.environment_id,
     name: row.name, type: row.type, key_prefix: row.key_prefix,
     last_used_at: row.last_used_at, expires_at: row.expires_at,
@@ -116,7 +127,28 @@ class DatabaseEngine {
   private membersMap = new Map<string, OrganizationMemberRow>();
   private projectsMap = new Map<string, ProjectRow>();
   private envsMap = new Map<string, EnvironmentRow>();
-  private apiKeysMap = new Map<string, ApiKeyRow>();
+  // Independent stores: authorization records never contain a credential verifier.
+  private readonly principalDirectory = new Map<string, ProjectPrincipal>();
+  private readonly credentialVerifiers = new Map<string, string>();
+
+  private storeCredentialRecord(row: ApiKeyRow): void {
+    if (typeof row.key_hash !== 'string' || !row.key_hash) throw new Error('Invalid credential verifier.');
+    this.principalDirectory.set(row.id, keyIdentity(row));
+    this.credentialVerifiers.set(row.id, row.key_hash);
+  }
+
+  private credentialRecord(id: string): ApiKeyRow | undefined {
+    const principal = this.principalDirectory.get(id);
+    if (!principal) return undefined;
+    const verifier = this.credentialVerifiers.get(id);
+    if (verifier === undefined) throw new Error('Missing credential verifier.');
+    return { ...principal, key_hash: verifier };
+  }
+
+  // Only recovery and control-plane management need the persisted row shape.
+  private credentialRecords(): ApiKeyRow[] {
+    return Array.from(this.principalDirectory.keys(), id => this.credentialRecord(id)!);
+  }
   private settingsMap = new Map<string, ProjectSettingRow>();
   private auditLogsList: AuditLogRow[] = [];
   public migrationVersion: number = 0;
@@ -251,8 +283,8 @@ class DatabaseEngine {
         created_at: proj.created_at,
       };
 
-      this.apiKeysMap.set(pubKey.id, pubKey);
-      this.apiKeysMap.set(secKey.id, secKey);
+      this.storeCredentialRecord(pubKey);
+      this.storeCredentialRecord(secKey);
 
       // Settings per project
       const setting: ProjectSettingRow = {
@@ -288,7 +320,7 @@ class DatabaseEngine {
   /** Backup-safe control-plane state. API keys retain only hashes; raw keys are never recoverable. */
   public exportProjectBackupState(organizationId: string, projectId: string, environmentId: string): Record<string, unknown> {
     const clone = (value: unknown) => JSON.parse(JSON.stringify(value));
-    return clone({ project: this.projectsMap.get(projectId), environment: this.envsMap.get(environmentId), settings: Array.from(this.settingsMap.values()).filter((item) => item.project_id === projectId && (!item.environment_id || item.environment_id === environmentId)), apiKeys: Array.from(this.apiKeysMap.values()).filter((item) => item.project_id === projectId && (!item.environment_id || item.environment_id === environmentId)), members: Array.from(this.membersMap.values()).filter((item) => item.organization_id === organizationId) });
+    return clone({ project: this.projectsMap.get(projectId), environment: this.envsMap.get(environmentId), settings: Array.from(this.settingsMap.values()).filter((item) => item.project_id === projectId && (!item.environment_id || item.environment_id === environmentId)), apiKeys: this.credentialRecords().filter((item) => item.project_id === projectId && (!item.environment_id || item.environment_id === environmentId)), members: Array.from(this.membersMap.values()).filter((item) => item.organization_id === organizationId) });
   }
 
   public restoreProjectBackupState(organizationId: string, projectId: string, environmentId: string, state: any): void {
@@ -297,8 +329,8 @@ class DatabaseEngine {
     this.projectsMap.set(projectId, JSON.parse(JSON.stringify(state.project))); this.envsMap.set(environmentId, JSON.parse(JSON.stringify(state.environment)));
     for (const [id, setting] of this.settingsMap) if (setting.project_id === projectId && (!setting.environment_id || setting.environment_id === environmentId)) this.settingsMap.delete(id);
     for (const setting of state.settings || []) this.settingsMap.set(setting.id, JSON.parse(JSON.stringify(setting)));
-    for (const [id, key] of this.apiKeysMap) if (key.project_id === projectId && (!key.environment_id || key.environment_id === environmentId)) this.apiKeysMap.delete(id);
-    for (const key of state.apiKeys || []) this.apiKeysMap.set(key.id, JSON.parse(JSON.stringify(key)));
+    for (const [id, principal] of this.principalDirectory) if (principal.project_id === projectId && (!principal.environment_id || principal.environment_id === environmentId)) this.deleteApiKey(id);
+    for (const key of state.apiKeys || []) this.storeCredentialRecord(JSON.parse(JSON.stringify(key)));
   }
 
   // --- ORGANIZATIONS ---
@@ -429,8 +461,8 @@ class DatabaseEngine {
       created_at: project.created_at,
     };
 
-    this.apiKeysMap.set(pubKey.id, pubKey);
-    this.apiKeysMap.set(secKey.id, secKey);
+    this.storeCredentialRecord(pubKey);
+    this.storeCredentialRecord(secKey);
 
     this.logAudit({
       organization_id: orgId,
@@ -530,19 +562,24 @@ class DatabaseEngine {
   public getApiKeysByProject(projectId: string): ApiKeyRow[] {
     const proj = this.getProjectById(projectId);
     const pid = proj ? proj.id : projectId;
-    return Array.from(this.apiKeysMap.values()).filter(k => k.project_id === pid);
+    return this.credentialRecords().filter(k => k.project_id === pid);
   }
 
-  public findApiKeyByRawKey(rawKey: string): ApiKeyIdentity | undefined {
+  public resolveProjectPrincipal(rawKey: string): ProjectPrincipal | undefined {
     if (!validApiKeyInput(rawKey)) return undefined;
-    const hash = hashApiKey(rawKey);
-    const active = (k: ApiKeyRow) => !k.revoked_at && (!k.expires_at || Date.parse(k.expires_at) > Date.now());
-    const current = Array.from(this.apiKeysMap.values()).find(k => k.key_hash === hash && active(k));
-    if (current) return keyIdentity(current);
+    const currentDigest = hashApiKey(rawKey);
+    const active = (principal: ProjectPrincipal) => !principal.revoked_at && (!principal.expires_at || Date.parse(principal.expires_at) > Date.now());
+    const principals = Array.from(this.principalDirectory.values()).filter(active);
+    const current = principals.find(principal => this.credentialVerifiers.get(principal.id) === currentDigest);
+    if (current) return { ...current };
     const candidates = [...previousApiKeyDigests(rawKey), legacyApiKeyDigest(rawKey)];
-    const old = Array.from(this.apiKeysMap.values()).find(k => candidates.includes(k.key_hash) && active(k));
-    if (old) { old.key_hash = hash; this.apiKeysMap.set(old.id, old); }
-    return old ? keyIdentity(old) : undefined;
+    const previous = principals.find(principal => {
+      const verifier = this.credentialVerifiers.get(principal.id);
+      return verifier !== undefined && candidates.includes(verifier);
+    });
+    if (!previous) return undefined;
+    this.credentialVerifiers.set(previous.id, currentDigest);
+    return { ...previous };
   }
 
   public createApiKey(projectId: string, data: { name: string; type: 'public' | 'secret' | 'service'; environment_id?: string }): { apiKey: ApiKeyRow; fullSecretKey: string } {
@@ -562,7 +599,7 @@ class DatabaseEngine {
       key_hash: hashApiKey(fullSecretKey),
       created_at: new Date().toISOString(),
     };
-    this.apiKeysMap.set(apiKey.id, apiKey);
+    this.storeCredentialRecord(apiKey);
 
     if (proj) {
       this.logAudit({
@@ -580,10 +617,10 @@ class DatabaseEngine {
   }
 
   public revokeApiKey(id: string): ApiKeyRow | undefined {
-    const key = this.apiKeysMap.get(id);
+    const key = this.credentialRecord(id);
     if (!key) return undefined;
     const updated = { ...key, revoked_at: new Date().toISOString() };
-    this.apiKeysMap.set(id, updated);
+    this.storeCredentialRecord(updated);
 
     const proj = this.getProjectById(key.project_id);
     if (proj) {
@@ -601,7 +638,9 @@ class DatabaseEngine {
   }
 
   public deleteApiKey(id: string): boolean {
-    return this.apiKeysMap.delete(id);
+    const deleted = this.principalDirectory.delete(id);
+    this.credentialVerifiers.delete(id);
+    return deleted;
   }
 
   // --- MEMBERS ---

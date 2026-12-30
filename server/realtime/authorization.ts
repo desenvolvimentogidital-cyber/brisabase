@@ -101,7 +101,7 @@ export class RealtimePermissionEngine {
     }
 
     if (apiKeyStr) {
-      const key = db.findApiKeyByRawKey(apiKeyStr);
+      const key = db.resolveProjectPrincipal(apiKeyStr);
       if (!key || (key.expires_at && Date.parse(key.expires_at) <= Date.now())) return this.invalid('Invalid or expired API key.');
 
       const environmentId = key.environment_id || fallbackEnvId;
@@ -173,7 +173,7 @@ export class RealtimePermissionEngine {
     }
 
     if (apiKeyStr) {
-      const key = await controlRepository.findApiKeyByRawKey(apiKeyStr);
+      const key = await controlRepository.resolveProjectPrincipal(apiKeyStr);
       if (!key) return this.invalid('Invalid or expired API key.');
       const environmentId = key.environment_id || fallbackEnvId;
       if (!environmentId || !await activeScope(key.project_id, environmentId)) return this.invalid('API key does not belong to an active project environment.');

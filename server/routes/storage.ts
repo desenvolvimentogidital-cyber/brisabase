@@ -82,21 +82,21 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
   const authorization = req.headers.authorization;
 
   if (rawApiKey) {
-    const apiKey = db.findApiKeyByRawKey(rawApiKey);
-    if (!apiKey) {
+    const authenticatedPrincipal = db.resolveProjectPrincipal(rawApiKey);
+    if (!authenticatedPrincipal) {
       sendError(res, 'INVALID_API_KEY', 'The API key is invalid or revoked.', 401);
       return;
     }
-    const project = db.getProjectById(apiKey.project_id);
-    if (!project || !apiKey.environment_id || !validateContext(project.organization_id, apiKey.project_id, apiKey.environment_id)) {
+    const project = db.getProjectById(authenticatedPrincipal.project_id);
+    if (!project || !authenticatedPrincipal.environment_id || !validateContext(project.organization_id, authenticatedPrincipal.project_id, authenticatedPrincipal.environment_id)) {
       sendError(res, 'INVALID_API_KEY', 'The API key has no valid storage context.', 401);
       return;
     }
     organizationId = project.organization_id;
-    projectId = apiKey.project_id;
-    environmentId = apiKey.environment_id;
-    apiKeyType = apiKey.type;
-    role = apiKey.type === 'service' ? 'service' : apiKey.type === 'secret' ? 'authenticated' : 'anonymous';
+    projectId = authenticatedPrincipal.project_id;
+    environmentId = authenticatedPrincipal.environment_id;
+    apiKeyType = authenticatedPrincipal.type;
+    role = authenticatedPrincipal.type === 'service' ? 'service' : authenticatedPrincipal.type === 'secret' ? 'authenticated' : 'anonymous';
   } else if (authorization?.startsWith('Bearer ')) {
     try {
       const token = verifyJwt(authorization.slice(7).trim());

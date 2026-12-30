@@ -73,7 +73,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     return;
   }
   if (apiKey) {
-    const key = config.testMode ? db.findApiKeyByRawKey(apiKey) : await controlRepository.findApiKeyByRawKey(apiKey);
+    const key = config.testMode ? db.resolveProjectPrincipal(apiKey) : await controlRepository.resolveProjectPrincipal(apiKey);
     if (!key) { res.status(401).json({ error: { code: 'INVALID_API_KEY', message: 'Invalid or revoked API key.' } }); return; }
     const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
     if (!project || !key.environment_id || !await validScope(project.organization_id, key.project_id, key.environment_id)) { res.status(401).json({ error: { code: 'INVALID_API_KEY', message: 'API key has no valid function scope.' } }); return; }

@@ -40,15 +40,25 @@ export async function runPhase1Tests() {
   assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'HMAC deve ser armazenado corretamente');
   const digest = keyResult.apiKey.key_hash;
   assert(digest.startsWith('hmac-v1$') && /^[a-f0-9]{64}$/.test(digest.slice('hmac-v1$'.length)), 'Digest versionado obrigatório');
-  assert(db.findApiKeyByRawKey(keyResult.fullSecretKey)?.id === keyResult.apiKey.id, 'Chave nova deve autenticar');
-  keyResult.apiKey.key_hash = legacyApiKeyDigest(keyResult.fullSecretKey);
-  const authenticated = db.findApiKeyByRawKey(keyResult.fullSecretKey);
+  assert(db.resolveProjectPrincipal(keyResult.fullSecretKey)?.id === keyResult.apiKey.id, 'Chave nova deve autenticar');
+  const projectId = projResult.project.id;
+  const environmentId = projResult.environments[0].id;
+  const snapshot = db.exportProjectBackupState(org.id, projectId, environmentId);
+  const rows = snapshot.apiKeys as import('../db/database').ApiKeyRow[];
+  const persisted = rows.find(row => row.id === keyResult.apiKey.id);
+  assert(!!persisted, 'Credencial criada deve estar presente no backup');
+  const legacyDigest = legacyApiKeyDigest(keyResult.fullSecretKey);
+  persisted!.key_hash = legacyDigest;
+  db.restoreProjectBackupState(org.id, projectId, environmentId, snapshot);
+  assert(db.getApiKeysByProject(projectId).find(row => row.id === keyResult.apiKey.id)?.key_hash === legacyDigest, 'Fixture deve armazenar realmente o digest legado antes da migracao');
+  const authenticated = db.resolveProjectPrincipal(keyResult.fullSecretKey);
   assert(authenticated?.id === keyResult.apiKey.id, 'Chave antiga deve autenticar');
-  assert(keyResult.apiKey.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve migrar');
+  assert(db.getApiKeysByProject(projectId).find(row => row.id === keyResult.apiKey.id)?.key_hash === hashApiKey(keyResult.fullSecretKey), 'Chave antiga deve migrar');
+  assert(keyResult.apiKey.key_hash === digest, 'Snapshot original nao deve alterar o armazenamento interno');
   assert(!!authenticated && !Object.hasOwn(authenticated, 'key_hash'), 'Autorizacao nao deve receber o digest privado');
-  assert(!db.findApiKeyByRawKey(keyResult.fullSecretKey + 'x'), 'Chave incorreta deve ser negada');
+  assert(!db.resolveProjectPrincipal(keyResult.fullSecretKey + 'x'), 'Chave incorreta deve ser negada');
   db.revokeApiKey(keyResult.apiKey.id);
-  assert(!db.findApiKeyByRawKey(keyResult.fullSecretKey), 'Chave revogada deve ser negada');
+  assert(!db.resolveProjectPrincipal(keyResult.fullSecretKey), 'Chave revogada deve ser negada');
   console.log('✅ Teste 3: Segurança de API Keys (Segredo mostrado 1 vez e salvo apenas HASH) validado.');
 
   // Test 4: Member Management
