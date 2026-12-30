@@ -1,3 +1,4 @@
+import { trimHyphens } from '../security/linearInput';
 import crypto from 'node:crypto';
 import { postgres } from '../db/postgres';
 import { controlRepository } from '../db/controlRepository';
@@ -41,7 +42,7 @@ function quote(name: string): string {
 }
 
 function slug(value: string): string {
-  const output = value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 72);
+  const output = trimHyphens(value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')).slice(0, 72);
   if (!output) throw new Error('A valid branch name is required.');
   return output;
 }

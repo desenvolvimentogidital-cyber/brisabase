@@ -12,9 +12,6 @@ export class StoragePathUtils {
     // Storage object paths are always relative to the selected bucket.
     if (normalized.startsWith('/')) return null;
 
-    // Strip leading slashes
-    normalized = normalized.replace(/^\/+/, '');
-
     // Reject empty path
     if (normalized.length === 0) return null;
 
@@ -45,10 +42,13 @@ export class StoragePathUtils {
 
   public static normalizePrefix(prefix: string): string | null {
     if (typeof prefix !== 'string') return null;
-    const trimmed = prefix.replace(/\\/g, '/').trim().replace(/^\/+/, '');
+    const raw = prefix.replace(/\\/g, '/').trim();
+    let start = 0;
+    while (start < raw.length && raw[start] === '/') start++;
+    const trimmed = raw.slice(start);
     if (!trimmed) return '';
     const normalized = this.normalizePath(trimmed.endsWith('/') ? `${trimmed}__prefix__` : trimmed);
-    return normalized ? (trimmed.endsWith('/') ? `${trimmed.replace(/\/+$/, '')}/` : trimmed) : null;
+    return normalized ? trimmed : null;
   }
 
   public static getFolderPath(path: string): string {

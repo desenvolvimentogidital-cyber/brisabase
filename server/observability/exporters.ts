@@ -4,7 +4,7 @@ function prometheusName(name: string): string { return `brisabase_${name.replace
 export class ObservabilityExporters {
   public prometheus(metrics: MetricPoint[]): string {
     return metrics.map((metric) => {
-      const labels = Object.entries(metric.tags).map(([key, value]) => `${key}="${String(value).replace(/"/g, '\\"')}"`).join(',');
+      const labels = Object.entries(metric.tags).map(([key, value]) => `${key.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^[0-9]/, '_      const labels = Object.entries(metric.tags).map(([key, value]) => `${key}="${String(value).replace(/"/g, '\\"')}"`).join(',');')}="${String(value).replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"')}"`).join(',');
       return `${prometheusName(metric.name)}${labels ? `{${labels}}` : ''} ${metric.value}`;
     }).join('\n');
   }

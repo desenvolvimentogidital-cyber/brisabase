@@ -1,3 +1,4 @@
+import { isSimpleEmail } from '../security/linearInput';
 import crypto from 'node:crypto';
 import { Request, Response, Router } from 'express';
 import { signJwt, verifyJwt } from '../auth/jwt';
@@ -93,7 +94,7 @@ adminAuthRouter.post('/api/admin/auth/signup', async (req, res) => {
     const email = normalizeEmail(String(req.body?.email || ''));
     const password = String(req.body?.password || '');
     const name = String(req.body?.name || email.split('@')[0]);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, 'INVALID_EMAIL', 'A valid email is required.');
+    if (!isSimpleEmail(email)) return send(res, 400, 'INVALID_EMAIL', 'A valid email is required.');
     if (password.length < 12) return send(res, 400, 'PASSWORD_TOO_SHORT', 'Password must contain at least 12 characters.');
     const bootstrap = await adminAuthRepository.countPasswordUsers() === 0;
     if (bootstrap && !validBootstrapToken(req)) return send(res, 403, 'BOOTSTRAP_TOKEN_REQUIRED', 'A valid one-time bootstrap token is required to create the first owner.');

@@ -1,3 +1,5 @@
+import { trimHyphens, isSimpleEmail } from '../security/linearInput';
+import { StoragePathUtils } from '../storage/pathUtils';
 import assert from 'node:assert/strict';
 import type { NextFunction, Response } from 'express';
 import { controlPlaneAuthorizationMiddleware, roleAllows, type AuthenticatedRequest } from '../middleware/auth';
@@ -205,3 +207,12 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });
+
+// Regression: pathological delimiters must be processed linearly and still
+// obey the original normalization and traversal rules.
+assert.equal(trimHyphens('-'.repeat(100000) + 'a-b' + '-'.repeat(100000)), 'a-b');
+assert.equal(isSimpleEmail('a@example.test'), true);
+assert.equal(isSimpleEmail('a@' + 'x.'.repeat(100000)), false);
+assert.equal(isSimpleEmail('a@.example'), false);
+assert.equal(StoragePathUtils.normalizePrefix('/'.repeat(100000) + 'folder/'), 'folder/');
+assert.equal(StoragePathUtils.normalizePrefix('folder//'), null);

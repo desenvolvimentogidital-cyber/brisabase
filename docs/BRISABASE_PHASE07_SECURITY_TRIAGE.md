@@ -1,0 +1,28 @@
+# Phase 07 — SARIF inventory and triage
+Immutable baseline 06: 27ddb8b67654a5a5e1daa1cc6fd5436e644fd3b2; baseline SARIF ZIP SHA-256 1022ec66dcf4c23d86dc7fbe636a51ed2ccf0cf37672315128e195354886acf1.
+Reviewed source of inventory: da079816e5b6646776f15bfd5741f97fc2d81ec9, CodeQL run 52835010819 artifact 18275961509, ZIP SHA-256 5010e8c1e34d2fbb2586cfd4427704558f5a6fe6f911c58c01f1a2cbb0e49120. Multiset comparison by rule, URI and complete message: 134 → 132, two critical removed, no new matching identities. Counts alone are not a safety certificate. No suppression or severity downgrade.
+
+| Rule | Count | Severity | Triage and remaining action |
+|---|---:|---|---|
+| polynomial-redos | 8 | High | Slug normalization in Functions/Hosting/preview/validators; admin and shared email validation; Storage prefix normalization. Linear alternatives and negative tests in candidate; rerun SARIF. |
+| insufficient-password-hash | 1 | High | JWT HMAC path identified by MFA ticket taint; distinguish signed token from password verifier; inspect ticket creation, entropy, expiry and replay before disposition. |
+| insecure-randomness | 4 | High | E2E fixture, client apiService, mockApi and ApisPage. Determine real vs mock/identifier usage; secure keys must be server-generated. |
+| path-injection | 3 | High | BackupEngine local fixture file paths; identifier grammar already enforced by package 7 complement. Verify all accesses and real-runtime isolation; not dismissed. |
+| missing-rate-limiting | 59 | High | Executor, adminAuth, advancedPlatform, billing, backup, authEngine, functionExecutorRpc, enterprise, graphql, functions, messaging, platformPitr, hosting, productionInfrastructure, REST, Storage, realAuth and server.ts. Distributed authentication throttling and perimeter exist but coverage must be verified route-by-route, particularly internal and public routes. |
+| resource-exhaustion | 1 | High | Executor timeout input clamped to 1000–60000 ms; numeric NaN/default handling and child lifetime still require negative tests. |
+| incomplete-sanitization | 2 | High | Prometheus label escaping corrected in candidate; SecurityPage wildcard filter requires review. |
+| useless-regexp-character-escape | 1 | High | docker-db-tools-packaging test expression; test quality review. |
+| clear-text-storage-of-sensitive-data | 1 | High | mockApi initial keys; verify mock isolation from real mode and localStorage. |
+| clear-text-logging | 2 | High | Production env validator output: fixed failure messages and deployment mode; inspect all dataflows and logs; do not log real config. |
+| sql-injection | 8 | High | postgres.ts generic query, databasePhase2 (3), realProjectDatabase (4). Priority manual sink/source review, identifier grammar and role/RLS negative tests; existing tenant tests do not prove every SQL flow safe. |
+| user-controlled-bypass | 12 | High | API gateway, middleware auth, adminAuth, authEngine, functions, realAuth, storage. Prioritize tenant boundaries, server-derived privileges and malformed headers/body; current negative tests not blanket clearance. |
+| remote-property-injection | 2 | High | realtime authorization and Storage headers; validate own keys/prototype exclusion. |
+| file-system-race | 4 | High | cloud-release-recovery (3), disposable Docker test (1); custody/TOCTOU review. |
+| regex/missing-regexp-anchor | 1 | High | admin UI API-mode contract test; test boundary review. |
+| bad-code-sanitization | 2 | Medium | CLI and function templates; generated source trust boundaries review. |
+| client-exposed-cookie | 2 | Medium | realAuth cookies; distinguish intentional browser-readable marker vs session secret; production flags review. |
+| clear-text-cookie | 2 | Medium | realAuth cookies; inspect production HTTPS configuration and local-only HTTP fixture. |
+| file-access-to-http | 13 | Medium | CLI (5), E2E helpers (5), realtime E2E (2), mTLS probe (1); distinguish explicit operator configuration from unintended exfiltration, restrict credential destination. |
+| http-to-file-access | 4 | Medium | CLI, E2E helper, cloud worker and Docker integration test; inspect path validation, ownership, symlinks and write limits. |
+
+Total: 109 high, 23 medium, zero critical. This is a grouped triage, not individual adjudication. Existing findings remain open until corrected or individually justified and approved. Candidate fixes must be confirmed by the next complete SARIF and regression gates. Do not describe the product as free of vulnerabilities. Prior npm audit found zero published dependency advisories and SBOM had 315 components; repeat for current SHA.
