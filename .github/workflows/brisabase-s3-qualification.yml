@@ -20,3 +20,8 @@ jobs:
       - run: npm run release:manifest:verify
       - name: Test real S3 operations and scoped IAM on disposable RustFS
         run: bash scripts/qualify-rustfs-s3.sh
+      - name: Recover encrypted backup from independent disposable RustFS and PostgreSQL
+        if: github.ref_name == 'hardening/brisabase-cloud-phase-07'
+        env:
+          BRISABASE_DISPOSABLE_BACKUP_DRILL: 'true'
+        run: bash scripts/qualify-backup-replica.sh
