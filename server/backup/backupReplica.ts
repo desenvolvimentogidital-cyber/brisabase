@@ -1,8 +1,11 @@
 import type { S3StorageOptions } from '../storage/s3StorageAdapter';
+import type { Readable } from 'node:stream';
+import { assertBackupSize, readBoundedBackupStream, MAX_BACKUP_ARTIFACT_BYTES } from './backupLimits';
 
 type ReplicaStore = {
   putObject(key: string, bytes: Buffer, mime: string): Promise<unknown>;
   getObject(key: string): Promise<Buffer | null>;
+  getObjectStream?(key: string): Promise<Readable | null>;
 };
 
 /** A separate endpoint and identity are necessary, but not proof of a separate physical failure domain. */
@@ -31,20 +34,31 @@ export function backupReplicaOptions(env: NodeJS.ProcessEnv, primary: S3StorageO
   return { endpoint: endpoint.origin, bucket, accessKey, secretKey, region: env.BACKUP_REPLICA_REGION || 'us-east-1' };
 }
 
+async function boundedGet(store: ReplicaStore, key: string, limit = MAX_BACKUP_ARTIFACT_BYTES): Promise<Buffer | null> {
+  if (store.getObjectStream) {
+    const stream = await store.getObjectStream(key);
+    return stream ? readBoundedBackupStream(stream, limit) : null;
+  }
+  const bytes = await store.getObject(key);
+  if (bytes) assertBackupSize(bytes.length, limit);
+  return bytes;
+}
+
 /** A backup must not be marked completed until the required independent copy is read back intact. */
 export async function persistVerifiedReplica(store: ReplicaStore, key: string, bytes: Buffer): Promise<void> {
+  assertBackupSize(bytes.length);
   await store.putObject(key, bytes, 'application/json');
-  const copy = await store.getObject(key);
+  const copy = await boundedGet(store, key, bytes.length);
   if (!copy || !copy.equals(bytes)) throw new Error('Backup replica read-back verification failed.');
 }
 
 /** Existing backups may lack a replica. The caller still authenticates and scope-checks the returned artifact. */
 export async function readBackupArtifactBytes(primary: ReplicaStore, replica: ReplicaStore | undefined, key: string): Promise<Buffer | null> {
   try {
-    const bytes = await primary.getObject(key);
+    const bytes = await boundedGet(primary, key);
     if (bytes || !replica) return bytes;
   } catch (error) {
     if (!replica) throw error;
   }
-  return replica!.getObject(key);
+  return boundedGet(replica!, key);
 }

@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import { postgres } from '../db/postgres';
 import { config } from '../config';
 import { S3StorageAdapter } from './s3StorageAdapter';
+import { assertBackupSize, readBoundedBackupStream, MAX_BACKUP_CAPTURE_BYTES } from '../backup/backupLimits';
 import { StoragePathUtils } from './pathUtils';
 import { StorageBucketDef, StorageObjectDef, StorageObjectVersionDef, StorageOpContext, StorageUploadOptions, StorageUsageDef, StorageCorsRule, StorageLifecycleRule, StorageImageTransformOptions, StorageMultipartUploadDef } from './types';
 
@@ -446,10 +447,17 @@ export class RealStorageEngine {
     const versions = await postgres.query<any>('SELECT * FROM storage_object_versions WHERE project_id=$1 AND environment_id=$2 ORDER BY id', [ctx.projectId, ctx.environmentId]);
     const usage = await postgres.query<any>('SELECT * FROM storage_usage WHERE project_id=$1 AND environment_id=$2', [ctx.projectId, ctx.environmentId]);
     const contents = new Map<string, string>();
+    let capturedBytes = 0;
     for (const item of [...objects, ...versions]) {
-      const content = await adapter.getObject(String(item.storage_key));
-      if (!content) throw new Error(`Storage object '${item.storage_key}' is missing from MinIO.`);
-      contents.set(String(item.storage_key), content.toString('base64'));
+      const key = String(item.storage_key);
+      if (contents.has(key)) continue;
+      assertBackupSize(capturedBytes + Number(item.size), MAX_BACKUP_CAPTURE_BYTES);
+      const stream = await adapter.getObjectStream(key);
+      if (!stream) throw new Error('Storage backup object is missing.');
+      const content = await readBoundedBackupStream(stream, MAX_BACKUP_CAPTURE_BYTES - capturedBytes);
+      if (content.length !== Number(item.size) || createHash('sha256').update(content).digest('hex') !== item.checksum) throw new Error('Storage backup object checksum mismatch.');
+      capturedBytes += content.length;
+      contents.set(key, content.toString('base64'));
     }
     return { buckets, objects, versions, usage: usage[0] || null, contents: Array.from(contents.entries()) };
   }

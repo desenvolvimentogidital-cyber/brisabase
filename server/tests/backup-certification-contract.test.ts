@@ -4,6 +4,11 @@ import { readFileSync } from 'node:fs';
 import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from '../backup/backupReplica';
 import { validRecoveryEvidence, RECOVERY_EVIDENCE_MAX_AGE_MS, type RecoveryTarget } from '../backup/recoveryEvidence';
 import { BackupOperationLock, CLAIM_BACKUP_OPERATION, RELEASE_BACKUP_OPERATION } from '../backup/operationLock';
+import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
+import { assertBackupSize, readBoundedBackupStream } from '../backup/backupLimits';
+import { assertComponentIntegrity } from '../backup/componentIntegrity';
+import type { BackupPayload } from '../backup/types';
 
 const routeSource = readFileSync('server/routes/backup.ts', 'utf8');
 
@@ -157,3 +162,21 @@ const pitrRow = {...validRow,provider:'neon',evidence:{kind:'platform-pitr',rele
 assert.equal(validRecoveryEvidence(pitrRow,pitrTarget,'release-a','minio',false,evidenceNow),true);
 assert.equal(validRecoveryEvidence(pitrRow,{...pitrTarget,providerProjectId:'different'},'release-a','minio',false,evidenceNow),false);
 console.log('Recovery evidence: scoped release, provider, validity, failure, fixture separation PASS');
+
+async function testBoundedIntegrity(): Promise<void> {
+  assert.throws(() => assertBackupSize(9, 8));
+  assert.throws(() => assertBackupSize(-1, 8));
+  assert.deepEqual(await readBoundedBackupStream(Readable.from([Buffer.from('ab'),Buffer.from('cd')]),4),Buffer.from('abcd'));
+  const oversized = Readable.from([Buffer.from('abcd'),Buffer.from('ef')]);
+  await assert.rejects(readBoundedBackupStream(oversized,4),/size exceeds/);
+  assert.equal(oversized.destroyed,true);
+  const bytes = Buffer.from('database-fixture');
+  const checksum = createHash('sha256').update(bytes).digest('hex');
+  const payload = {manifest:{database:{schema:'fixture',checksum},storage:null,checksums:{'database.dump':checksum}},components:{database:{schema:'fixture',dump:bytes.toString('base64'),checksum}}} as unknown as BackupPayload;
+  assert.doesNotThrow(() => assertComponentIntegrity(payload));
+  const bad = structuredClone(payload);
+  (bad.components.database as {dump:string}).dump = Buffer.from('corrupt').toString('base64');
+  assert.throws(() => assertComponentIntegrity(bad),/checksum mismatch/);
+  console.log('Backup bounded stream and actual database checksum contract PASS');
+}
+testBoundedIntegrity().catch(error => { console.error(error); process.exitCode = 1; });
