@@ -7,12 +7,20 @@
 
 {$APP_DOMAIN} {
   encode zstd gzip
-  reverse_proxy brisabase:3000
+  respond /internal/hosting/domain-authorized 404
+  reverse_proxy brisabase:3000 {
+    header_up X-Brisabase-Public-Edge 1
+    header_up -X-Brisabase-Hosting-Only
+  }
 }
 
 {$STORAGE_DOMAIN} {
   encode zstd gzip
-  reverse_proxy brisabase:3000
+  respond /internal/hosting/domain-authorized 404
+  reverse_proxy brisabase:3000 {
+    header_up X-Brisabase-Public-Edge 1
+    header_up -X-Brisabase-Hosting-Only
+  }
 }
 
 # DNS-verified custom Hosting domains. Caddy asks BrisaBase before ACME issuance,
@@ -22,5 +30,13 @@ https:// {
     on_demand
   }
   encode zstd gzip
-  reverse_proxy brisabase:3000
+  respond /internal/hosting/domain-authorized 404
+  @upgrade header Upgrade *
+  respond @upgrade 404
+  reverse_proxy brisabase:3000 {
+    header_up X-Brisabase-Public-Edge 1
+    header_up X-Brisabase-Hosting-Only 1
+    header_up -Cookie
+    header_up -Authorization
+  }
 }

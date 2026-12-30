@@ -81,7 +81,11 @@ docker exec "$name" rc admin user add ci "$app_user" "$app_secret"
 docker exec "$name" rc admin policy attach ci brisabase-app --user "$app_user"
 export BRISABASE_S3_TEST_ENDPOINT="$endpoint" BRISABASE_S3_TEST_ACCESS_KEY="$app_user" BRISABASE_S3_TEST_SECRET_KEY="$app_secret"
 node --import tsx server/tests/rustfs-s3-qualification.test.ts
-docker restart --timeout 60 "$name" >/dev/null
+# Exercise a real outage of this disposable provider before restarting it.
+docker stop --timeout 60 "$name" >/dev/null
+test "$(docker inspect --format '{{.State.Running}}' "$name")" = false
+BRISABASE_S3_TEST_UNAVAILABLE=true node --import tsx server/tests/rustfs-s3-qualification.test.ts
+docker start "$name" >/dev/null
 ready after-restart
 # Docker may remap an automatically allocated host port after restart.
 export BRISABASE_S3_TEST_ENDPOINT="$endpoint"

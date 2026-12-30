@@ -41,5 +41,27 @@ async function main(){
   assert.equal(await (await sdk.storage.download(fixture.bucket,'old_X/keep.txt')).text(),'keep');
   await assert.rejects(()=>sdk.storage.download(fixture.bucket,'old_%/expire.txt'),(e:any)=>e.status===404);
   console.log('SDK resumed 112 MiB after runtime recreation; SHA-256, physical cap, lifecycle literal prefix, orphan cleanup and preservation: PASS');
+  const prefix='/hosting/v1/'+[fixture.projectId,fixture.environmentId,fixture.hostingSlug].map(encodeURIComponent).join('/')+'/';
+  const activePath=prefix+'index.html';
+  const current=await fetch(base+activePath);
+  assert.equal(current.status,200);assert.match(await current.text(),/<title>Contract<\/title>/);
+  const old=await fetch(base+prefix+'_deploy/'+encodeURIComponent(fixture.hostingPrunedId)+'/index.html');
+  assert.equal(old.status,404);
+  const activate=async(id:string)=>{
+    const response=await fetch(base+'/api/hosting/sites/'+encodeURIComponent(fixture.hostingSiteId)+'/deployments/'+encodeURIComponent(id)+'/activate',{method:'POST',headers});
+    assert.equal(response.status,200);await response.json();
+  };
+  await activate(fixture.hostingRollbackId);
+  const rollback=await fetch(base+activePath);
+  assert.equal(rollback.status,200);assert.match(await rollback.text(),/Second version/);
+  await activate(fixture.hostingActiveId);
+  const restored=await fetch(base+activePath);
+  assert.equal(restored.status,200);assert.match(await restored.text(),/<title>Contract<\/title>/);
+  const releases=await fetch(base+'/api/hosting/sites/'+encodeURIComponent(fixture.hostingSiteId)+'/deployments',{headers});
+  assert.equal(releases.status,200);
+  const versions=await releases.json();
+  assert.equal(versions.filter((item:any)=>item.status==='active').length,1);
+  assert.equal(versions.find((item:any)=>item.id===fixture.hostingPrunedId).status,'pruned');
+  console.log('Hosting active content, rollback and pruned tombstone persisted after runtime recreation and storage reconciliation: PASS');
 }
 main().catch(e=>{console.error('Storage restart qualification failed:',e instanceof Error?e.message:String(e));process.exitCode=1;});

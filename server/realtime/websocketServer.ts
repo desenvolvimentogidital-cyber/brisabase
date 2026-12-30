@@ -34,6 +34,7 @@ export class RealtimeWebSocketServer {
   }
 
   private handleConnection(socket: WebSocket, request: IncomingMessage): void {
+    if(request.headers['x-brisabase-hosting-only']!==undefined){socket.close(1008,'hosting_only');return;}
     const ip = request.socket.remoteAddress || 'unknown';
     const rate = realtimeEngine.rateLimiter.checkConnection(ip);
     if (!rate.allowed) {

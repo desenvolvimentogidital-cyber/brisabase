@@ -40,6 +40,15 @@ export function corsAndSecurityMiddleware(req: Request, res: Response, next: Nex
   // Public object delivery has bucket-level CORS. Let the storage route evaluate
   // that policy instead of forcing the control-plane global origin allowlist.
   const bucketCorsRoute = /^\/storage\/v1\/object\/public\//.test(req.path);
+  // Opaque-origin sandbox documents may fetch public Hosting assets, never
+  // control-plane endpoints. This exception is read-only and non-credentialed.
+  const hostingAssetRoute = /^\/hosting\/v1\//.test(req.path) && ['GET','HEAD','OPTIONS'].includes(req.method);
+  if(hostingAssetRoute&&req.headers.origin==='null'){
+    res.setHeader('Access-Control-Allow-Origin','*');
+    res.setHeader('Access-Control-Allow-Methods','GET, HEAD, OPTIONS');
+    if(req.method==='OPTIONS'){res.status(204).end();return;}
+    next();return;
+  }
   if (!bucketCorsRoute && !applyCors(req, res)) { res.status(403).json({ error: { code: 'CORS_ORIGIN_DENIED', message: 'Origin is not allowed.' } }); return; }
   if (req.method === 'OPTIONS' && !bucketCorsRoute) { res.status(204).end(); return; }
   next();

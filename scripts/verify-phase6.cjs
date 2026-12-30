@@ -23,8 +23,8 @@ for (const token of ['BACKUP_ENCRYPTION_KEY', 'BACKUP_STORAGE_BUCKET', 'PITR_PRO
 if (validator.includes('BACKUP_ENABLED must remain false until')) throw new Error('Production validator still blocks backup creation with the obsolete Phase 5 rule.');
 must('scripts/generate-production-secrets.cjs', ['BACKUP_ENCRYPTION_KEY: secret()', 'HOSTING_CADDY_ASK_TOKEN: secret()', 'BRISABASE_PITR_OPERATOR_TOKEN: secret()', 'BRISABASE_OPERATIONS_TOKEN: secret()']);
 
-must('server/platform/hostingEngine.ts', ['resolveTxt(`_brisabase.${row.hostname}`)', "status='verified',tls_status='pending'", 'domainAuthorized', 'startDeployment', 'uploadDeploymentFile', 'finalizeDeployment', 'resolvePreview', 'resolveCustomDomain', 'redirectTarget', 'defaultCacheControl', 'PUBLIC_|VITE_', "supplied !== 'application/octet-stream'"]);
-must('server/routes/hosting.ts', ['/internal/hosting/domain-authorized', 'hostingCustomDomainRouter', 'hostingPublicRouter', 'raw({type:', 'Content-Security-Policy']);
+must('server/platform/hostingEngine.ts', ['resolveTxt(`_brisabase.${row.hostname}`)', "status='verified',tls_status='pending'", 'domainAuthorized', 'startDeployment', 'uploadDeploymentFile', 'finalizeDeployment', 'resolvePreview', 'issuePreview', 'PREVIEW_TTL_SECONDS=300', 'previewGrantKey(ticket)', 'grant.expiresAt<=Date.now()', 'resolveCustomDomain', 'redirectTarget', 'defaultCacheControl', 'PUBLIC_|VITE_', "supplied !== 'application/octet-stream'"]);
+must('server/routes/hosting.ts', ['/internal/hosting/domain-authorized', 'hostingCustomDomainRouter', 'hostingPublicRouter', 'raw({type:', 'Content-Security-Policy', 'hostingPreviewIssueLimit', 'hostingPreviewReadLimit', 'denyPreview(res)']);
 must('deploy/Caddyfile', ['on_demand_tls', 'domain-authorized', 'https:// {', 'on_demand']);
 const server = read('server.ts');
 if (server.indexOf('app.use(hostingCustomDomainRouter)') > server.indexOf('app.use(corsAndSecurityMiddleware)')) throw new Error('Custom hosting domain serving must run before control-plane CORS.');
@@ -35,7 +35,7 @@ if (read('src/brisabase/pages/InfrastructurePage.tsx').includes('Multi-AZ ativo'
 must('src/brisabase/pages/InfrastructurePage.tsx', ['replicasObserved', 'Incidents', 'Capacidades reais', 'não simula Multi-AZ']);
 must('src/App.tsx', ['path="/infrastructure"', '<InfrastructurePage />']);
 
-must('src/brisabase/pages/HostingPage.tsx', ['Domínios customizados', 'Configuração do site', 'PUBLIC_', 'preview imutável', 'hostingService.updateConfig']);
+must('src/brisabase/pages/HostingPage.tsx', ['Domínios customizados', 'Configuração do site', 'PUBLIC_', 'preview imutável', 'hostingService.updateConfig', 'hostingService.issuePreview', 'link válido por 5 min', 'noopener noreferrer']);
 must('src/brisabase/pages/BackupsPage.tsx', ['recovery', 'schedules', 'createSchedule', 'updateSchedule', 'deleteSchedule']);
 must('developer/cli/brisabase.mjs', ['hosting deploy', 'hosting domain-add', 'hosting domain-verify', '/deployments/start', '/finalize']);
 

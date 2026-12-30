@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {request as httpRequest} from 'node:http';
+import {request as httpsRequest} from 'node:https';
 import {writeRestartFixture} from './restartFixture';
 import {createClient} from '../../developer/sdk/client';
 import {WebSocket} from 'ws';
+import {chromium} from '@playwright/test';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -18,6 +21,24 @@ const password = 'ProductionContractPassword-2026!';
 const run = Date.now().toString(36);
 
 async function response(path: string, init: RequestInit = {}): Promise<Response> { return fetch(`${base}${path}`, init); }
+// Fetch implementations can rewrite Host. Use the Node transport directly
+// and explicitly verify the transmitted header; do not follow redirects.
+async function explicitHostStatus(route:string,host:string):Promise<number>{
+  const target=new URL(route,base);
+  const send=target.protocol==='https:'?httpsRequest:httpRequest;
+  return new Promise((resolve,reject)=>{
+    const req=send(target,{method:'GET',headers:{Host:host}},res=>{
+      const status=res.statusCode;
+      res.on('error',reject);
+      res.on('end',()=>status===undefined?reject(new Error('Missing HTTP status')):resolve(status));
+      res.resume();
+    });
+    req.setTimeout(10000,()=>req.destroy(new Error('Virtual host request timed out')));
+    req.on('error',reject);
+    assert.equal(req.getHeader('host'),host,'Transport must preserve the explicit Host header');
+    req.end();
+  });
+}
 async function payload(res: Response): Promise<any> { const raw = await res.text(); try { return raw ? JSON.parse(raw) : null; } catch { return raw; } }
 async function expect(path: string, status: number, init: RequestInit = {}): Promise<any> {
   const res = await response(path, init); const value = await payload(res);
@@ -234,6 +255,23 @@ async function runContract(): Promise<void> {
     const binaryHeaders={...scopeA,'content-type':'application/octet-stream'};
     const invalidBody=await json(`${uploadRoute}?path=index.html`,400,'PUT',{length:100},scopeA);
     assert.equal(invalidBody.error.code,'INVALID_UPLOAD_BODY');
+    // JSON scalar roots fail at Express strict parsing, before the upload handler.
+    const scalar=await json(`${uploadRoute}?path=invalid.txt`,400,'PUT','not binary',scopeA);
+    assert.equal(scalar.error.code,'INVALID_REQUEST_BODY');
+    assert.equal(scalar.error.message,'Malformed request body.');
+    const malformed=await expect(`${uploadRoute}?path=invalid.txt`,400,{method:'PUT',headers:{...scopeA,'content-type':'application/json'},body:'{"invalid":'});
+    assert.equal(malformed.error.code,'INVALID_REQUEST_BODY');
+    assert.equal(malformed.error.message,'Malformed request body.');
+    for(const invalid of [[1,2,3],{type:'Buffer',data:[1,2,3],length:3}]){
+      const rejected=await json(`${uploadRoute}?path=invalid.txt`,400,'PUT',invalid,scopeA);
+      assert.equal(rejected.error.code,'INVALID_UPLOAD_BODY');
+    }
+    const empty=await expect(`${uploadRoute}?path=empty.txt`,400,{method:'PUT',headers:binaryHeaders,body:Buffer.alloc(0)});
+    assert.equal(empty.error.code,'INVALID_UPLOAD_BODY');
+    const afterRejected=(await json(`/api/hosting/sites/${hostingSite.id}/deployments`,200,'GET',undefined,scopeA)).find((item:any)=>item.id===hostingDeployment.id);
+    assert.equal(afterRejected.fileCount,0,'Rejected inputs must not mutate the deployment manifest');
+    assert.equal(afterRejected.sizeBytes,0);
+    assert.deepEqual(afterRejected.manifest,{});
     const repeatedPath=await expect(`${uploadRoute}?path=index.html&path=other.html`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
     assert.equal(repeatedPath.error.code,'INVALID_UPLOAD_PATH');
     await expect(`${uploadRoute}?path=${encodeURIComponent('../index.html')}`,400,{method:'PUT',headers:binaryHeaders,body:'test'});
@@ -242,7 +280,185 @@ async function runContract(): Promise<void> {
     assert.equal(validUpload.path,'index.html');
     assert.equal(validUpload.size,Buffer.byteLength('<!doctype html><title>Contract</title>'));
     console.log('Hosting binary upload: malformed body and path denied, valid upload accepted: PASS');
-    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
+    const deploymentBase=`/api/hosting/sites/${hostingSite.id}/deployments`;
+    // Race two independent starts against the real PostgreSQL transaction lock.
+    const [versionTwo,versionThree]=await Promise.all([
+      json(`${deploymentBase}/start`,201,'POST',undefined,scopeA),
+      json(`${deploymentBase}/start`,201,'POST',undefined,scopeA),
+    ]);
+    assert.deepEqual([hostingDeployment.version,versionTwo.version,versionThree.version].sort((a,b)=>a-b),[1,2,3]);
+    await json(`${deploymentBase}/${hostingDeployment.id}/finalize`,200,'POST',{activate:false},scopeA);
+    const nextUpload=await expect(`${deploymentBase}/${versionTwo.id}/files?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:'<!doctype html><title>Second version</title>'});
+    assert.equal(nextUpload.path,'index.html');
+    await json(`${deploymentBase}/${versionTwo.id}/finalize`,200,'POST',{activate:false},scopeA);
+    const invalidActivation=await response(`${deploymentBase}/${versionThree.id}/activate`,{method:'POST',headers:scopeA});
+    assert.ok(invalidActivation.status>=400,'Uploading deployment must not activate');
+    const foreignActivation=await response(`${deploymentBase}/${hostingDeployment.id}/activate`,{method:'POST',headers:scopeB});
+    assert.ok([403,404].includes(foreignActivation.status),'Foreign scope must not activate a deployment');
+    await Promise.all([json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA),json(`${deploymentBase}/${versionTwo.id}/activate`,200,'POST',undefined,scopeA)]);
+    const versions=await json(deploymentBase,200,'GET',undefined,scopeA);
+    assert.equal(versions.filter((item:any)=>item.status==='active').length,1,'Exactly one deployment must remain active after a race');
+    await json(`${deploymentBase}/${versionTwo.id}/activate`,200,'POST',undefined,scopeA);
+    const publicPath=`/hosting/v1/${projectA.id}/${environmentA.id}/${hostingSite.slug}/index.html`;
+    assert.match(await expect(publicPath,200),/Second version/);
+    await json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA);
+    assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
+    const rolledBack=await json(deploymentBase,200,'GET',undefined,scopeA);
+    assert.equal(rolledBack.filter((item:any)=>item.status==='active').length,1);
+    assert.equal(rolledBack.find((item:any)=>item.status==='active').id,hostingDeployment.id);
+    console.log('Hosting concurrent version allocation, scoped activation and rollback: PASS');
+    // The previously allocated third version is still uploading.
+    const thirdFiles=`${deploymentBase}/${versionThree.id}/files`;
+    const home='<!doctype html><title>Integrity contract</title>';
+    const asset='body { color: #123456; }';
+    const [homeUpload,assetUpload]=await Promise.all([
+      expect(`${thirdFiles}?path=index.html`,201,{method:'PUT',headers:binaryHeaders,body:home}),
+      expect(`${thirdFiles}?path=style.css`,201,{method:'PUT',headers:binaryHeaders,body:asset}),
+    ]);
+    assert.equal(homeUpload.checksum,createHash('sha256').update(home).digest('hex'));
+    assert.equal(assetUpload.checksum,createHash('sha256').update(asset).digest('hex'));
+    let third=(await json(deploymentBase,200,'GET',undefined,scopeA)).find((item:any)=>item.id===versionThree.id);
+    assert.equal(third.fileCount,2);
+    assert.equal(third.sizeBytes,Buffer.byteLength(home)+Buffer.byteLength(asset));
+    const replacement='body { color: #abcdef; } /* substituição: café ☕ */';
+    const replaced=await expect(`${thirdFiles}?path=style.css`,201,{method:'PUT',headers:binaryHeaders,body:replacement});
+    assert.equal(replaced.size,Buffer.byteLength(replacement),'Persisted size must count bytes, not text characters');
+    assert.equal(replaced.checksum,createHash('sha256').update(replacement).digest('hex'));
+    const [racingUpload,seal]=await Promise.all([
+      response(`${thirdFiles}?path=race.txt`,{method:'PUT',headers:binaryHeaders,body:'race'}),
+      json(`${deploymentBase}/${versionThree.id}/finalize`,200,'POST',{activate:false},scopeA),
+    ]);
+    assert.ok([201,409].includes(racingUpload.status),'Upload racing finalization must commit fully or be rejected');
+    assert.equal(seal.status,'ready');
+    const included=racingUpload.status===201;
+    assert.equal(Object.hasOwn(seal.manifest,'race.txt'),included);
+    assert.equal(seal.fileCount,included?3:2);
+    assert.equal(seal.sizeBytes,Buffer.byteLength(home)+Buffer.byteLength(replacement)+(included?4:0));
+    assert.equal(seal.manifest['style.css'].checksum,createHash('sha256').update(replacement).digest('hex'));
+    await expect(`${thirdFiles}?path=index.html`,409,{method:'PUT',headers:binaryHeaders,body:'late mutation'});
+    const directPath=`sites/${hostingSite.id}/${versionThree.id}/index.html`;
+    const directWrite=await response(`/storage/v1/object/bb-hosting/${directPath}`,{method:'POST',headers:{apikey:keyA.fullSecretKey,'x-brisabase-service-bypass':'true','content-type':'application/octet-stream'},body:'out-of-band mutation'});
+    assert.ok([400,403,404].includes(directWrite.status),'Application credentials must not mutate hosting artifacts');
+    const directList=await json('/api/storage/buckets',200,'GET',undefined,scopeA);
+    assert.ok(!directList.some((item:any)=>item.name==='bb-hosting'),'Reserved hosting bucket must be hidden from general storage');
+    await json(`${deploymentBase}/${versionThree.id}/activate`,200,'POST',undefined,scopeA);
+    assert.equal(await expect(publicPath,200),home);
+    assert.equal(await expect(publicPath.replace(/index\.html$/,'style.css'),200),replacement);
+    await json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA);
+    assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
+    console.log('Hosting concurrent uploads, verified SHA-256 manifest, atomic seal and reserved storage isolation: PASS');
+    const isolated=await response(publicPath);
+    assert.equal(isolated.status,200);
+    const policy=isolated.headers.get('content-security-policy')||'';
+    assert.match(policy,/sandbox allow-scripts/);
+    assert.ok(!policy.includes('allow-same-origin'));
+    assert.equal(isolated.headers.get('access-control-allow-origin'),'*');
+    await isolated.text();
+    const oldPreview=publicPath.replace(/index\.html$/,`_deploy/${versionThree.id}/index.html`);
+    await expect(oldPreview,404);
+    const issue=`${deploymentBase}/${versionThree.id}/preview`;
+    const foreignGrant=await response(issue,{method:'POST',headers:scopeB});
+    assert.ok([403,404].includes(foreignGrant.status),'Foreign project must not issue a preview grant');
+    const grant=await json(issue,201,'POST',undefined,scopeA);
+    assert.ok(Date.parse(grant.expiresAt)>Date.now()&&Date.parse(grant.expiresAt)<=Date.now()+300000);
+    assert.ok(grant.path.startsWith(publicPath.replace(/index\.html$/,`_deploy/${versionThree.id}/`)));
+    const previewPath=grant.path+'index.html';
+    const preview=await response(previewPath);
+    assert.equal(preview.status,200);
+    assert.equal(preview.headers.get('cache-control'),'no-store');
+    assert.match(preview.headers.get('content-security-policy')||'',/sandbox allow-scripts/);
+    assert.equal(await preview.text(),home);
+    const previewAsset=await response(grant.path+'style.css');
+    assert.equal(previewAsset.status,200);assert.equal(await previewAsset.text(),replacement);
+    assert.equal((await response(previewPath.replace(versionThree.id,versionTwo.id))).status,404);
+    assert.equal((await response(previewPath.replace(projectA.id,projectB.id))).status,404);
+    assert.equal((await response(previewPath.replace(/\/[a-f0-9]{64}\//,'/'+('0'.repeat(64))+'/'))).status,404);
+    assert.equal((await response(oldPreview.replace('/_deploy/','/_DEPLOY/'))).status,404);
+    const opaqueAsset=await response(publicPath,{headers:{Origin:'null'}});
+    assert.equal(opaqueAsset.status,200);
+    assert.equal(opaqueAsset.headers.get('access-control-allow-origin'),'*');
+    await opaqueAsset.text();
+    for(const route of ['/','/api/hosting/sites','/api/admin/auth/login','/health/required']){
+      const restricted=await response(route,{headers:{...scopeA,'x-brisabase-hosting-only':'1'}});
+      assert.equal(restricted.status,404,'Hosting-only virtual hosts must never expose platform routes');
+    }
+    assert.equal(await explicitHostStatus('/','app.contract.invalid'),200,'Configured platform hostname remains reachable');
+    assert.equal(await explicitHostStatus('/','unverified-host.contract.invalid'),404,'Unverified virtual hostname must fail closed');
+    assert.equal(await explicitHostStatus('/health/required','unverified-host.contract.invalid'),404,'Unknown hostname must not reach platform health API');
+    assert.equal(await explicitHostStatus('/','UNVERIFIED-HOST.CONTRACT.INVALID.'),404,'Canonicalization must not permit an unknown hostname');
+    const siteConfig=`/api/hosting/sites/${hostingSite.id}/config`;
+    for(const target of ['//foreign.invalid/path','/\\foreign.invalid/path']){
+      await json(siteConfig,400,'PATCH',{redirects:[{from:'go',to:target}]},scopeA);
+    }
+    await json(siteConfig,200,'PATCH',{redirects:[{from:'go',to:'/index.html',status:302}]},scopeA);
+    const redirect=await response(publicPath.replace(/index\.html$/,'go'),{redirect:'manual'});
+    assert.equal(redirect.status,302);
+    assert.equal(redirect.headers.get('location'),publicPath);
+    await json(siteConfig,200,'PATCH',{},scopeA);
+    // Browser proof, not just a header assertion. The sandbox must deny
+    // access to control-plane origin storage even on the same URL hostname.
+    const browser=await chromium.launch({headless:true});
+    try{
+      const page=await browser.newPage();
+      const navigation=await page.goto(base+publicPath);
+      assert.equal(navigation?.status(),200);
+      const boundary=await page.evaluate(()=>{
+        let localDenied=false,cookieDenied=false;
+        try{void localStorage.length;}catch{localDenied=true;}
+        try{void document.cookie;}catch{cookieDenied=true;}
+        return {origin:self.origin,localDenied,cookieDenied};
+      });
+      assert.deepEqual(boundary,{origin:'null',localDenied:true,cookieDenied:true});
+    }finally{await browser.close();}
+    console.log('Hosting browser opaque-origin sandbox, preview no-store, scoped redirects and virtual-host isolation: PASS');
+    // Exercise the real shared Redis limiter with unauthenticated attempts.
+    // The certificate ask route must deny every attempt and eventually throttle.
+    const ask='/internal/hosting/domain-authorized?domain=unverified-host.contract.invalid';
+    let throttled=false;
+    for(let attempt=0;attempt<121;attempt++){
+      const denied=await response(ask);
+      if(denied.status===429){
+        const detail=await payload(denied);
+        assert.equal(detail.error.code,'RATE_LIMIT_EXCEEDED');
+        throttled=true;
+        break;
+      }
+      assert.equal(denied.status,401,'Missing certificate authorization token must be denied');
+      await denied.text();
+    }
+    assert.ok(throttled,'Certificate authorization attempts must be rate-limited');
+    assert.equal((await response('/health/required')).status,200);
+    console.log('Hosting TLS authorization Redis rate limit and fail-closed token check: PASS');
+    const prunePath=`${deploymentBase}/${versionThree.id}`;
+    await json(prunePath,400,'DELETE',{},scopeA);
+    const foreignPrune=await response(prunePath,{method:'DELETE',headers:{...scopeB,'content-type':'application/json'},body:JSON.stringify({confirm:'PRUNE_DEPLOYMENT'})});
+    assert.ok([403,404].includes(foreignPrune.status),'Foreign scope must not prune a release');
+    await json(`${deploymentBase}/${hostingDeployment.id}`,409,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    const pruned=await json(prunePath,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    assert.equal(pruned.status,'pruned');
+    assert.equal(pruned.fileCount,0);
+    assert.equal(pruned.sizeBytes,0);
+    assert.equal(pruned.removedObjects,seal.fileCount);
+    assert.equal((await json(prunePath,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA)).removedObjects,0);
+    assert.equal((await response(previewPath)).status,404);
+    await expect(issue,404,{method:'POST',headers:scopeA});
+    const reactivation=await response(`${prunePath}/activate`,{method:'POST',headers:scopeA});
+    assert.ok(reactivation.status>=400);
+    await expect(`${thirdFiles}?path=index.html`,409,{method:'PUT',headers:binaryHeaders,body:'discarded'});
+    assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
+    const retainedGrant=await json(`${deploymentBase}/${versionTwo.id}/preview`,201,'POST',undefined,scopeA);
+    const retainedPath=retainedGrant.path+'index.html';
+    const retainedResponse=await response(retainedPath);
+    assert.equal(retainedResponse.status,200);assert.match(await retainedResponse.text(),/Second version/);
+    const pending=await Promise.all(Array.from({length:5},()=>json(`${deploymentBase}/start`,201,'POST',undefined,scopeA)));
+    assert.deepEqual(pending.map(item=>item.version).sort((a,b)=>a-b),[4,5,6,7,8],'Pruned version numbers must not be reused');
+    await json(`${deploymentBase}/start`,400,'POST',undefined,scopeA);
+    for(const item of pending)await json(`${deploymentBase}/${item.id}`,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    const recoveredSlot=await json(`${deploymentBase}/start`,201,'POST',undefined,scopeA);
+    assert.equal(recoveredSlot.version,9);
+    await json(`${deploymentBase}/${recoveredSlot.id}`,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    console.log('Hosting scoped explicit prune, active release protection, monotonic versions and pending deployment quota: PASS');
+    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id,hostingSiteId:hostingSite.id,hostingSlug:hostingSite.slug,hostingActiveId:hostingDeployment.id,hostingRollbackId:versionTwo.id,hostingPrunedId:versionThree.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
 
