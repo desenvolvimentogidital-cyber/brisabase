@@ -93,6 +93,26 @@ class RedisRuntime {
     return value;
   }
 
+  /** Atomic fixed-window counter for distributed HTTP middleware. Never fall back in production. */
+  public async incrementHttpWindow(key: string, windowMs: number): Promise<{ totalHits: number; resetTime: Date }> {
+    if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw new Error('Invalid rate limit window.');
+    const result: unknown = await this.requireClient().eval(
+      "local count = redis.call('INCR', KEYS[1]); local ttl = redis.call('PTTL', KEYS[1]); if ttl < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); ttl = tonumber(ARGV[1]); end; return {count, ttl}",
+      { keys: [this.key(key)], arguments: [String(windowMs)] }
+    );
+    if (!Array.isArray(result) || result.length !== 2 || typeof result[0] !== 'number' ||
+        typeof result[1] !== 'number' || !Number.isSafeInteger(result[0]) || result[0] < 1 ||
+        !Number.isSafeInteger(result[1]) || result[1] < 0) throw new Error('Invalid Redis rate limit response.');
+    return { totalHits: result[0], resetTime: new Date(Date.now() + result[1]) };
+  }
+
+  public async decrementHttpWindow(key: string): Promise<void> {
+    await this.requireClient().eval(
+      "local n = tonumber(redis.call('GET', KEYS[1]) or '0'); if n > 0 then redis.call('DECR', KEYS[1]); end; return 0",
+      { keys: [this.key(key)], arguments: [] }
+    );
+  }
+
   public async healthCheck(): Promise<{ status: 'ok' | 'degraded'; connected: boolean }> {
     if (config.testMode && !this.client) return { status: 'ok', connected: false };
     try {

@@ -1,0 +1,80 @@
+name: Phase 05 OAuth limiter isolated validation
+on:
+  push:
+    branches: [validation/brisabase-cloud-phase-05-oauth-limiter]
+permissions:
+  contents: read
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      redis:
+        image: redis:7.4.5-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - name: Resolve exact candidate dependency
+        run: npm install --package-lock-only --ignore-scripts
+      - name: Install from generated lock
+        run: npm ci
+      - name: Audit dependencies
+        run: |
+          npm audit --audit-level=low
+          npm audit --omit=dev --audit-level=low
+      - run: npm run typecheck
+      - name: Real Redis integration
+        env:
+          BRISABASE_TEST_MODE: 'true'
+          REDIS_URL: redis://127.0.0.1:6379
+        run: node --import tsx server/tests/oauth-rate-limit.integration.test.ts
+      - run: node server/tests/auth-phase3-contract.test.cjs
+      - run: npm run test:security
+      - run: npm run release:manifest:generate && npm run release:manifest:verify
+      - name: Candidate dependency lock
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: oauth-limiter-candidate
+          path: |
+            package-lock.json
+            SOURCE_SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          upload: never
+          output: ${{ runner.temp }}/candidate-sarif
+      - name: Inspect OAuth rate limit results
+        run: |
+          python3 - <<'PY'
+          import glob, json, os
+          files = glob.glob(os.environ['RUNNER_TEMP'] + '/candidate-sarif/**/*.sarif', recursive=True)
+          assert files, 'SARIF output missing'
+          for file in files:
+              for run in json.load(open(file))['runs']:
+                  for result in run.get('results', []):
+                      loc = result.get('locations', [{}])[0].get('physicalLocation', {})
+                      uri = loc.get('artifactLocation', {}).get('uri', '')
+                      if result.get('ruleId') == 'js/missing-rate-limiting' and uri.endswith('server/routes/realAuth.ts'):
+                          print(json.dumps({'rule': result['ruleId'], 'location': loc, 'message': result.get('message')}, ensure_ascii=False))
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: oauth-limiter-candidate-sarif
+          path: ${{ runner.temp }}/candidate-sarif
+          if-no-files-found: error
+          retention-days: 7
