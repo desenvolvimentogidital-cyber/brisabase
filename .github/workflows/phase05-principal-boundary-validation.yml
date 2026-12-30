@@ -1,0 +1,85 @@
+name: Phase 05 principal boundary isolated qualification
+on:
+  push:
+    branches: [validation/brisabase-cloud-phase-05-principal-boundary]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+          cache: npm
+      - name: Materialize principal boundary candidate
+        run: node scripts/phase05-principal-boundary-candidate.cjs
+      - run: npm ci
+      - run: npm audit --audit-level=low && npm audit --omit=dev --audit-level=low
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:sdk && npm run phase8:verify
+      - run: npm run release:manifest:generate && npm run release:manifest:verify
+      - name: Record exact tested source delta
+        run: |
+          git diff --binary -- . ':(exclude)SOURCE_SHA256SUMS.txt' > "$RUNNER_TEMP/principal-boundary.patch"
+          git diff --stat
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: phase05-principal-tested-patch
+          path: |
+            ${{ runner.temp }}/principal-boundary.patch
+            SOURCE_SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: node scripts/phase05-principal-boundary-candidate.cjs
+      - uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          upload: never
+          output: ${{ runner.temp }}/principal-sarif
+      - name: Inspect all findings and the original seven cryptographic sinks
+        run: |
+          python3 - <<'PY'
+          import collections, glob, json, os
+          files=glob.glob(os.environ['RUNNER_TEMP']+'/principal-sarif/**/*.sarif',recursive=True)
+          assert files, 'SARIF missing'
+          targets={'server/apiEngine/apiGateway.ts','server/auth/cryptoUtils.ts','server/backup/encryption.ts','server/db/realProjectDatabase.ts','server/routes/developer.ts','server/storage/s3StorageAdapter.ts','server/storage/storageEngine.ts'}
+          remaining=set()
+          counts=collections.Counter()
+          for filename in files:
+              for run in json.load(open(filename))['runs']:
+                  for r in run.get('results',[]):
+                      loc=r['locations'][0]['physicalLocation']
+                      uri=loc['artifactLocation']['uri']
+                      rule=r['ruleId']
+                      counts[rule]+=1
+                      if (rule=='js/insufficient-password-hash' and uri in targets) or (rule=='js/http-to-file-access' and uri.endswith('server/storage/localStorageAdapter.ts')):
+                          print(json.dumps({'rule':rule,'path':uri,'region':loc['region'],'message':r['message']},ensure_ascii=False))
+                      if rule=='js/insufficient-password-hash' and uri in targets: remaining.add(uri)
+          print('Full scan totals:',dict(counts))
+          print('Original cryptographic sink files still flagged:', sorted(remaining))
+          print('Remaining original cryptographic sink files:',len(remaining),'of 7')
+          assert len(remaining)<7,'No reduction in original cryptographic alert locations'
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: phase05-principal-candidate-sarif
+          path: ${{ runner.temp }}/principal-sarif
+          if-no-files-found: error
+          retention-days: 7
