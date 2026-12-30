@@ -175,6 +175,19 @@ export class RealStorageEngine {
     return transactionClient ? write(transactionClient) : postgres.transaction(write);
   }
 
+  /** Remove only the exact release namespace while the caller holds the site
+   * and deployment locks. Physical objects are reconciled after DB commit. */
+  public async pruneHostingObjects(client:PoolClient,ctx:StorageOpContext,siteId:string,deploymentId:string):Promise<number>{
+    requireBucketAccess(ctx,HOSTING_BUCKET);
+    if(!/^site_[a-f0-9]{20}$/.test(siteId)||!/^deploy_[a-f0-9]{20}$/.test(deploymentId))throw new Error('Invalid hosting cleanup scope.');
+    await this.lockOrganization(client,ctx);
+    const prefix=`sites/${siteId}/${deploymentId}/`;
+    const result=await client.query(
+      'DELETE FROM storage_objects o USING storage_buckets b,projects p WHERE o.bucket_id=b.id AND p.id=b.project_id AND p.organization_id=$1 AND b.project_id=$2 AND b.environment_id=$3 AND b.name=$4 AND o.project_id=b.project_id AND o.environment_id=b.environment_id AND left(o.path,length($5))=$5',
+      [ctx.organizationId,ctx.projectId,ctx.environmentId,HOSTING_BUCKET,prefix]);
+    return result.rowCount||0;
+  }
+
   /** Read and hash the actual immutable S3 bytes before sealing/activating a
    * Hosting release. No nested pool checkout or public download accounting. */
   public async verifyHostingObject(client:PoolClient,ctx:StorageOpContext,rawPath:string,size:number,expected?:string):Promise<string>{

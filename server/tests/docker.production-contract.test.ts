@@ -415,7 +415,33 @@ async function runContract(): Promise<void> {
     assert.ok(throttled,'Certificate authorization attempts must be rate-limited');
     assert.equal((await response('/health/required')).status,200);
     console.log('Hosting TLS authorization Redis rate limit and fail-closed token check: PASS');
-    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
+    const prunePath=`${deploymentBase}/${versionThree.id}`;
+    await json(prunePath,400,'DELETE',{},scopeA);
+    const foreignPrune=await response(prunePath,{method:'DELETE',headers:{...scopeB,'content-type':'application/json'},body:JSON.stringify({confirm:'PRUNE_DEPLOYMENT'})});
+    assert.ok([403,404].includes(foreignPrune.status),'Foreign scope must not prune a release');
+    await json(`${deploymentBase}/${hostingDeployment.id}`,409,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    const pruned=await json(prunePath,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    assert.equal(pruned.status,'pruned');
+    assert.equal(pruned.fileCount,0);
+    assert.equal(pruned.sizeBytes,0);
+    assert.equal(pruned.removedObjects,seal.fileCount);
+    assert.equal((await json(prunePath,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA)).removedObjects,0);
+    await expect(previewPath,404);
+    const reactivation=await response(`${prunePath}/activate`,{method:'POST',headers:scopeA});
+    assert.ok(reactivation.status>=400);
+    await expect(`${thirdFiles}?path=index.html`,409,{method:'PUT',headers:binaryHeaders,body:'discarded'});
+    assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
+    const retainedPath=publicPath.replace(/index\.html$/,`_deploy/${versionTwo.id}/index.html`);
+    assert.match(await expect(retainedPath,200),/Second version/);
+    const pending=await Promise.all(Array.from({length:5},()=>json(`${deploymentBase}/start`,201,'POST',undefined,scopeA)));
+    assert.deepEqual(pending.map(item=>item.version).sort((a,b)=>a-b),[4,5,6,7,8],'Pruned version numbers must not be reused');
+    await json(`${deploymentBase}/start`,400,'POST',undefined,scopeA);
+    for(const item of pending)await json(`${deploymentBase}/${item.id}`,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    const recoveredSlot=await json(`${deploymentBase}/start`,201,'POST',undefined,scopeA);
+    assert.equal(recoveredSlot.version,9);
+    await json(`${deploymentBase}/${recoveredSlot.id}`,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA);
+    console.log('Hosting scoped explicit prune, active release protection, monotonic versions and pending deployment quota: PASS');
+    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id,hostingSiteId:hostingSite.id,hostingSlug:hostingSite.slug,hostingActiveId:hostingDeployment.id,hostingRollbackId:versionTwo.id,hostingPrunedId:versionThree.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
 

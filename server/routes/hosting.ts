@@ -14,7 +14,7 @@ function context(req: any): HostingContext {
   if (!req.organizationId || !req.projectId || !req.environmentId || !req.user?.id || !req.user?.role) throw new Error('Authenticated organization, project, environment, and user scope are required.');
   return { organizationId:req.organizationId,projectId:req.projectId,environmentId:req.environmentId,userId:req.user.id,role:req.user.role,requestId:req.headers['x-request-id'] as string|undefined,ip:req.ip,userAgent:req.headers['user-agent'] };
 }
-function fail(res:any,error:any){ const detail=error?.message||'Hosting operation failed.'; const status=/not found/i.test(detail)?404:/already|unique|duplicate/i.test(detail)?409:/requires|required|invalid|exceeds|at most|disabled|verification/i.test(detail)?400:500; const message=status>=500&&process.env.NODE_ENV==='production'?'Hosting operation failed.':detail; return res.status(status).json({error:{code:status===404?'HOSTING_NOT_FOUND':status===409?'HOSTING_CONFLICT':'HOSTING_ERROR',message}}); }
+function fail(res:any,error:any){ const detail=error?.message||'Hosting operation failed.'; const status=/not found/i.test(detail)?404:/already|unique|duplicate|cannot be pruned/i.test(detail)?409:/requires|required|invalid|exceeds|at most|disabled|verification/i.test(detail)?400:500; const message=status>=500&&process.env.NODE_ENV==='production'?'Hosting operation failed.':detail; return res.status(status).json({error:{code:status===404?'HOSTING_NOT_FOUND':status===409?'HOSTING_CONFLICT':'HOSTING_ERROR',message}}); }
 
 // A shared-origin built-in site must never gain the panel's browser origin.
 // Do not combine allow-scripts with allow-same-origin on these documents.
@@ -99,7 +99,7 @@ hostingCustomDomainRouter.use(async(req,res,next)=>{
 const ASK_WINDOW_MS=60_000;
 class HostingAskStore implements Store {
   readonly localKeys=false;
-  readonly prefix='rate:hosting:tls-ask:v1:';
+  constructor(readonly prefix='rate:hosting:tls-ask:v1:'){}
   async increment(key:string){return redisClient.incrementHttpWindow(this.prefix+key,ASK_WINDOW_MS);}
   async decrement(key:string){await redisClient.decrementHttpWindow(this.prefix+key);}
   async resetKey(key:string){await redisClient.del(this.prefix+key);}
@@ -113,6 +113,12 @@ const hostingAskLimit=rateLimit({
   passOnStoreError:false,
   store:new HostingAskStore(),
   message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many certificate authorization attempts.'}},
+});
+
+const hostingPruneLimit=rateLimit({
+  windowMs:ASK_WINDOW_MS,limit:30,ipv6Subnet:56,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
+  store:new HostingAskStore('rate:hosting:prune:v1:'),
+  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many hosting cleanup requests.'}},
 });
 
 function operatorAuthorized(req:any):boolean{
@@ -164,6 +170,14 @@ hostingManagementRouter.put('/api/hosting/sites/:siteId/deployments/:deploymentI
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/finalize',async(req,res)=>{try{return res.json(await hostingEngine.finalizeDeployment(context(req),req.params.siteId,req.params.deploymentId,req.body?.activate!==false));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments',async(req,res)=>{try{return res.status(201).json(await hostingEngine.deploy(context(req),req.params.siteId,Array.isArray(req.body?.files)?req.body.files:[]));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/deployments/:deploymentId/activate',async(req,res)=>{try{return res.json(await hostingEngine.activate(context(req),req.params.siteId,req.params.deploymentId));}catch(e){return fail(res,e);}});
+hostingManagementRouter.delete('/api/hosting/sites/:siteId/deployments/:deploymentId',hostingPruneLimit,async(req,res)=>{
+  try{
+    const ctx=context(req);
+    if(!['owner','admin'].includes(ctx.role))return res.status(403).json({error:{code:'HOSTING_FORBIDDEN',message:'Hosting cleanup requires owner or admin role.'}});
+    if(req.body?.confirm!=='PRUNE_DEPLOYMENT')return res.status(400).json({error:{code:'HOSTING_CONFIRMATION_REQUIRED',message:'Explicit cleanup confirmation required.'}});
+    return res.json(await hostingEngine.pruneDeployment(ctx,req.params.siteId,req.params.deploymentId));
+  }catch(e){return fail(res,e);}
+});
 hostingManagementRouter.get('/api/hosting/sites/:siteId/domains',async(req,res)=>{try{return res.json(await hostingEngine.listDomains(context(req),req.params.siteId));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/domains',async(req,res)=>{try{return res.status(201).json(await hostingEngine.addDomain(context(req),req.params.siteId,String(req.body?.hostname||'')));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/domains/:domainId/verify',async(req,res)=>{try{return res.json(await hostingEngine.verifyDomain(context(req),req.params.siteId,req.params.domainId));}catch(e){return fail(res,e);}});

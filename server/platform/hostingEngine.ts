@@ -32,6 +32,8 @@ const MANAGE_ROLES = new Set(['owner', 'admin', 'developer', 'service']);
 const SYSTEM_BUCKET = 'bb-hosting';
 const MAX_FILES = 500;
 const MAX_DEPLOY_BYTES = 25 * 1024 * 1024;
+const MAX_RETAINED_DEPLOYMENTS = 20;
+const MAX_PENDING_DEPLOYMENTS = 5;
 
 function id(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -264,11 +266,35 @@ export class HostingEngine {
     return postgres.transaction(async client => {
       const locked = (await client.query('SELECT id FROM hosting_sites WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4 FOR UPDATE', [siteId,ctx.organizationId,ctx.projectId,ctx.environmentId])).rows[0];
       if (!locked) throw new Error('Hosting site not found.');
+      const counts=(await client.query<{retained:string;pending:string}>("SELECT count(*) FILTER (WHERE status<>'pruned') AS retained,count(*) FILTER (WHERE status='uploading') AS pending FROM hosting_deployments WHERE site_id=$1",[siteId])).rows[0];
+      if(Number(counts.retained)>=MAX_RETAINED_DEPLOYMENTS)throw new Error('Hosting site exceeds retained version limit; prune an inactive deployment first.');
+      if(Number(counts.pending)>=MAX_PENDING_DEPLOYMENTS)throw new Error('Hosting site exceeds pending deployment limit; finish or prune an upload first.');
       const versionRow = (await client.query<{version:string}>('SELECT coalesce(max(version),0)+1 AS version FROM hosting_deployments WHERE site_id=$1',[siteId])).rows[0];
       const version = Number(versionRow?.version || 1);
       const row = (await client.query(`INSERT INTO hosting_deployments(id,site_id,organization_id,project_id,environment_id,version,status,manifest,file_count,size_bytes,created_by) VALUES($1,$2,$3,$4,$5,$6,'uploading','{}'::jsonb,0,0,$7) RETURNING *`, [id('deploy'),siteId,ctx.organizationId,ctx.projectId,ctx.environmentId,version,ctx.userId])).rows[0];
       return deployment(row);
     });
+  }
+
+  public async pruneDeployment(ctx:HostingContext,siteId:string,deploymentId:string):Promise<any>{
+    if(!['owner','admin'].includes(ctx.role))throw new Error('Hosting cleanup requires owner or admin role.');
+    const result=await postgres.transaction(async client=>{
+      // Lock order matches activation: site, deployment, storage organization.
+      const siteRow=(await client.query('SELECT id,active_deployment_id FROM hosting_sites WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4 FOR UPDATE',[siteId,ctx.organizationId,ctx.projectId,ctx.environmentId])).rows[0];
+      if(!siteRow)throw new Error('Hosting site not found.');
+      const row=(await client.query('SELECT * FROM hosting_deployments WHERE id=$1 AND site_id=$2 AND organization_id=$3 AND project_id=$4 AND environment_id=$5 FOR UPDATE',[deploymentId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId])).rows[0];
+      if(!row)throw new Error('Hosting deployment not found.');
+      if(siteRow.active_deployment_id===row.id||row.status==='active')throw new Error('Active hosting deployment cannot be pruned.');
+      if(row.status==='pruned')return {row,removed:0,changed:false};
+      if(!['uploading','ready','failed','superseded'].includes(row.status))throw new Error('Invalid hosting deployment cleanup status.');
+      const removed=await realStorageEngine.pruneHostingObjects(client,this.storageContext(ctx),siteRow.id,row.id);
+      // Retain a tombstone so version numbers cannot be reused, even if the
+      // newest release was discarded. Upload, activation and preview deny it.
+      const next=(await client.query("UPDATE hosting_deployments SET status='pruned',manifest='{}'::jsonb,file_count=0,size_bytes=0 WHERE id=$1 RETURNING *",[row.id])).rows[0];
+      return {row:next,removed,changed:true};
+    });
+    if(result.changed)await controlRepository.logAudit({organization_id:ctx.organizationId,project_id:ctx.projectId,environment_id:ctx.environmentId,user_id:ctx.userId,action:'hosting.deployment_pruned',resource_type:'hosting_deployment',resource_id:deploymentId,metadata:{siteId,version:Number(result.row.version),removedObjects:result.removed},ip_address:ctx.ip,user_agent:ctx.userAgent});
+    return {...deployment(result.row),removedObjects:result.removed};
   }
 
   private async lockUploading(client:PoolClient,ctx:HostingContext,siteId:string,deploymentId:string):Promise<any>{

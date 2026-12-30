@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 
-const names = ['projectId','environmentId','organizationId','apiKey','table','bucket','uploadId','oldSession','otherSession'] as const;
+const names = ['projectId','environmentId','organizationId','apiKey','table','bucket','uploadId','oldSession','otherSession','hostingSiteId','hostingSlug','hostingActiveId','hostingRollbackId','hostingPrunedId'] as const;
 export type RestartFixture = Record<typeof names[number], string>;
 export function validateRestartFixture(value: unknown): RestartFixture {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid restart fixture.');
