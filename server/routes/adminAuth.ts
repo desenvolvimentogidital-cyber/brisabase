@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { isSimpleEmail } from '../security/linearInput';
 import crypto from 'node:crypto';
 import { Request, Response, Router } from 'express';
@@ -122,7 +124,7 @@ adminAuthRouter.post('/api/admin/auth/signup', async (req, res) => {
 });
 
 // POST /api/admin/auth/login — authenticate a BrisaBase admin user
-adminAuthRouter.post('/api/admin/auth/login', async (req, res) => {
+adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('adminAuth-125', 600)), async (req, res) => {
   try {
     const email = normalizeEmail(String(req.body?.email || ''));
     const password = String(req.body?.password || '');
@@ -199,7 +201,7 @@ adminAuthRouter.post('/api/admin/auth/refresh', async (req, res) => {
 });
 
 // GET /api/admin/auth/me — current admin user
-adminAuthRouter.get('/api/admin/auth/me', async (req: AdminRequest, res) => {
+adminAuthRouter.get('/api/admin/auth/me', rateLimit(routeLimitOptions('adminAuth-202', 600)), async (req: AdminRequest, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
@@ -218,7 +220,7 @@ adminAuthRouter.get('/api/admin/auth/me', async (req: AdminRequest, res) => {
 });
 
 // POST /api/admin/auth/logout — revoke current session
-adminAuthRouter.post('/api/admin/auth/logout', async (req, res) => {
+adminAuthRouter.post('/api/admin/auth/logout', rateLimit(routeLimitOptions('adminAuth-221', 600)), async (req, res) => {
   const token = bearer(req);
   if (token) {
     try {
@@ -231,7 +233,7 @@ adminAuthRouter.post('/api/admin/auth/logout', async (req, res) => {
 });
 
 // POST /api/admin/auth/logout-all — revoke all sessions for the user
-adminAuthRouter.post('/api/admin/auth/logout-all', async (req, res) => {
+adminAuthRouter.post('/api/admin/auth/logout-all', rateLimit(routeLimitOptions('adminAuth-234', 600)), async (req, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
@@ -284,7 +286,7 @@ adminAuthRouter.post('/api/admin/auth/password-reset/confirm', async (req, res) 
 });
 
 // POST /api/admin/auth/mfa/setup — generate TOTP secret
-adminAuthRouter.post('/api/admin/auth/mfa/setup', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/setup', rateLimit(routeLimitOptions('adminAuth-287', 600)), async (req: AdminRequest, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
@@ -300,7 +302,7 @@ adminAuthRouter.post('/api/admin/auth/mfa/setup', async (req: AdminRequest, res)
 });
 
 // POST /api/admin/auth/mfa/enable — verify TOTP and enable MFA
-adminAuthRouter.post('/api/admin/auth/mfa/enable', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/enable', rateLimit(routeLimitOptions('adminAuth-303', 600)), async (req: AdminRequest, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
@@ -320,7 +322,7 @@ adminAuthRouter.post('/api/admin/auth/mfa/enable', async (req: AdminRequest, res
 });
 
 // POST /api/admin/auth/mfa/disable
-adminAuthRouter.post('/api/admin/auth/mfa/disable', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/disable', rateLimit(routeLimitOptions('adminAuth-323', 600)), async (req: AdminRequest, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
@@ -338,7 +340,7 @@ adminAuthRouter.post('/api/admin/auth/mfa/disable', async (req: AdminRequest, re
 });
 
 // POST /api/admin/auth/mfa/recovery-codes — regenerate recovery codes
-adminAuthRouter.post('/api/admin/auth/mfa/recovery-codes', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/recovery-codes', rateLimit(routeLimitOptions('adminAuth-341', 600)), async (req: AdminRequest, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');

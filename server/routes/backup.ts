@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router } from 'express';
 import { backupEngine } from '../backup/backupEngine';
 import { BackupContext } from '../backup/types';
@@ -89,7 +91,7 @@ backupRouter.get('/api/backups/recovery/status', async (req, res) => {
 backupRouter.post('/api/backups/pitr', async (req, res) => {
   try { if (!await requireRestoreCertification(res, context(req))) return; return res.json(await backupEngine.restorePointInTime(context(req), req.body?.timestamp, req.body?.options || {})); } catch (error) { return fail(res, error); }
 });
-backupRouter.get('/api/backups/:id/verify', async (req, res) => {
+backupRouter.get('/api/backups/:id/verify', rateLimit(routeLimitOptions('backup-92', 120)), async (req, res) => {
   try { return res.json(await backupEngine.verifyBackup(context(req), req.params.id)); } catch (error) { return fail(res, error); }
 });
 backupRouter.get('/api/backups/:id/preview', async (req, res) => {

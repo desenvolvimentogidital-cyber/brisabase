@@ -263,10 +263,10 @@ export class RealtimePermissionEngine {
 
   public static sanitizeRecord(record: Record<string, any> | null): Record<string, any> | null {
     if (!record) return null;
-    const sanitized: Record<string, any> = {};
+    const sanitized: Record<string, any> = Object.create(null);
     for (const [key, value] of Object.entries(record)) {
       const normalized = key.toLowerCase();
-      if (this.PROTECTED_FIELDS.has(normalized) || /(?:^|_)(?:password|secret|token|recovery_code)(?:_|$)/.test(normalized)) continue;
+      if (['__proto__','constructor','prototype'].includes(normalized) || this.PROTECTED_FIELDS.has(normalized) || /(?:^|_)(?:password|secret|token|recovery_code)(?:_|$)/.test(normalized)) continue;
       sanitized[key] = Array.isArray(value)
         ? value.map((item) => item && typeof item === 'object' ? this.sanitizeRecord(item) : item)
         : value && typeof value === 'object' ? this.sanitizeRecord(value) : value;

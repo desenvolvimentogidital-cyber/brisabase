@@ -103,7 +103,20 @@ async function main(){
   docker(['exec',targetS3,'rc','alias','set','ci','http://127.0.0.1:9000',targetUser,secret]);
   const custodyBucket='catalog-recovery-fixture';
   for(const bucket of new Set([storageBucket,backupBucket,custodyBucket]))docker(['exec',targetS3,'rc','mb','ci/'+bucket]);
-  const dst=(bucket:string)=>new S3StorageAdapter({endpoint:'http://'+address,region:'us-east-1',bucket,accessKey:targetUser,secretKey:secret});
+  // Dedicated fixture identity, with explicit policy and no delete permission.
+  const copyUser='fixture-copy', copySecret=randomBytes(32).toString('hex');
+  const buckets=[...new Set([storageBucket,backupBucket,custodyBucket])];
+  const policy=JSON.stringify({Version:'2012-10-17',Statement:[
+    {Effect:'Allow',Action:['s3:GetBucketLocation','s3:ListBucket'],Resource:buckets.map(b=>'arn:aws:s3:::'+b)},
+    {Effect:'Allow',Action:['s3:GetObject','s3:PutObject'],Resource:buckets.map(b=>'arn:aws:s3:::'+b+'/*')}
+  ]});
+  docker(['exec','-i',targetS3,'sh','-c','umask 077; cat >/tmp/catalog-policy.json'],policy);
+  docker(['exec',targetS3,'rc','admin','policy','create','ci','catalog-copy','/tmp/catalog-policy.json']);
+  docker(['exec',targetS3,'rc','admin','user','add','ci',copyUser,copySecret]);
+  docker(['exec',targetS3,'rc','admin','policy','attach','ci','catalog-copy','--user',copyUser]);
+  const dst=(bucket:string)=>new S3StorageAdapter({endpoint:'http://'+address,region:'us-east-1',bucket,accessKey:copyUser,secretKey:copySecret});
+  stage='verify-empty-target';
+  for(const bucket of buckets)for await(const _ of dst(bucket).inventory(''))assert.fail('Recovery destination is not empty');
 
   stage='copy-cataloged-objects';
   const objects=new Map<string,{bucket:string;key:string;size?:number;checksum?:string}>();
@@ -120,16 +133,22 @@ async function main(){
   const captured:Array<{bucket:string;key:string;size:number;sha256:string}>=[];
   let total=0;
   for(const item of objects.values()){
+    stage='source-read-'+captured.length+(item.bucket===backupBucket?'-backup':'-storage');
     const stream=await src(item.bucket).getObjectStream(item.key);assert.ok(stream,'Catalog references missing object');
+    stage='source-stream-'+captured.length;
     const bytes=await readBoundedBackupStream(stream,max);
     const sha256=digest(bytes);
     if(item.size!==undefined)assert.equal(bytes.length,item.size);
     if(item.checksum!==undefined)assert.equal(sha256,item.checksum);
     total+=bytes.length;assert.ok(total<=256*1024*1024,'Disposable catalog copy budget exceeded');
-    assert.equal(await dst(item.bucket).getObject(item.key),null);
+    stage='target-write-'+captured.length;
     await dst(item.bucket).putObject(item.key,bytes,'application/octet-stream');
+    stage='target-readback-'+captured.length;
+    const copied=await dst(item.bucket).getObjectStream(item.key);assert.ok(copied);
+    assert.equal(digest(await readBoundedBackupStream(copied,max)),sha256);
     captured.push({bucket:item.bucket,key:item.key,size:bytes.length,sha256});
   }
+  stage='encrypt-catalog';
   process.env.BACKUP_ENCRYPTION_KEY=randomBytes(32).toString('hex');
   delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
   const archive=JSON.stringify({roles:roles.toString('base64'),dump:dump.toString('base64'),dumpSha:digest(dump),catalogSha:digest(JSON.stringify(catalog)),objects:captured});
@@ -185,7 +204,13 @@ async function main(){
   assert.ok(active>0 && rollback>0 && pruned>0);
   console.log(JSON.stringify({gate:'catalog-hosting-recovery',sha:process.env.GITHUB_SHA,sourceStopped:true,cleanPostgres:true,cleanRustFS:true,catalogDigest:recovered.catalogSha,catalogedObjects:captured.length,bytes:total,active,rollback,pruned,observedVerificationMs:Date.now()-started,limitation:'offline catalog and object reference recovery; no live API failover, Redis, TLS private keys or external services'}));
 }
-main().catch(error=>{console.error('Catalog/perimeter qualification failed at '+stage+': '+(error instanceof Error ? error.name : 'Error'));process.exitCode=1;}).finally(()=>{
+main().catch(error=>{
+  const message=error instanceof Error ? error.message : '';
+  const status=/^S3 request failed \((\d{3})\)/.exec(message)?.[1];
+  const reason=status?'S3 HTTP '+status:message==='fetch failed'?'network fetch failed':message.includes('size exceeds')?'size budget exceeded':error instanceof Error?error.name:'Error';
+  console.error('Catalog/perimeter qualification failed at '+stage+': '+reason);
+  process.exitCode=1;
+}).finally(()=>{
   for(const name of created.reverse())try{docker(['rm','-fv',name]);}catch{process.exitCode=1;}
   for(const name of volumes.reverse())try{docker(['volume','rm',name]);}catch{process.exitCode=1;}
 });

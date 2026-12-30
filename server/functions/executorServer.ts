@@ -1,3 +1,4 @@
+import { rateLimit } from 'express-rate-limit';
 import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -66,8 +67,12 @@ async function rpc(sessionId: string, capability: string, action: string, args: 
 async function execute(body: any): Promise<ExecutorEnvelope> {
   const source = String(body?.code || '');
   if (!source || Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) throw Object.assign(new Error('Function source is empty or exceeds the 256 KB limit.'), { status: 400 });
-  const timeoutMs = Math.min(Math.max(Number(body?.limits?.timeoutMs || 30_000), 1_000), 60_000);
-  const memoryMb = Math.min(Math.max(Number(body?.limits?.memoryMb || 256), 128), 1024);
+  const requestedTimeout = Number(body?.limits?.timeoutMs ?? 30_000);
+  const requestedMemory = Number(body?.limits?.memoryMb ?? 256);
+  if (!Number.isSafeInteger(requestedTimeout) || requestedTimeout < 1_000 || requestedTimeout > 60_000 ||
+      !Number.isSafeInteger(requestedMemory) || requestedMemory < 128 || requestedMemory > 1024) throw Object.assign(new Error('Invalid function resource limits.'), { status: 400 });
+  const timeoutMs = requestedTimeout;
+  const memoryMb = requestedMemory;
   const sessionId = resolveExecutorRpcCallback(body?.rpc?.url, API_ORIGIN).pathname.split('/').pop()!;
   const capability = String(body?.rpc?.token || '');
   if (Buffer.byteLength(capability, 'utf8') < 32) throw Object.assign(new Error('Function RPC capability is invalid.'), { status: 400 });
@@ -146,7 +151,7 @@ app.get('/healthz', (_req, res) => {
   res.json({ status: 'ok', service: 'brisabase-functions-executor', active, maxConcurrency: MAX_CONCURRENCY });
 });
 
-app.post('/invoke', async (req, res) => {
+app.post('/invoke', rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: 'draft-8', legacyHeaders: false, message: {error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many executor requests.'}} }), async (req, res) => {
   if (!authorize(req)) return res.status(401).json({ error: { code: 'EXECUTOR_UNAUTHORIZED', message: 'Executor authentication failed.' } });
   if (active >= MAX_CONCURRENCY) return res.status(429).json({ error: { code: 'EXECUTOR_BUSY', message: 'Function executor concurrency limit reached.' } });
   active += 1;

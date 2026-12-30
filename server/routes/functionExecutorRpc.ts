@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { runtimeRpcRegistry } from '../functions/runtimeRpcRegistry';
@@ -36,7 +38,7 @@ function error(res: any, status: number, code: string, message: string) {
   return res.status(status).json({ error: { code, message } });
 }
 
-functionExecutorRpcRouter.post('/internal/functions/rpc/:sessionId', async (req, res) => {
+functionExecutorRpcRouter.post('/internal/functions/rpc/:sessionId', rateLimit(routeLimitOptions('functionExecutorRpc-39', 6000)), async (req, res) => {
   if (!executorAuthorized(req)) return error(res, 401, 'FUNCTION_EXECUTOR_UNAUTHORIZED', 'Executor authentication failed.');
   // Keep compatibility with older executors; new executors use a fixed destination.
   const sessionId: unknown = req.params.sessionId === 'invoke' ? req.body?.sessionId : req.params.sessionId;

@@ -26,3 +26,7 @@ Reviewed source of inventory: da079816e5b6646776f15bfd5741f97fc2d81ec9, CodeQL r
 | http-to-file-access | 4 | Medium | CLI, E2E helper, cloud worker and Docker integration test; inspect path validation, ownership, symlinks and write limits. |
 
 Total: 109 high, 23 medium, zero critical. This is a grouped triage, not individual adjudication. Existing findings remain open until corrected or individually justified and approved. Candidate fixes must be confirmed by the next complete SARIF and regression gates. Do not describe the product as free of vulnerabilities. Prior npm audit found zero published dependency advisories and SBOM had 315 components; repeat for current SHA.
+
+## Follow-up candidate
+
+Integrated SHA fcf40b72: 123 results (100 high, 23 medium, zero critical), nine removed. Actual Compose perimeter passed; catalog drill failed while copying objects. This candidate adds explicit rate limits to 43 flagged API routes, a separate executor limiter, finite resource limits, prototype-key protection, and a dedicated least-privilege target S3 identity with empty-inventory verification, readback and sanitized stage-specific diagnostics. The previous log did not identify the exact cause of the copy failure. No finding is suppressed or declared eliminated until rerun. Other rate-limit, SQL, authorization, cookie and file-flow findings remain open.

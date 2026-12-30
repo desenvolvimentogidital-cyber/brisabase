@@ -1,3 +1,4 @@
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { trimHyphens, isSimpleEmail } from '../security/linearInput';
 import { StoragePathUtils } from '../storage/pathUtils';
 import assert from 'node:assert/strict';
@@ -216,3 +217,7 @@ assert.equal(isSimpleEmail('a@' + 'x.'.repeat(100000)), false);
 assert.equal(isSimpleEmail('a@.example'), false);
 assert.equal(StoragePathUtils.normalizePrefix('/'.repeat(100000) + 'folder/'), 'folder/');
 assert.equal(StoragePathUtils.normalizePrefix('folder//'), null);
+
+assert.equal(routeLimitOptions('fixture-route', 60).passOnStoreError, false);
+assert.throws(() => routeLimitOptions('../untrusted', 60));
+assert.throws(() => routeLimitOptions('fixture-route', 0));
