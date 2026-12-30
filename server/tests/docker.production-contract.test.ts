@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {writeRestartFixture} from './restartFixture';
 import {createClient} from '../../developer/sdk/client';
 import {WebSocket} from 'ws';
+import {chromium} from '@playwright/test';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -326,6 +327,54 @@ async function runContract(): Promise<void> {
     await json(`${deploymentBase}/${hostingDeployment.id}/activate`,200,'POST',undefined,scopeA);
     assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
     console.log('Hosting concurrent uploads, verified SHA-256 manifest, atomic seal and reserved storage isolation: PASS');
+    const isolated=await response(publicPath);
+    assert.equal(isolated.status,200);
+    const policy=isolated.headers.get('content-security-policy')||'';
+    assert.match(policy,/sandbox allow-scripts/);
+    assert.ok(!policy.includes('allow-same-origin'));
+    assert.equal(isolated.headers.get('access-control-allow-origin'),'*');
+    await isolated.text();
+    const previewPath=publicPath.replace(/index\.html$/,`_deploy/${versionThree.id}/index.html`);
+    const preview=await response(previewPath);
+    assert.equal(preview.status,200);
+    assert.equal(preview.headers.get('cache-control'),'no-store');
+    assert.match(preview.headers.get('content-security-policy')||'',/sandbox allow-scripts/);
+    await preview.text();
+    const opaqueAsset=await response(publicPath,{headers:{Origin:'null'}});
+    assert.equal(opaqueAsset.status,200);
+    assert.equal(opaqueAsset.headers.get('access-control-allow-origin'),'*');
+    await opaqueAsset.text();
+    for(const route of ['/','/api/hosting/sites','/api/admin/auth/login','/health/required']){
+      const restricted=await response(route,{headers:{...scopeA,'x-brisabase-hosting-only':'1'}});
+      assert.equal(restricted.status,404,'Hosting-only virtual hosts must never expose platform routes');
+    }
+    const unknown=await response('/',{headers:{host:'unverified-host.contract.invalid'}});
+    assert.equal(unknown.status,404);
+    const siteConfig=`/api/hosting/sites/${hostingSite.id}/config`;
+    for(const target of ['//foreign.invalid/path','/\\foreign.invalid/path']){
+      await json(siteConfig,400,'PATCH',{redirects:[{from:'go',to:target}]},scopeA);
+    }
+    await json(siteConfig,200,'PATCH',{redirects:[{from:'go',to:'/index.html',status:302}]},scopeA);
+    const redirect=await response(publicPath.replace(/index\.html$/,'go'),{redirect:'manual'});
+    assert.equal(redirect.status,302);
+    assert.equal(redirect.headers.get('location'),publicPath);
+    await json(siteConfig,200,'PATCH',{},scopeA);
+    // Browser proof, not just a header assertion. The sandbox must deny
+    // access to control-plane origin storage even on the same URL hostname.
+    const browser=await chromium.launch({headless:true});
+    try{
+      const page=await browser.newPage();
+      const navigation=await page.goto(base+publicPath);
+      assert.equal(navigation?.status(),200);
+      const boundary=await page.evaluate(()=>{
+        let localDenied=false,cookieDenied=false;
+        try{void localStorage.length;}catch{localDenied=true;}
+        try{void document.cookie;}catch{cookieDenied=true;}
+        return {origin:self.origin,localDenied,cookieDenied};
+      });
+      assert.deepEqual(boundary,{origin:'null',localDenied:true,cookieDenied:true});
+    }finally{await browser.close();}
+    console.log('Hosting browser opaque-origin sandbox, preview no-store, scoped redirects and virtual-host isolation: PASS');
     await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }

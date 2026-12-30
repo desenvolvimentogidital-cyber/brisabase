@@ -65,9 +65,18 @@ function hostname(value: string): string {
 }
 
 
+function reservedHostingDomain(domain:string):boolean{
+  return [config.appUrl,config.apiUrl,config.storagePublicUrl].some(url=>{
+    if(!url)return false;
+    const platform=new URL(url).hostname.toLowerCase().replace(/\.$/,'');
+    return domain===platform||domain.endsWith('.'+platform)||platform.endsWith('.'+domain);
+  });
+}
+
 function redirectTarget(value: string): string {
   const raw = String(value || '').trim();
   if (!raw) throw new Error('Redirect target is required.');
+  if(/[\\\x00-\x1f\x7f]/.test(raw)||raw.startsWith('//'))throw new Error('Invalid redirect target.');
   if (raw.startsWith('/')) {
     const normalized = path.posix.normalize(raw);
     if (!normalized.startsWith('/') || normalized.includes('/../')) throw new Error('Invalid redirect target.');
@@ -427,7 +436,7 @@ export class HostingEngine {
     this.assertManage(ctx); if (!config.hosting.customDomainsEnabled) throw new Error('Custom hosting domains are disabled.');
     if (!await this.scopedSite(ctx,siteId)) throw new Error('Hosting site not found.');
     const domain=hostname(value);
-    if ([config.appUrl,config.storagePublicUrl,config.apiUrl].some(url => url && new URL(url).hostname.toLowerCase() === domain)) throw new Error('Reserved platform hostname is invalid for Hosting.');
+    if (reservedHostingDomain(domain)) throw new Error('Reserved platform hostname is invalid for Hosting.');
     const token=`bb-domain-verification=${crypto.randomBytes(24).toString('base64url')}`;
     const row=(await postgres.query<any>(`INSERT INTO hosting_domains(id,site_id,organization_id,project_id,environment_id,hostname,verification_token,status,tls_status,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,'pending','pending',$8) RETURNING *`,[id('domain'),siteId,ctx.organizationId,ctx.projectId,ctx.environmentId,domain,token,ctx.userId]))[0];
     await controlRepository.logAudit({ organization_id:ctx.organizationId,project_id:ctx.projectId,environment_id:ctx.environmentId,user_id:ctx.userId,action:'hosting.domain_added',resource_type:'hosting_domain',resource_id:row.id,metadata:{hostname:domain},ip_address:ctx.ip,user_agent:ctx.userAgent });
@@ -438,10 +447,12 @@ export class HostingEngine {
     this.assertManage(ctx);
     const row=(await postgres.query<any>('SELECT * FROM hosting_domains WHERE id=$1 AND site_id=$2 AND organization_id=$3 AND project_id=$4 AND environment_id=$5',[domainId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId]))[0];
     if(!row) throw new Error('Hosting domain not found.');
+    if(!config.hosting.enabled||!config.hosting.customDomainsEnabled||reservedHostingDomain(row.hostname))throw new Error('Hosting domain verification disabled or invalid.');
     const records=await resolveTxt(`_brisabase.${row.hostname}`).catch(()=>[] as string[][]);
     const values=records.map((parts)=>parts.join(''));
     if(!values.includes(row.verification_token)) throw new Error('DNS verification TXT record was not found yet.');
-    const updated=(await postgres.query<any>(`UPDATE hosting_domains SET status='verified',tls_status='pending',verified_at=now(),updated_at=now() WHERE id=$1 RETURNING *`,[domainId]))[0];
+    const updated=(await postgres.query<any>(`UPDATE hosting_domains SET status='verified',tls_status='pending',verified_at=now(),updated_at=now() WHERE id=$1 AND site_id=$2 AND organization_id=$3 AND project_id=$4 AND environment_id=$5 AND verification_token=$6 RETURNING *`,[domainId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId,row.verification_token]))[0];
+    if(!updated)throw new Error('Hosting domain not found.');
     await controlRepository.logAudit({ organization_id:ctx.organizationId,project_id:ctx.projectId,environment_id:ctx.environmentId,user_id:ctx.userId,action:'hosting.domain_verified',resource_type:'hosting_domain',resource_id:domainId,metadata:{hostname:row.hostname},ip_address:ctx.ip,user_agent:ctx.userAgent });
     return updated;
   }
@@ -454,7 +465,9 @@ export class HostingEngine {
   }
 
   public async domainAuthorized(value: string): Promise<boolean> {
+    if(!config.hosting.enabled||!config.hosting.customDomainsEnabled)return false;
     let domain:string; try{domain=hostname(value);}catch{return false;}
+    if(reservedHostingDomain(domain))return false;
     const row=(await postgres.query<any>(`SELECT d.id FROM hosting_domains d JOIN hosting_sites s ON s.id=d.site_id WHERE lower(d.hostname)=lower($1) AND d.status='verified' AND s.status='active' AND s.active_deployment_id IS NOT NULL LIMIT 1`,[domain]))[0];
     return Boolean(row);
   }
@@ -498,7 +511,9 @@ export class HostingEngine {
   }
 
   public async resolveCustomDomain(value:string,requestedPath:string){
+    if(!config.hosting.enabled||!config.hosting.customDomainsEnabled)return null;
     let domain:string; try{domain=hostname(value);}catch{return null;}
+    if(reservedHostingDomain(domain))return null;
     const current=(await postgres.query<any>(`SELECT s.*,d.id AS hosting_domain_id,d.tls_status AS hosting_tls_status FROM hosting_domains d JOIN hosting_sites s ON s.id=d.site_id WHERE lower(d.hostname)=lower($1) AND d.status='verified' AND s.status='active' AND s.active_deployment_id IS NOT NULL LIMIT 1`,[domain]))[0]; if(!current)return null;
     // An application request is not evidence of successful TLS certificate issuance.
     return this.resolveDeployment(current,current.active_deployment_id,requestedPath);
