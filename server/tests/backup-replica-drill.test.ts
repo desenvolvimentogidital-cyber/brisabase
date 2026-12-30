@@ -63,10 +63,19 @@ async function main() {
     const tampered = { ...artifact, ciphertext: Buffer.from('corrupt').toString('base64') };
     assert.throws(() => decryptAndVerify(tampered));
     const originalKey = process.env.BACKUP_ENCRYPTION_KEY;
+    const priorKey = process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
     try {
+      delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
       process.env.BACKUP_ENCRYPTION_KEY = 'wrong-disposable-fixture-key';
       assert.throws(() => decryptAndVerify(artifact));
-    } finally { process.env.BACKUP_ENCRYPTION_KEY = originalKey; }
+      process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS = originalKey;
+      assert.deepEqual(JSON.parse(decryptAndVerify(artifact)), payload);
+      delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
+      assert.throws(() => decryptAndVerify(artifact));
+    } finally {
+      process.env.BACKUP_ENCRYPTION_KEY = originalKey;
+      if (priorKey === undefined) delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS; else process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS = priorKey;
+    }
     const dump = Buffer.from((payload.components.database as { dump: string }).dump, 'base64');
     const restored = Buffer.from((payload.components.storage as { bytes: string }).bytes, 'base64');
     assert.equal(sha(dump), payload.manifest.database?.checksum);
@@ -83,6 +92,6 @@ async function main() {
   const rpoMs = lossMs - catalog.capturedMs;
   const rtoMs = Date.now() - lossMs;
   assert.ok(rpoMs <= 86_400_000 && rtoMs <= 3_600_000);
-  console.log(JSON.stringify({ gate: 'independent-backup-fixture', sha: process.env.GITHUB_SHA || 'local', artifactSha256: catalog.artifactSha, rpoMs, rtoMs, sourcePostgres: 'stopped', sourceStorage: 'stopped', cleanDatabase: 'verified-by-shell', cleanObjects: 'verified', scopeMismatch: 'rejected', corruptArtifact: 'rejected', wrongKey: 'rejected', limitation: 'single-runner disposable component drill; catalog metadata and key retained; not full platform or physical-host recovery' }));
+  console.log(JSON.stringify({ gate: 'independent-backup-fixture', sha: process.env.GITHUB_SHA || 'local', artifactSha256: catalog.artifactSha, rpoMs, rtoMs, sourcePostgres: 'stopped', sourceStorage: 'stopped', cleanDatabase: 'verified-by-shell', cleanObjects: 'verified', scopeMismatch: 'rejected', corruptArtifact: 'rejected', wrongKey: 'rejected', previousKeyRecovery: 'verified', removedPreviousKey: 'rejected', limitation: 'single-runner disposable component drill; catalog metadata and key retained; not full platform or physical-host recovery' }));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

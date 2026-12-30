@@ -148,6 +148,10 @@ if (backupEnabled) {
   for (const name of ['BACKUP_ENCRYPTION_KEY','BACKUP_STORAGE_BUCKET']) required(name);
   if (weak(env.BACKUP_ENCRYPTION_KEY)) failures.push('BACKUP_ENCRYPTION_KEY must be at least 32 bytes of non-placeholder random material');
   if ([env.JWT_SECRET, env.AUTH_ENCRYPTION_KEY, env.ADMIN_BOOTSTRAP_TOKEN, env.FUNCTIONS_EXECUTOR_TOKEN].filter(Boolean).includes(env.BACKUP_ENCRYPTION_KEY)) failures.push('BACKUP_ENCRYPTION_KEY must be distinct from authentication/executor secrets');
+  if (env.BACKUP_ENCRYPTION_KEY_PREVIOUS) {
+    if (weak(env.BACKUP_ENCRYPTION_KEY_PREVIOUS)) failures.push('BACKUP_ENCRYPTION_KEY_PREVIOUS must be at least 32 bytes of non-placeholder random material');
+    if ([env.BACKUP_ENCRYPTION_KEY,env.JWT_SECRET,env.JWT_SECRET_PREVIOUS,env.AUTH_ENCRYPTION_KEY,env.AUTH_ENCRYPTION_KEY_PREVIOUS,env.ADMIN_BOOTSTRAP_TOKEN,env.FUNCTIONS_EXECUTOR_TOKEN,env.BRISABASE_OPERATIONS_TOKEN,env.BRISABASE_PITR_OPERATOR_TOKEN].filter(Boolean).includes(env.BACKUP_ENCRYPTION_KEY_PREVIOUS)) failures.push('BACKUP_ENCRYPTION_KEY_PREVIOUS must be distinct from current and other platform secrets');
+  }
 }
 if (pitrEnabled) {
   if ((env.PITR_PROVIDER || '') !== 'neon') failures.push('PITR_PROVIDER must be neon when PITR_ENABLED=true');

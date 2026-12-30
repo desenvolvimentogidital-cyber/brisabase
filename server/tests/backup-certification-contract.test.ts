@@ -8,7 +8,8 @@ import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { assertBackupSize, readBoundedBackupStream } from '../backup/backupLimits';
 import { assertComponentIntegrity } from '../backup/componentIntegrity';
-import type { BackupPayload } from '../backup/types';
+import type { BackupPayload, BackupRecord } from '../backup/types';
+import { encryptBackup, decryptAndVerify } from '../backup/encryption';
 
 const routeSource = readFileSync('server/routes/backup.ts', 'utf8');
 
@@ -180,3 +181,33 @@ async function testBoundedIntegrity(): Promise<void> {
   console.log('Backup bounded stream and actual database checksum contract PASS');
 }
 testBoundedIntegrity().catch(error => { console.error(error); process.exitCode = 1; });
+
+function testBackupKeyRotation(): void {
+  const original = process.env.BACKUP_ENCRYPTION_KEY;
+  const prior = process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
+  const oldKey = 'disposable-old-backup-key-with-32-bytes';
+  const newKey = 'disposable-new-backup-key-with-32-bytes';
+  try {
+    delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
+    process.env.BACKUP_ENCRYPTION_KEY = oldKey;
+    const record = {id:'bak_'+'a'.repeat(20)} as BackupRecord;
+    const oldArtifact = encryptBackup(record,'old fixture');
+    process.env.BACKUP_ENCRYPTION_KEY = newKey;
+    assert.throws(() => decryptAndVerify(oldArtifact), /signature verification failed/);
+    process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS = oldKey;
+    assert.equal(decryptAndVerify(oldArtifact),'old fixture');
+    const newArtifact = encryptBackup(record,'new fixture');
+    assert.equal(decryptAndVerify(newArtifact),'new fixture');
+    assert.throws(() => decryptAndVerify({...oldArtifact,record:{...oldArtifact.record,signature:'0'.repeat(64)}}));
+    delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS;
+    assert.throws(() => decryptAndVerify(oldArtifact), /signature verification failed/);
+    assert.equal(decryptAndVerify(newArtifact),'new fixture');
+    process.env.BACKUP_ENCRYPTION_KEY = oldKey;
+    assert.throws(() => decryptAndVerify(newArtifact), /signature verification failed/);
+  } finally {
+    if(original === undefined) delete process.env.BACKUP_ENCRYPTION_KEY; else process.env.BACKUP_ENCRYPTION_KEY=original;
+    if(prior === undefined) delete process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS; else process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS=prior;
+  }
+  console.log('Backup rotation: old key recovery, new key writes, tampering and revoked key rejection PASS');
+}
+testBackupKeyRotation();
