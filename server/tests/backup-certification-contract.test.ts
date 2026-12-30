@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from '../backup/backupReplica';
+import { validRecoveryEvidence, RECOVERY_EVIDENCE_MAX_AGE_MS, type RecoveryTarget } from '../backup/recoveryEvidence';
 import { BackupOperationLock, CLAIM_BACKUP_OPERATION, RELEASE_BACKUP_OPERATION } from '../backup/operationLock';
 
 const routeSource = readFileSync('server/routes/backup.ts', 'utf8');
@@ -12,7 +13,7 @@ assert.match(
   'Backup routes must expose a fail-closed recovery-evidence guard.',
 );
 
-const guardedCalls = [...routeSource.matchAll(/if \(!await requireRestoreCertification\(res\)\) return;/g)].length;
+const guardedCalls = [...routeSource.matchAll(/if \(!await requireRestoreCertification\(res, context\(req\)\)\) return;/g)].length;
 assert.equal(guardedCalls, 2, 'Both destructive restore entry points (snapshot restore and PITR) must require certification.');
 
 const configProbe = spawnSync(
@@ -132,3 +133,27 @@ async function testBackupOperationLock(): Promise<void> {
   console.log('Backup operation lock contract: local and cross-instance exclusion, separate scopes and release on failure passed.');
 }
 testBackupOperationLock().catch(error => { console.error(error); process.exitCode = 1; });
+
+const evidenceNow = Date.now();
+const evidenceScope = { organizationId:'org', projectId:'project', environmentId:'env' };
+const snapshotTarget: RecoveryTarget = {kind:'snapshot',scope:evidenceScope};
+const pitrTarget: RecoveryTarget = {kind:'platform-pitr',providerProjectId:'neon-fixture'};
+const validRow = {provider:'snapshot',status:'passed',started_at:new Date(evidenceNow-1000),completed_at:new Date(evidenceNow),evidence:{kind:'snapshot',scope:evidenceScope,release:'release-a',storageProvider:'minio',artifactSha256:'a'.repeat(64)}};
+assert.equal(validRecoveryEvidence(validRow,snapshotTarget,'release-a','minio',false,evidenceNow),true);
+for (const row of [
+  {...validRow,status:'failed'},
+  {...validRow,completed_at:new Date(evidenceNow+1)},
+  {...validRow,started_at:new Date(evidenceNow-RECOVERY_EVIDENCE_MAX_AGE_MS-2000),completed_at:new Date(evidenceNow-RECOVERY_EVIDENCE_MAX_AGE_MS-1)},
+  {...validRow,evidence:{...validRow.evidence,release:'other'}},
+  {...validRow,evidence:{...validRow.evidence,scope:{...evidenceScope,environmentId:'other'}}},
+  {...validRow,evidence:{...validRow.evidence,artifactSha256:'invalid'}},
+  {...validRow,evidence:{...validRow.evidence,storageProvider:'other'}},
+]) assert.equal(validRecoveryEvidence(row,snapshotTarget,'release-a','minio',false,evidenceNow),false);
+const fixtureRow = {...validRow,provider:'local',evidence:{fixture:true,disposable:true}};
+assert.equal(validRecoveryEvidence(fixtureRow,snapshotTarget,'release-a','minio',false,evidenceNow),false);
+assert.equal(validRecoveryEvidence(fixtureRow,snapshotTarget,'release-a','minio',true,evidenceNow),true);
+assert.equal(validRecoveryEvidence(fixtureRow,pitrTarget,'release-a','minio',true,evidenceNow),false);
+const pitrRow = {...validRow,provider:'neon',evidence:{kind:'platform-pitr',release:'release-a',providerProjectId:'neon-fixture',artifactSha256:'b'.repeat(64)}};
+assert.equal(validRecoveryEvidence(pitrRow,pitrTarget,'release-a','minio',false,evidenceNow),true);
+assert.equal(validRecoveryEvidence(pitrRow,{...pitrTarget,providerProjectId:'different'},'release-a','minio',false,evidenceNow),false);
+console.log('Recovery evidence: scoped release, provider, validity, failure, fixture separation PASS');

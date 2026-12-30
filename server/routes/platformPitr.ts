@@ -43,7 +43,7 @@ platformPitrRouter.post('/internal/pitr/restore', async (req, res) => {
       },
     });
   }
-  try { await assertRecoveryCertified(); } catch (error:any) { return res.status(503).json({ error: { code: error?.code || 'BACKUP_RESTORE_NOT_CERTIFIED', message: error?.message || 'Recovery certification is required.' } }); }
+  try { await assertRecoveryCertified({kind:'platform-pitr',providerProjectId:process.env.NEON_PROJECT_ID || ''}); } catch (error:any) { return res.status(503).json({ error: { code: error?.code || 'BACKUP_RESTORE_NOT_CERTIFIED', message: error?.message || 'Recovery certification is required.' } }); }
   const target = String(req.body?.target || '');
   logger.warn('Platform PITR requested.', { target, provider: 'neon', source: 'operator' });
   try {

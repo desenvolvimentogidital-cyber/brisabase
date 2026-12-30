@@ -54,13 +54,13 @@ function fail(res: any, error: any) {
   });
 }
 
-async function requireRestoreCertification(res: any): Promise<boolean> {
-  const certification = await recoveryCertificationStatus();
+async function requireRestoreCertification(res: any, ctx: BackupContext): Promise<boolean> {
+  const certification = await recoveryCertificationStatus({kind:'snapshot',scope:ctx});
   if (certification.certified) return true;
   res.status(503).json({
     error: {
       code: 'BACKUP_RESTORE_NOT_CERTIFIED',
-      message: 'Restore is disabled until BACKUP_RESTORE_CERTIFIED=true and a passed recovery drill is recorded.',
+      message: 'Restore is disabled until BACKUP_RESTORE_CERTIFIED=true and current matching recovery evidence is recorded.',
     },
   });
   return false;
@@ -84,11 +84,10 @@ backupRouter.post('/api/backups/schedules', async (req, res) => {
 backupRouter.patch('/api/backups/schedules/:id', async (req, res) => { try { return res.json(await backupEngine.updateSchedule(context(req), req.params.id, req.body || {})); } catch (error) { return fail(res, error); } });
 backupRouter.delete('/api/backups/schedules/:id', async (req, res) => { try { return await backupEngine.deleteSchedule(context(req), req.params.id) ? res.status(204).end() : res.status(404).json({ error: { code: 'BACKUP_NOT_FOUND', message: 'Backup schedule not found.' } }); } catch (error) { return fail(res, error); } });
 backupRouter.get('/api/backups/recovery/status', async (req, res) => {
-  try { context(req); const pitr = await neonPitrProvider.status().catch(() => ({ provider: 'neon', configured: false })); const drill = config.testMode ? null : (await postgres.query<any>("SELECT id,provider,status,started_at,completed_at FROM backup_recovery_drills ORDER BY completed_at DESC NULLS LAST,started_at DESC LIMIT 1"))[0] || null; const certification=await recoveryCertificationStatus(); return res.json({ backupEnabled: config.backup.enabled, restoreCertified: certification.certified, restoreCertificationConfigured: certification.configured, pitr, latestRecoveryDrill: drill, latestPassedRecoveryDrill: certification.latestPassedDrill }); } catch (error) { return fail(res,error); }
+  try { const ctx = context(req); const pitr = await neonPitrProvider.status().catch(() => ({ provider: 'neon', configured: false })); const drill = config.testMode ? null : (await postgres.query<any>("SELECT id,provider,status,started_at,completed_at FROM backup_recovery_drills ORDER BY completed_at DESC NULLS LAST,started_at DESC LIMIT 1"))[0] || null; const certification=await recoveryCertificationStatus({kind:'snapshot',scope:ctx}); return res.json({ backupEnabled: config.backup.enabled, restoreCertified: certification.certified, restoreCertificationConfigured: certification.configured, pitr, latestRecoveryDrill: drill, latestPassedRecoveryDrill: certification.latestPassedDrill }); } catch (error) { return fail(res,error); }
 });
 backupRouter.post('/api/backups/pitr', async (req, res) => {
-  if (!await requireRestoreCertification(res)) return;
-  try { return res.json(await backupEngine.restorePointInTime(context(req), req.body?.timestamp, req.body?.options || {})); } catch (error) { return fail(res, error); }
+  try { if (!await requireRestoreCertification(res, context(req))) return; return res.json(await backupEngine.restorePointInTime(context(req), req.body?.timestamp, req.body?.options || {})); } catch (error) { return fail(res, error); }
 });
 backupRouter.get('/api/backups/:id/verify', async (req, res) => {
   try { return res.json(await backupEngine.verifyBackup(context(req), req.params.id)); } catch (error) { return fail(res, error); }
@@ -104,8 +103,7 @@ backupRouter.get('/api/backups/:id/preview', async (req, res) => {
   } catch (error) { return fail(res, error); }
 });
 backupRouter.post('/api/backups/:id/restore', async (req, res) => {
-  if (!await requireRestoreCertification(res)) return;
-  try { return res.json(await backupEngine.restoreBackup(context(req), req.params.id, req.body || {})); } catch (error) { return fail(res, error); }
+  try { if (!await requireRestoreCertification(res, context(req))) return; return res.json(await backupEngine.restoreBackup(context(req), req.params.id, req.body || {})); } catch (error) { return fail(res, error); }
 });
 backupRouter.get('/api/backups/:id/export', async (req, res) => {
   try {
