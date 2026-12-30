@@ -368,10 +368,12 @@ async function runContract(): Promise<void> {
     assert.equal(preview.headers.get('cache-control'),'no-store');
     assert.match(preview.headers.get('content-security-policy')||'',/sandbox allow-scripts/);
     assert.equal(await preview.text(),home);
-    assert.equal(await expect(grant.path+'style.css',200),replacement);
-    await expect(previewPath.replace(versionThree.id,versionTwo.id),404);
-    await expect(previewPath.replace(projectA.id,projectB.id),404);
-    await expect(previewPath.replace(/\/[a-f0-9]{64}\//,'/'+('0'.repeat(64))+'/'),404);
+    const previewAsset=await response(grant.path+'style.css');
+    assert.equal(previewAsset.status,200);assert.equal(await previewAsset.text(),replacement);
+    assert.equal((await response(previewPath.replace(versionThree.id,versionTwo.id))).status,404);
+    assert.equal((await response(previewPath.replace(projectA.id,projectB.id))).status,404);
+    assert.equal((await response(previewPath.replace(/\/[a-f0-9]{64}\//,'/'+('0'.repeat(64))+'/'))).status,404);
+    assert.equal((await response(oldPreview.replace('/_deploy/','/_DEPLOY/'))).status,404);
     const opaqueAsset=await response(publicPath,{headers:{Origin:'null'}});
     assert.equal(opaqueAsset.status,200);
     assert.equal(opaqueAsset.headers.get('access-control-allow-origin'),'*');
@@ -438,7 +440,7 @@ async function runContract(): Promise<void> {
     assert.equal(pruned.sizeBytes,0);
     assert.equal(pruned.removedObjects,seal.fileCount);
     assert.equal((await json(prunePath,200,'DELETE',{confirm:'PRUNE_DEPLOYMENT'},scopeA)).removedObjects,0);
-    await expect(previewPath,404);
+    assert.equal((await response(previewPath)).status,404);
     await expect(issue,404,{method:'POST',headers:scopeA});
     const reactivation=await response(`${prunePath}/activate`,{method:'POST',headers:scopeA});
     assert.ok(reactivation.status>=400);
@@ -446,7 +448,8 @@ async function runContract(): Promise<void> {
     assert.match(await expect(publicPath,200),/<title>Contract<\/title>/);
     const retainedGrant=await json(`${deploymentBase}/${versionTwo.id}/preview`,201,'POST',undefined,scopeA);
     const retainedPath=retainedGrant.path+'index.html';
-    assert.match(await expect(retainedPath,200),/Second version/);
+    const retainedResponse=await response(retainedPath);
+    assert.equal(retainedResponse.status,200);assert.match(await retainedResponse.text(),/Second version/);
     const pending=await Promise.all(Array.from({length:5},()=>json(`${deploymentBase}/start`,201,'POST',undefined,scopeA)));
     assert.deepEqual(pending.map(item=>item.version).sort((a,b)=>a-b),[4,5,6,7,8],'Pruned version numbers must not be reused');
     await json(`${deploymentBase}/start`,400,'POST',undefined,scopeA);

@@ -4,7 +4,8 @@ import { observability } from '../observability';
 
 // Never put preview bearer URLs in metrics, trace names or application logs.
 export function safeRequestPath(value:string):string{
-  if(value.startsWith('/hosting/v1/')&&value.split('/').some(segment=>segment.toLowerCase()==='_deploy'))return '/hosting/v1/[private-preview]';
+  // Redact the entire Hosting namespace, including malformed/encoded variants.
+  if(value.toLowerCase().startsWith('/hosting/v1/'))return '/hosting/v1/[hosted-content]';
   return value;
 }
 export function requestLogger(req: Request, res: Response, next: NextFunction) {

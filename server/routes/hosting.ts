@@ -112,7 +112,7 @@ hostingPublicRouter.get('/hosting/v1/:projectId/:environmentId/:siteSlug/_deploy
 hostingPublicRouter.get('/hosting/v1/:projectId/:environmentId/:siteSlug/*',async(req,res)=>{
   try{
     const requested=String((req.params as any)[0]||'index.html');
-    if(requested.split('/')[0]==='_deploy')return denyPreview(res);
+    if(requested.split('/')[0].toLowerCase()==='_deploy')return denyPreview(res);
     const value=await hostingEngine.resolvePublic(req.params.projectId,req.params.environmentId,req.params.siteSlug,requested);
     if(!value)return res.status(404).type('text/plain').send('Not found.');
     serve(res,value,builtInPrefix(req.params.projectId,req.params.environmentId,req.params.siteSlug));return undefined;

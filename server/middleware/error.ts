@@ -5,10 +5,10 @@ import { safeRequestPath } from './logger';
 
 export function errorHandler(err: any, req: Request, res: Response, next: NextFunction) {
   const safePath=safeRequestPath(req.path);
-  if(safePath==='/hosting/v1/[private-preview]'){
+  if(safePath==='/hosting/v1/[hosted-content]'){
     // Parser, limiter and transport errors must not echo private URLs.
     const status=err?.status===400||err?.statusCode===400?400:503;
-    logger.warn('Private preview request failed',{statusCode:status});
+    logger.warn('Hosted content request failed',{statusCode:status});
     res.status(status).setHeader('Cache-Control','no-store').json({error:{code:'PREVIEW_REQUEST_FAILED',message:'Preview request failed.'}});
     return;
   }
