@@ -266,7 +266,7 @@ async function main(): Promise<void> {
     ];
     for (const relative of avatarSources) {
       const source = readFileSync(path.resolve(__dirname, relative), 'utf-8');
-      assert.doesNotMatch(source, /images\.unsplash\.com/i, `${relative} must not load a third-party avatar.`);
+      assert.ok(!source.toLowerCase().includes('images.unsplash.com'), `${relative} must not load a third-party avatar.`);
     }
   });
 

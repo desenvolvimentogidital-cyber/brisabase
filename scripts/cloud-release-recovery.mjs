@@ -2,7 +2,7 @@
 // by the API. No global prune, no arbitrary path, no ambiguous lock breaking.
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,lstatSync,realpathSync,readFileSync,writeFileSync,openSync,closeSync,fsyncSync,rmdirSync,rmSync,unlinkSync,linkSync} from 'node:fs';
+import {mkdirSync,lstatSync,realpathSync,readFileSync,writeFileSync,openSync,closeSync,fsyncSync,rmdirSync,rmSync,unlinkSync,linkSync,fstatSync,readSync,constants} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 export const leaseLabel='io.brisabase.executor.lease';
 const groupLabel='io.brisabase.executor.qualification',uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -26,10 +26,20 @@ function emptyInventory(group){
   return !docker(['ps','-aq','--filter','label='+groupLabel+'='+group])&&!docker(['network','ls','-q','--filter','label='+groupLabel+'='+group]);
 }
 function receiptPath(root,group,lease){return join(dirname(root),'recovered-'+group+'-'+lease+'.json');}
+export function readPrivateReleaseJson(file){
+  const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+    const st=fstatSync(fd);
+    if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid private release file.');
+    const bytes=Buffer.alloc(4097);
+    let size=0;
+    while(size<bytes.length){const n=readSync(fd,bytes,size,bytes.length-size,null);if(!n)break;size+=n;}
+    if(size>4096||size!==st.size)throw new Error('Invalid private release file size.');
+    return JSON.parse(bytes.subarray(0,size).toString('utf8'));
+  }finally{closeSync(fd);}
+}
 function readReceipt(file,group,lease){
-  const st=lstatSync(file);
-  if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid recovery receipt.');
-  const value=JSON.parse(readFileSync(file,'utf8'));
+  const value=readPrivateReleaseJson(file);
   if(!value||Object.keys(value).sort().join(',')!=='containers,group,lease,networks,recoveredAt'||value.group!==group||value.lease!==lease||!Number.isInteger(value.containers)||value.containers<0||value.containers>2||!Number.isInteger(value.networks)||value.networks<0||value.networks>1||typeof value.recoveredAt!=='string'||!Number.isFinite(Date.parse(value.recoveredAt)))throw new Error('Invalid recovery receipt identity.');
   return value;
 }
@@ -50,9 +60,7 @@ export function recordReleaseCleanup(lockPath,group,lease){
   guard();
   if(!uuid.test(lease))throw new Error('Explicit lease required.');
   const root=rootFor(lockPath,group);privateDir(root);
-  const st=lstatSync(join(root,'journal.json'));
-  if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid cleanup journal.');
-  const j=JSON.parse(readFileSync(join(root,'journal.json'),'utf8'));
+  const j=readPrivateReleaseJson(join(root,'journal.json'));
   if(!j||j.version!==1||j.group!==group||j.lease!==lease||j.pid!==process.pid||j.boot!==readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim())throw new Error('Cleanup journal identity mismatch.');
   if(!emptyInventory(group))throw new Error('Release cleanup not confirmed.');
   durableReceipt(receiptPath(root,group,lease),{group,lease,containers:0,networks:0,recoveredAt:new Date().toISOString()});
@@ -78,9 +86,8 @@ export function recoverRelease(lockPath,group,expectedLease){
     if(!emptyInventory(group))throw new Error('Recovery receipt does not match empty inventory.');
     return {containers:previous.containers,networks:previous.networks};
   }
-  const journalFile=join(root,'journal.json'),st=lstatSync(journalFile);
-  if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Invalid release journal.');
-  const journal=JSON.parse(readFileSync(journalFile,'utf8'));
+  const journalFile=join(root,'journal.json');
+  const journal=readPrivateReleaseJson(journalFile);
   if(!journal||Object.keys(journal).sort().join(',')!=='boot,group,lease,pid,version'||journal.version!==1||journal.group!==group||journal.lease!==expectedLease||!Number.isSafeInteger(journal.pid)||journal.pid<2||journal.boot!==readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim())throw new Error('Journal identity mismatch; manual review required.');
   try{process.kill(journal.pid,0);throw new Error('Original worker may still be active.');}catch(e){if(e.code!=='ESRCH')throw e;}
   // Serialize recovery attempts before examining or retiring a dead lock.
@@ -93,9 +100,8 @@ export function recoverRelease(lockPath,group,expectedLease){
     catch(error){
       if(error.code!=='EEXIST')throw error;
       privateDir(lockPath);
-      const checkpoint=join(lockPath,'completed-start.json'),st=lstatSync(checkpoint);
-      if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)!==0||st.size>4096)throw new Error('Ambiguous host lock; manual review required.');
-      const cp=JSON.parse(readFileSync(checkpoint,'utf8'));
+      const checkpoint=join(lockPath,'completed-start.json');
+      const cp=readPrivateReleaseJson(checkpoint);
       if(!cp||Object.keys(cp).sort().join(',')!=='boot,container,group,lease,pid,version'||cp.version!==1||cp.group!==group||cp.lease!==expectedLease||cp.pid!==journal.pid||cp.boot!==journal.boot||! /^[a-f0-9]{64}$/.test(cp.container))throw new Error('Ambiguous host lock; manual review required.');
       const c=JSON.parse(docker(['inspect','--type','container',cp.container]))[0];
       if(c.Id!==cp.container||c.Config.Labels?.[groupLabel]!==group||c.Config.Labels?.[leaseLabel]!==expectedLease)throw new Error('Checkpoint ownership mismatch.');

@@ -1,3 +1,7 @@
+import { mkdtemp, writeFile, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { localArtifactPath, readLocalArtifact } from '../backup/localArtifact';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -211,3 +215,19 @@ function testBackupKeyRotation(): void {
   console.log('Backup rotation: old key recovery, new key writes, tampering and revoked key rejection PASS');
 }
 testBackupKeyRotation();
+
+async function testLocalBackupPaths() {
+  const dir=await mkdtemp(join(tmpdir(),'bb-artifact-contract-'));
+  const id='bak_'+'a'.repeat(20), linked='bak_'+'b'.repeat(20);
+  try {
+    assert.throws(()=>localArtifactPath(dir,'../escape'));
+    const file=localArtifactPath(dir,id);
+    await writeFile(file,'fixture',{mode:0o600});
+    assert.equal((await readLocalArtifact(dir,id)).toString(),'fixture');
+    if(process.platform!=='win32'){
+      await symlink(file,localArtifactPath(dir,linked));
+      await assert.rejects(readLocalArtifact(dir,linked));
+    }
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}
+testLocalBackupPaths().catch(error=>{console.error(error);process.exitCode=1;});

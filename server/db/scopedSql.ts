@@ -46,6 +46,9 @@ function scrubSingleQuotedStrings(sql: string): string {
 function normalizeSingleStatement(sql: string): { sql: string; scrubbed: string } {
   let normalized = String(sql || '').trim();
   if (!normalized) throw new Error('SQL statement is required.');
+  // The lexical gate models standard quoted SQL, not PostgreSQL escape-string
+  // or Unicode-escape syntax. Reject those forms before scanning.
+  if (normalized.length > 262144 || normalized.includes('\u0000') || normalized.includes('\\')) throw new Error('SQL exceeds the scoped editor input format.');
 
   let scrubbed = scrubSingleQuotedStrings(normalized);
   if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('SQL comments are not accepted in the scoped editor.');

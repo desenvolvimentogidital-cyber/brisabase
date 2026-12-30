@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { access, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, unlink, writeFile, open, rename, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 
 const VERSION = '1.0.1-beta.1';
 const cwd = process.cwd();
@@ -29,22 +31,54 @@ async function config(required = true) {
   return JSON.parse(await readFile(configPath, 'utf8'));
 }
 async function session() { return (await exists(sessionPath)) ? JSON.parse(await readFile(sessionPath, 'utf8')) : {}; }
+function apiOrigin(cfg) {
+  const endpoint=new URL(process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000');
+  const local=['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname);
+  if ((endpoint.protocol!=='https:' && !(local && endpoint.protocol==='http:')) || endpoint.username || endpoint.password || endpoint.pathname!=='/' || endpoint.search || endpoint.hash) throw new Error('Use an HTTPS API origin or local HTTP loopback.');
+  return endpoint.origin;
+}
+function sessionToken(auth, origin) {
+  if (process.env.BRISABASE_TOKEN) return process.env.BRISABASE_TOKEN;
+  if (auth.token && auth.origin!==origin) throw new Error('Saved session is not bound to this API origin. Log in again for this origin.');
+  return auth.token;
+}
+async function saveDownload(response,target,force) {
+  if(!response.body)throw new Error('Download body missing.');
+  const limit=512*1024*1024;
+  const declared=response.headers.get('content-length');
+  if(declared!==null && (!Number.isSafeInteger(Number(declared)) || Number(declared)<0 || Number(declared)>limit))throw new Error('Download exceeds CLI limit.');
+  const scratch=force?path.join(path.dirname(path.resolve(target)),'.bb-download-'+randomUUID()):target;
+  const fd=await open(scratch,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|(constants.O_NOFOLLOW||0),0o600);
+  let bytes=0,completed=false;
+  try {
+    // Read one chunk at a time; avoid buffering an untrusted response.
+    const meter=Readable.fromWeb(response.body);
+    try {
+      for await(const chunk of meter){bytes+=chunk.length;if(bytes>limit)throw new Error('Download exceeds CLI limit.');await fd.writeFile(chunk);}
+    } finally { meter.destroy(); }
+    if(declared!==null && !response.headers.get('content-encoding') && bytes!==Number(declared))throw new Error('Incomplete download.');
+    await fd.sync();
+    completed=true;
+  } finally { await fd.close(); if(!completed)await rm(scratch,{force:true}); }
+  if(force){try{await rename(scratch,target);}catch(error){await rm(scratch,{force:true});throw error;}}
+}
 
 async function request(method, apiPath, body, options = {}) {
   const cfg = await config(options.configRequired !== false);
   const auth = await session();
+  const origin = apiOrigin(cfg), token = sessionToken(auth, origin);
   const envId = environmentId(cfg);
   const headers = {
     ...(body === undefined || options.rawBody ? {} : { 'Content-Type': 'application/json' }),
     ...(options.contentType ? { 'Content-Type': options.contentType } : {}),
-    ...((process.env.BRISABASE_TOKEN || auth.token) ? { Authorization: `Bearer ${process.env.BRISABASE_TOKEN || auth.token}` } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(cfg.organizationId ? { 'x-organization-id': cfg.organizationId } : {}),
     ...(cfg.projectId ? { 'x-project-id': cfg.projectId } : {}),
     ...(envId ? { 'x-environment-id': envId } : {}),
     ...(options.headers || {}),
   };
-  const response = await fetch(`${process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000'}${apiPath}`, {
-    method,
+  const response = await fetch(`${origin}${apiPath}`, {
+    method, redirect:'error',
     headers,
     ...(body === undefined ? {} : { body: options.rawBody ? body : JSON.stringify(body) }),
   });
@@ -173,18 +207,19 @@ async function storage(args) {
   const [action, bucket, source, target] = args;
   if (!bucket || !source || !target) throw new Error(`Usage: brisabase storage ${action} <bucket> <source> <target>.`);
   const cfg = await config(); const auth = await session(); const envId = environmentId(cfg);
-  const headers = { ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}), 'x-project-id': cfg.projectId, 'x-environment-id': envId };
+  const origin=apiOrigin(cfg), token=sessionToken(auth,origin);
+  const headers = { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'x-project-id': cfg.projectId, 'x-environment-id': envId };
   if (action === 'upload') {
     const content = await readFile(source);
-    const response = await fetch(`${process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000'}/storage/v1/object/${encodeURIComponent(bucket)}/${target.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: content });
+    const response = await fetch(`${origin}/storage/v1/object/${encodeURIComponent(bucket)}/${target.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', redirect:'error', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: content });
     if (!response.ok) throw new Error(`Storage upload failed (${response.status}).`);
     return print(await response.json());
   }
   if (action === 'download') {
     if (await exists(target) && !args.includes('--force')) throw new Error(`Refusing to overwrite ${target}; pass --force to allow it.`);
-    const response = await fetch(`${process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000'}/storage/v1/object/${encodeURIComponent(bucket)}/${source.split('/').map(encodeURIComponent).join('/')}`, { headers });
+    const response = await fetch(`${origin}/storage/v1/object/${encodeURIComponent(bucket)}/${source.split('/').map(encodeURIComponent).join('/')}`, { headers, redirect:'error' });
     if (!response.ok) throw new Error(`Storage download failed (${response.status}).`);
-    await writeFile(target, Buffer.from(await response.arrayBuffer())); return print({ downloaded: target });
+    await saveDownload(response,target,args.includes('--force')); return print({ downloaded: target });
   }
   throw new Error('Storage action must be upload or download.');
 }
@@ -260,7 +295,9 @@ async function command(args) {
     const token = action === '--token' ? rest[0] : flag(args.slice(1), '--token');
     if (!token) throw new Error('Use "brisabase login --token <jwt>"; passwords are never accepted by the CLI.');
     await mkdir(path.dirname(sessionPath), { recursive: true });
-    await writeFile(sessionPath, JSON.stringify({ token, updatedAt: new Date().toISOString() }), { mode: 0o600 });
+    const origin=apiOrigin(await config(false));
+    const temporary=sessionPath+'.'+randomUUID()+'.tmp';
+    try { await writeFile(temporary, JSON.stringify({ token, origin, updatedAt: new Date().toISOString() }), { mode: 0o600, flag:'wx' }); await rename(temporary,sessionPath); } finally { await rm(temporary,{force:true}); }
     return print({ loggedIn: true });
   }
   if (group === 'logout') { if (await exists(sessionPath)) await unlink(sessionPath).catch(() => undefined); return print({ loggedOut: true }); }

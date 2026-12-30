@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, rmdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync, openSync, fstatSync, closeSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /*
@@ -284,7 +284,10 @@ async function run(): Promise<void> {
     const invokeAt=(target:string,command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,target,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
     const invoke=(command:string,...args:string[])=>invokeAt(origin.origin,command,...args);
     try{
-      writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600});
+      assert.match(String(cliWorker.id),/^[a-f0-9-]{36}$/);
+      assert.equal(typeof cliWorker.enrollmentToken,'string');
+      assert.ok(cliWorker.enrollmentToken.length>=32 && cliWorker.enrollmentToken.length<=512);
+      writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600,flag:'wx'});
       const occupied=join(dir,'occupied.json'),linked=join(dir,'linked.json'),unsafe=join(dir,'unsafe.json'),replay=join(dir,'replay.json');
       writeFileSync(occupied,'preserve me',{mode:0o600});
       symlinkSync(cliEnrollment,linked);
@@ -457,8 +460,8 @@ async function run(): Promise<void> {
           assert.equal(finishPosts,1);assert.match(finishLease,/^[a-f0-9-]{36}$/);
           assert.equal(existsSync(join(dir,'release-'+lostFinish.id)),false);
           const receipt=join(dir,'recovered-'+lostFinish.id+'-'+finishLease+'.json');
-          assert.equal(statSync(receipt).mode&0o777,0o600);
-          assert.equal(JSON.parse(readFileSync(receipt,'utf8')).lease,finishLease);
+          const receiptFd=openSync(receipt,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+          try { assert.equal(fstatSync(receiptFd).mode&0o777,0o600); assert.equal(JSON.parse(readFileSync(receiptFd,'utf8')).lease,finishLease); } finally { closeSync(receiptFd); }
           assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
           assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
           const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'lost finish quota held');

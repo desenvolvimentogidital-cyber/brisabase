@@ -23,7 +23,7 @@ const useProcessEnvironment = file === '--environment';
 let parsed = {};
 if (!useProcessEnvironment) {
   try { parsed = parseEnvFile(path.resolve(file)); }
-  catch { console.error(`[BRISABASE CONFIGURATION ERROR] Cannot read ${file}.`); process.exit(1); }
+  catch { console.error('[BRISABASE CONFIGURATION ERROR] Cannot read configuration file.'); process.exit(1); }
 }
 const env = { ...process.env, ...parsed };
 const failures = [];
@@ -189,7 +189,7 @@ if (!['sandbox','live'].includes(paddleEnvironment)) failures.push('PADDLE_ENVIR
 if (billingProvider === 'paddle') {
   for (const name of ['PADDLE_API_KEY','PADDLE_WEBHOOK_SECRET','PADDLE_PRICE_PRO','PADDLE_PRICE_TEAM']) required(name);
   const expectedPrefix = paddleEnvironment === 'live' ? 'pdl_live_apikey_' : 'pdl_sdbx_apikey_';
-  if (!String(env.PADDLE_API_KEY || '').startsWith(expectedPrefix) || weak(env.PADDLE_API_KEY)) failures.push(`PADDLE_API_KEY must be a non-placeholder ${paddleEnvironment} Paddle API key with at least 32 bytes`);
+  if (!String(env.PADDLE_API_KEY || '').startsWith(expectedPrefix) || weak(env.PADDLE_API_KEY)) failures.push('PADDLE_API_KEY must be a non-placeholder Paddle API key matching the configured environment with at least 32 bytes');
   if (!String(env.PADDLE_WEBHOOK_SECRET || '').startsWith('pdl_ntfset_') || weak(env.PADDLE_WEBHOOK_SECRET)) failures.push('PADDLE_WEBHOOK_SECRET must be a non-placeholder Paddle notification destination secret with at least 32 bytes');
   if (env.PADDLE_PRICE_PRO && !String(env.PADDLE_PRICE_PRO).startsWith('pri_')) failures.push('PADDLE_PRICE_PRO must be a Paddle price id');
   if (env.PADDLE_PRICE_TEAM && !String(env.PADDLE_PRICE_TEAM).startsWith('pri_')) failures.push('PADDLE_PRICE_TEAM must be a Paddle price id');
@@ -239,4 +239,4 @@ if (mode === 'managed') {
 }
 
 if (failures.length) { console.error('[BRISABASE CONFIGURATION ERROR]'); for (const failure of failures) console.error(`- ${failure}`); process.exit(1); }
-console.log(`[BRISABASE] production environment validation passed (${mode}).`);
+console.log('[BRISABASE] production environment validation passed.');

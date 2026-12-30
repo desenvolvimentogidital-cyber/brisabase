@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { db } from '../db/database';
@@ -22,6 +22,7 @@ import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes }
 import { BackupOperationLock } from './operationLock';
 import { assertBackupSize, MAX_BACKUP_CAPTURE_BYTES, MAX_BACKUP_CHAIN_BYTES, MAX_BACKUP_ARTIFACT_BYTES } from './backupLimits';
 import { assertComponentIntegrity } from './componentIntegrity';
+import { localArtifactPath, readLocalArtifact } from './localArtifact';
 import { BackupArtifact, BackupComponent, BackupContext, BackupManifest, BackupPayload, BackupRecord, BackupRetentionPolicy, BackupSchedule, BackupType, RestoreOptions, RestorePreview } from './types';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -77,9 +78,10 @@ export class BackupEngine {
       if (config.testMode) {
         try {
           for (const name of readdirSync(this.root)) {
-            if (!name.endsWith('.bbbak')) continue;
-            const artifact = JSON.parse(readFileSync(path.join(this.root, name), 'utf8')) as BackupArtifact;
-            if (artifact?.record?.id && artifact.record.encryption === 'aes-256-gcm') this.records.set(artifact.record.id, artifact.record);
+            if (!/^bak_[a-f0-9]{20}\.bbbak$/.test(name)) continue;
+            const id = name.slice(0,-6);
+            const artifact = JSON.parse((await readLocalArtifact(this.root,id)).toString('utf8')) as BackupArtifact;
+            if (artifact?.record?.id === id && artifact.record.encryption === 'aes-256-gcm') this.records.set(id, artifact.record);
           }
         } catch {
           // A test backup catalog is created lazily on the first snapshot.
@@ -108,7 +110,7 @@ export class BackupEngine {
   }
   public stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null; }
   private assertManage(ctx: BackupContext): void { if (!['owner', 'admin', 'service', 'service_role'].includes(ctx.role)) throw new Error('Only owner/admin/service roles can manage backups.'); }
-  private file(id: string): string { if (!/^bak_[a-f0-9]{20}$/.test(id)) throw new Error('Invalid backup identifier.'); return path.join(this.root, `${id}.bbbak`); }
+  private file(id: string): string { return localArtifactPath(this.root, id); }
   private async audit(ctx: BackupContext, action: string, resourceId: string, metadata?: Record<string, unknown>): Promise<void> {
     const entry = { organization_id: ctx.organizationId, project_id: ctx.projectId, environment_id: ctx.environmentId, user_id: ctx.userId || 'system', action, resource_type: 'backup', resource_id: resourceId, metadata: { ...metadata, requestId: ctx.requestId }, ip_address: ctx.ip, user_agent: ctx.userAgent };
     if (config.testMode) db.logAudit(entry);
@@ -120,7 +122,7 @@ export class BackupEngine {
     assertBackupSize(bytes.length);
     if (config.testMode) {
       await mkdir(this.root, { recursive: true });
-      await writeFile(this.file(artifact.record.id), bytes, { mode: 0o600 });
+      await writeFile(this.file(artifact.record.id), bytes, { mode: 0o600, flag: fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0) });
     } else {
       const storageKey = this.artifactKey(artifact.record);
       await this.artifactStore.putObject(storageKey, bytes, 'application/json');
@@ -144,7 +146,7 @@ export class BackupEngine {
   private async artifact(id: string, budget: { bytes: number }): Promise<BackupArtifact> {
     const record = await this.getRecord(id);
     if (!record) throw new Error('Backup not found.');
-    const content = config.testMode ? await readFile(this.file(id)) : await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
+    const content = config.testMode ? await readLocalArtifact(this.root, record.id) : await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
     if (!content) throw new Error('Backup artifact is missing from backup storage.');
     assertBackupSize(content.length);
     budget.bytes += content.length;
@@ -572,7 +574,7 @@ export class BackupEngine {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) return false;
     if ((await this.listBackupsAsync(ctx)).some((item) => item.baseBackupId === id)) throw new Error('Backup is a base for an incremental chain and cannot be deleted.');
-    if (config.testMode) await rm(this.file(id), { force: true });
+    if (config.testMode) await rm(this.file(record.id), { force: true });
     else {
       // The independent copy has its own operator-controlled retention; primary deletion must not propagate.
       await this.artifactStore.deleteObject(this.artifactKey(record));
@@ -689,7 +691,7 @@ export class BackupEngine {
     this.assertManage(ctx);
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
-    if (config.testMode) { const bytes = await readFile(this.file(id)); assertBackupSize(bytes.length); return bytes; }
+    if (config.testMode) return readLocalArtifact(this.root, record.id);
     const artifact = await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
     if (!artifact) throw new Error('Backup artifact is missing from backup storage.');
     return artifact;
