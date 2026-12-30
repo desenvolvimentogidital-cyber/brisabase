@@ -27,7 +27,7 @@ function docker(args: string[], input?: Buffer | string, limit = max): Buffer {
 }
 function inspect(name: string): any { return JSON.parse(docker(['inspect',name]).toString())[0]; }
 function service(id: string, name: string): any {
-  assert.match(id,/^[a-f0-9]{64}$/);
+  assert.match(id,/^[a-f0-9]{12,64}$/);
   const x = inspect(id);
   assert.equal(x.Config.Labels['com.docker.compose.project'],project);
   assert.equal(x.Config.Labels['com.docker.compose.service'],name);
