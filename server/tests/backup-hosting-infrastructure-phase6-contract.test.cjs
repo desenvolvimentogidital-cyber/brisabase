@@ -12,8 +12,16 @@ assert(migration.includes('runtime_instances'), 'runtime heartbeat persistence m
 assert(migration.includes('operations_incidents'), 'incident persistence missing');
 
 const certification = read('server/backup/recoveryCertification.ts');
-assert(certification.includes("WHERE status='passed'"), 'restore certification must require a passed drill');
-assert(certification.includes('config.backup.certified && row'), 'restore certification must require flag plus evidence');
+const recoveryEvidence = read('server/backup/recoveryEvidence.ts');
+assert(certification.includes('if (!config.backup.certified || !target) return result'), 'restore certification must require flag plus target');
+assert(certification.includes('ORDER BY started_at DESC,id DESC LIMIT 1'), 'latest matching attempt must take precedence');
+assert(!certification.includes("WHERE status='passed'"), 'a failed latest attempt must not be skipped');
+assert(certification.includes('!validRecoveryEvidence(row,target,config.release,config.storage.provider,fixture)'), 'restore certification must enforce evidence validation');
+assert(recoveryEvidence.includes("row.status !== 'passed'"), 'restore certification must require a passed drill');
+assert(recoveryEvidence.includes('RECOVERY_EVIDENCE_MAX_AGE_MS'), 'restore evidence must expire');
+assert(recoveryEvidence.includes('evidence.release !== release'), 'restore evidence must match release');
+assert(recoveryEvidence.includes('scope.environmentId === target.scope.environmentId'), 'restore evidence must match environment');
+assert(recoveryEvidence.includes('evidence.providerProjectId === target.providerProjectId'), 'PITR evidence must match provider project');
 const backupRoutes = read('server/routes/backup.ts');
 assert((backupRoutes.match(/await requireRestoreCertification/g) || []).length >= 2, 'snapshot restore and PITR endpoints must enforce certification');
 const pitr = read('server/routes/platformPitr.ts');

@@ -14,7 +14,10 @@ if (sdk.version !== pkg.version) throw new Error('SDK version must match platfor
 if (!read('developer/cli/brisabase.mjs').includes(`const VERSION = '${pkg.version}'`)) throw new Error('CLI version must match platform.');
 
 must('server/db/migrations/021_backup_hosting_infrastructure_phase6.sql', ['hosting_domains', 'backup_recovery_drills', 'runtime_instances', 'operations_incidents', 'hosting_domains_hostname_idx']);
-must('server/backup/recoveryCertification.ts', ["WHERE status='passed'", 'config.backup.certified && row', 'assertRecoveryCertified']);
+// A previous successful drill must not hide a newer failed attempt. Check
+// the actual current guard rather than the superseded WHERE status filter.
+must('server/backup/recoveryCertification.ts', ['if (!config.backup.certified || !target) return result', 'ORDER BY started_at DESC,id DESC LIMIT 1', '!validRecoveryEvidence(row,target,config.release,config.storage.provider,fixture)', 'assertRecoveryCertified', "evidence->'scope'->>'environmentId'=$5", "evidence->>'providerProjectId'=$2"]);
+must('server/backup/recoveryEvidence.ts', ["row.status !== 'passed'", 'RECOVERY_EVIDENCE_MAX_AGE_MS', 'evidence.release !== release', 'scope.environmentId === target.scope.environmentId', "target.kind === 'snapshot'", 'evidence.providerProjectId === target.providerProjectId']);
 must('server/routes/backup.ts', ['restoreCertificationConfigured', 'latestPassedRecoveryDrill', 'await requireRestoreCertification']);
 must('server/routes/platformPitr.ts', ['assertRecoveryCertified', 'RESTORE_ENTIRE_BRISABASE_DATABASE', '/internal/recovery/drills']);
 
