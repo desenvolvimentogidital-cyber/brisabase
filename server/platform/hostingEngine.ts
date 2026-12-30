@@ -270,20 +270,25 @@ export class HostingEngine {
   }
 
   private async storeFileLocked(client:PoolClient,ctx:HostingContext,row:any,filePath:string,content:Buffer,mimeType:string,cacheControl?:string){
+    // Revalidate at the shared persistence boundary, including non-HTTP callers.
+    // Use the binary byte count rather than a request-controlled .length property.
+    if (!Buffer.isBuffer(content)) throw new Error('Invalid hosting file content: Buffer required.');
+    const fileSize = Buffer.byteLength(content);
+    if (fileSize <= 0 || fileSize > 10 * 1024 * 1024) throw new Error('Invalid hosting file size; exceeds or is empty.');
     const manifest=Object.assign(Object.create(null),typeof row.manifest==='string'?JSON.parse(row.manifest):row.manifest||{});
     const existing=Object.hasOwn(manifest,filePath)?manifest[filePath]:undefined;
     const nextCount=Number(row.file_count||0)+(existing?0:1);
-    const nextBytes=Number(row.size_bytes||0)-Number(existing?.size||0)+content.length;
+    const nextBytes=Number(row.size_bytes||0)-Number(existing?.size||0)+fileSize;
     if(nextCount>MAX_FILES)throw new Error(`A deployment may contain at most ${MAX_FILES} files.`);
     if(nextBytes>MAX_DEPLOY_BYTES)throw new Error(`Hosting deployment exceeds the ${MAX_DEPLOY_BYTES} byte limit.`);
     // Storage metadata, quota reservation and deployment manifest share one
     // transaction. S3 uses immutable keys; an aborted commit leaves only an
     // unreferenced object for existing orphan reconciliation.
     const artifact=await realStorageEngine.upload(this.storageContext(ctx),SYSTEM_BUCKET,`sites/${row.site_id}/${row.id}/${filePath}`,content,mimeType.split(';')[0],{cacheControl:cacheControl||defaultCacheControl(filePath)},client);
-    if(typeof artifact.checksum!=='string'||!/^[a-f0-9]{64}$/.test(artifact.checksum)||artifact.size!==content.length)throw new Error('Hosting artifact metadata verification failed.');
-    manifest[filePath]={mimeType,size:content.length,cacheControl,checksum:artifact.checksum};
+    if(typeof artifact.checksum!=='string'||!/^[a-f0-9]{64}$/.test(artifact.checksum)||artifact.size!==fileSize)throw new Error('Hosting artifact metadata verification failed.');
+    manifest[filePath]={mimeType,size:fileSize,cacheControl,checksum:artifact.checksum};
     const next=(await client.query('UPDATE hosting_deployments SET manifest=$2,file_count=$3,size_bytes=$4 WHERE id=$1 RETURNING *',[row.id,JSON.stringify(manifest),nextCount,nextBytes])).rows[0];
-    return {row:next,result:{path:filePath,size:content.length,mimeType,checksum:artifact.checksum}};
+    return {row:next,result:{path:filePath,size:fileSize,mimeType,checksum:artifact.checksum}};
   }
 
   private async verifiedManifest(client:PoolClient,ctx:HostingContext,row:any):Promise<Record<string,any>>{
