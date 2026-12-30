@@ -19,6 +19,7 @@ import { observability } from '../observability';
 import { decryptAndVerify, encryptBackup } from './encryption';
 import { assertBackupArtifactScope, sameBackupScope, MAX_BACKUP_CHAIN } from './artifactScope';
 import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from './backupReplica';
+import { BackupOperationLock } from './operationLock';
 import { BackupArtifact, BackupComponent, BackupContext, BackupManifest, BackupPayload, BackupRecord, BackupRetentionPolicy, BackupSchedule, BackupType, RestoreOptions, RestorePreview } from './types';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -37,10 +38,7 @@ export class BackupEngine {
   private retention = new Map<string, BackupRetentionPolicy>();
   private schedules = new Map<string, BackupSchedule>();
   private timer: NodeJS.Timeout | null = null;
-  // A restore mutates a whole project environment.  Distinct scopes may be
-  // restored concurrently, but a second restore for the same scope is
-  // rejected before any database or object mutation starts.
-  private readonly activeRestores = new Set<string>();
+  private readonly operationLock = new BackupOperationLock(config.testMode ? undefined : (sql, values) => postgres.query(sql, values));
   private root = process.env.BACKUP_LOCAL_DIR || path.join(process.cwd(), 'server', 'backup', 'data');
   private readonly artifactStore = new S3StorageAdapter({
     endpoint: config.storage.s3Endpoint,
@@ -348,6 +346,10 @@ export class BackupEngine {
 
   public async createBackup(ctx: BackupContext, input: { type?: BackupType; components?: BackupComponent[] } = {}): Promise<BackupRecord> {
     this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'create', () => this.createBackupLocked(ctx, input));
+  }
+
+  private async createBackupLocked(ctx: BackupContext, input: { type?: BackupType; components?: BackupComponent[] }): Promise<BackupRecord> {
     await this.hydrate();
     const requestedType = input.type || 'full';
     const supported = config.testMode ? ALL_COMPONENTS : REAL_COMPONENTS;
@@ -410,7 +412,7 @@ export class BackupEngine {
     await this.persist(artifact);
     await this.audit(ctx, 'backup.created', id, { type: requestedType, components, baseBackupId });
     observability.metric('backup.created', 1, 'counter', { type: requestedType }, { ...ctx, service: 'backup' });
-    await this.enforceRetention(ctx);
+    await this.enforceRetentionLocked(ctx);
     return clone(artifact.record);
   }
 
@@ -439,6 +441,10 @@ export class BackupEngine {
 
   public async verifyBackup(ctx: BackupContext, id: string): Promise<{ valid: boolean; checksum: string }> {
     this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'verify', () => this.verifyBackupLocked(ctx, id));
+  }
+
+  private async verifyBackupLocked(ctx: BackupContext, id: string): Promise<{ valid: boolean; checksum: string }> {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
     try {
@@ -491,15 +497,11 @@ export class BackupEngine {
 
   public async restoreBackup(ctx: BackupContext, id: string, options: RestoreOptions = {}): Promise<RestorePreview> {
     this.assertManage(ctx);
-    const restoreKey = scopeKey(ctx);
-    if (this.activeRestores.has(restoreKey)) throw new Error('A restore is already in progress for this project environment.');
     if (options.dryRun) return this.previewRestore(ctx, id, options);
     // Restore requires explicit confirmation to prevent accidental overwrites.
     // Test mode is exempt because tests explicitly exercise restore flows.
     if (!config.testMode && !options.confirm) throw new Error('Restore requires explicit confirmation. Set confirm=true to proceed.');
-    // Reserve before the first asynchronous operation; release even when preview or catalog write fails.
-    this.activeRestores.add(restoreKey);
-    try {
+    return this.operationLock.run(ctx, 'restore', async () => {
       const preview = await this.previewRestore(ctx, id, options);
       const record = await this.getRecord(id);
       if (!record || !sameBackupScope(record, ctx)) throw new Error('Backup not found.');
@@ -536,9 +538,7 @@ export class BackupEngine {
       observability.metric('backup.restore_failed', 1, 'counter', {}, { ...ctx, service: 'backup' });
       throw error;
       }
-    } finally {
-      this.activeRestores.delete(restoreKey);
-    }
+    });
   }
 
   public async restorePointInTime(ctx: BackupContext, timestamp: string, options: RestoreOptions = {}): Promise<RestorePreview> {
@@ -552,7 +552,10 @@ export class BackupEngine {
 
   public async deleteBackup(ctx: BackupContext, id: string): Promise<boolean> {
     this.assertManage(ctx);
-    if (this.activeRestores.has(scopeKey(ctx))) throw new Error('A restore is already in progress for this project environment.');
+    return this.operationLock.run(ctx, 'delete', () => this.deleteBackupLocked(ctx, id));
+  }
+
+  private async deleteBackupLocked(ctx: BackupContext, id: string): Promise<boolean> {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) return false;
     if ((await this.listBackupsAsync(ctx)).some((item) => item.baseBackupId === id)) throw new Error('Backup is a base for an incremental chain and cannot be deleted.');
@@ -578,6 +581,11 @@ export class BackupEngine {
     return next;
   }
   public async enforceRetention(ctx: BackupContext): Promise<number> {
+    this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'retention', () => this.enforceRetentionLocked(ctx));
+  }
+
+  private async enforceRetentionLocked(ctx: BackupContext): Promise<number> {
     const policy = this.getRetention(ctx);
     const cutoff = Date.now() - policy.maxAgeDays * 86_400_000;
     const all = await this.listBackupsAsync(ctx);
@@ -585,7 +593,7 @@ export class BackupEngine {
     let deleted = 0;
     for (const record of candidates) {
       if (all.some((item) => item.baseBackupId === record.id)) continue;
-      if (await this.deleteBackup(ctx, record.id)) deleted += 1;
+      if (await this.deleteBackupLocked(ctx, record.id)) deleted += 1;
     }
     return deleted;
   }

@@ -71,6 +71,14 @@ start_s3 replica "$DRILL_REPLICA_USER" "$DRILL_REPLICA_SECRET" replica-fixtures
 start_s3 target "$DRILL_TARGET_USER" "$DRILL_TARGET_SECRET" target-fixtures
 start_pg source-pg
 start_pg target-pg
+# Verify durable claim semantics against a real disposable PostgreSQL, with independent sessions.
+docker exec -i "$prefix-target-pg" psql -v ON_ERROR_STOP=1 -U fixture_owner -d fixture <server/db/migrations/034_cloud_backup_operation_locks.sql
+claim_sql="INSERT INTO public.backup_operation_locks(organization_id,project_id,environment_id,token,operation) VALUES ('org','proj','env','00000000-0000-4000-8000-000000000001','restore') ON CONFLICT (organization_id,project_id,environment_id) DO NOTHING RETURNING token"
+test "$(docker exec "$prefix-target-pg" psql -qAt -v ON_ERROR_STOP=1 -U fixture_owner -d fixture -c "$claim_sql")" = '00000000-0000-4000-8000-000000000001'
+test -z "$(docker exec "$prefix-target-pg" psql -qAt -v ON_ERROR_STOP=1 -U fixture_owner -d fixture -c "${claim_sql/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002}")"
+test -z "$(docker exec "$prefix-target-pg" psql -qAt -v ON_ERROR_STOP=1 -U fixture_owner -d fixture -c "DELETE FROM public.backup_operation_locks WHERE organization_id='org' AND project_id='proj' AND environment_id='env' AND token='00000000-0000-4000-8000-000000000002' RETURNING token")"
+test "$(docker exec "$prefix-target-pg" psql -qAt -v ON_ERROR_STOP=1 -U fixture_owner -d fixture -c "DELETE FROM public.backup_operation_locks WHERE organization_id='org' AND project_id='proj' AND environment_id='env' AND token='00000000-0000-4000-8000-000000000001' RETURNING token")" = '00000000-0000-4000-8000-000000000001'
+echo 'Backup durable operation claim: separate PostgreSQL sessions, conflict and owner-only release PASS'
 docker exec "$prefix-source-pg" psql -v ON_ERROR_STOP=1 -U fixture_owner -d fixture -c "CREATE TABLE proof (id integer primary key, value text not null); INSERT INTO proof VALUES (1,'replica-recovery-proof');"
 docker exec "$prefix-source-pg" pg_dump -U fixture_owner -d fixture -Fc >"$scratch/source.dump"
 export DRILL_DIR="$scratch"

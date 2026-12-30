@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from '../backup/backupReplica';
+import { BackupOperationLock, CLAIM_BACKUP_OPERATION, RELEASE_BACKUP_OPERATION } from '../backup/operationLock';
 
 const routeSource = readFileSync('server/routes/backup.ts', 'utf8');
 
@@ -91,3 +92,43 @@ async function testBackupReplica(): Promise<void> {
   console.log('Backup replica contract passed: distinct configuration, verified write, primary loss fallback and fail-closed replication.');
 }
 testBackupReplica().catch(error => { console.error(error); process.exitCode = 1; });
+
+async function testBackupOperationLock(): Promise<void> {
+  const claims = new Map<string, unknown>();
+  const query = async (sql: string, params: unknown[]) => {
+    const key = JSON.stringify(params.slice(0, 3));
+    const token = params[3];
+    if (sql === CLAIM_BACKUP_OPERATION) {
+      if (claims.has(key)) return [];
+      claims.set(key, token);
+      return [{ token }];
+    }
+    assert.equal(sql, RELEASE_BACKUP_OPERATION);
+    if (claims.get(key) !== token) return [];
+    claims.delete(key);
+    return [{ token }];
+  };
+  const a = new BackupOperationLock(query);
+  const b = new BackupOperationLock(query);
+  const scope = { organizationId: 'org', projectId: 'project', environmentId: 'env' };
+  let finish!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const held = a.run(scope, 'restore', async () => {
+    entered();
+    await new Promise<void>(resolve => { finish = resolve; });
+  });
+  await started;
+  try {
+    for (const operation of ['create', 'delete', 'verify', 'retention', 'restore'] as const) {
+      await assert.rejects(b.run(scope, operation, async () => assert.fail('conflicting operation entered')), /already in progress/);
+    }
+    await assert.rejects(a.run(scope, 'restore', async () => assert.fail('local duplicate entered')), /already in progress/);
+    assert.equal(await b.run({ ...scope, environmentId: 'other' }, 'create', async () => 7), 7);
+  } finally { finish(); await held; }
+  await assert.rejects(b.run(scope, 'create', async () => { throw new Error('fixture failure'); }), /fixture failure/);
+  assert.equal(await a.run(scope, 'delete', async () => 'released'), 'released');
+  assert.equal(claims.size, 0);
+  console.log('Backup operation lock contract: local and cross-instance exclusion, separate scopes and release on failure passed.');
+}
+testBackupOperationLock().catch(error => { console.error(error); process.exitCode = 1; });
