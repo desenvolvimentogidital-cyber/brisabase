@@ -67,6 +67,7 @@
     "dotenv": "^17.2.3",
     "express": "4.22.3",
     "express-async-errors": "^3.1.1",
+    "express-rate-limit": "8.7.6",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "nodemailer": "10.6.11",
