@@ -204,7 +204,7 @@ export class StorageEngine {
     const enriched: Record<string, unknown> = {
       ...metadata,
       contentType: mimeType,
-      size: data.length,
+      size: Buffer.byteLength(data),
       checksum: createHash('sha256').update(data).digest('hex'),
     };
     if (!mimeType.startsWith('image/')) return enriched;

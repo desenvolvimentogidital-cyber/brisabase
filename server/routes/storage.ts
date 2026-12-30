@@ -4,6 +4,7 @@ import express from 'express';
 import { verifyJwt } from '../auth/jwt';
 import { db } from '../db/database';
 import { storageEngine } from '../storage/storageEngine';
+import { copyRawUploadBody } from '../storage/rawUploadBody';
 import { StorageImageTransformOptions, StorageListOptions, StorageOpContext } from '../storage/types';
 
 export const storageRouter = Router();
@@ -234,7 +235,7 @@ async function uploadFromRequest(req: StorageRequest, res: Response, bucket: str
     mimeType = parsed.mimeType || mimeType;
     metadata = parsed.metadata;
   } else if (Buffer.isBuffer(req.body)) {
-    data = req.body;
+    data = copyRawUploadBody(req.body);
     const rawMetadata = req.headers['x-storage-metadata'];
     try { metadata = rawMetadata ? JSON.parse(String(rawMetadata)) : undefined; } catch { return void sendError(res, 'INVALID_METADATA', 'x-storage-metadata must contain JSON.'); }
   } else if (req.body && typeof req.body === 'object') {

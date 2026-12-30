@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fork, ChildProcess } from 'node:child_process';
 import { transform } from 'esbuild';
+import { resolveExecutorRpcCallback } from './rpcCallback';
 
 const PORT = Number(process.env.PORT || process.env.FUNCTIONS_EXECUTOR_PORT || 3100);
 const EXECUTOR_TOKEN = process.env.FUNCTIONS_EXECUTOR_TOKEN || '';
@@ -40,15 +41,6 @@ function authorize(req: express.Request): boolean {
   return auth.startsWith('Bearer ') && Buffer.byteLength(EXECUTOR_TOKEN, 'utf8') >= 32 && equalSecret(auth.slice(7).trim(), EXECUTOR_TOKEN);
 }
 
-function validCallback(raw: string): URL {
-  const callback = new URL(raw);
-  const expected = new URL(API_ORIGIN);
-  if (callback.origin !== expected.origin || !callback.pathname.startsWith('/internal/functions/rpc/') || callback.search || callback.hash || callback.username || callback.password) {
-    throw new Error('Function RPC callback is outside the configured API origin.');
-  }
-  return callback;
-}
-
 function childPath(): string {
   return process.env.FUNCTIONS_EXECUTOR_CHILD_PATH || path.join(process.cwd(), 'dist', 'server', 'functions-executor-child.cjs');
 }
@@ -75,7 +67,7 @@ async function execute(body: any): Promise<ExecutorEnvelope> {
   if (!source || Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) throw Object.assign(new Error('Function source is empty or exceeds the 256 KB limit.'), { status: 400 });
   const timeoutMs = Math.min(Math.max(Number(body?.limits?.timeoutMs || 30_000), 1_000), 60_000);
   const memoryMb = Math.min(Math.max(Number(body?.limits?.memoryMb || 256), 128), 1024);
-  const callback = validCallback(String(body?.rpc?.url || ''));
+  const callback = resolveExecutorRpcCallback(body?.rpc?.url, API_ORIGIN);
   const capability = String(body?.rpc?.token || '');
   if (Buffer.byteLength(capability, 'utf8') < 32) throw Object.assign(new Error('Function RPC capability is invalid.'), { status: 400 });
 

@@ -8,6 +8,8 @@ import { classifyFunctionRoute } from '../functions/routePlane';
 import { redisClient } from '../redis';
 import { generateRandomToken, matchesOAuthState } from '../auth/cryptoUtils';
 import { storageGateway } from '../routes/realStorage';
+import { resolveExecutorRpcCallback } from '../functions/rpcCallback';
+import { copyRawUploadBody } from '../storage/rawUploadBody';
 
 type Captured = { statusCode: number; body?: unknown; nextCalled: boolean };
 
@@ -48,6 +50,34 @@ async function invokeStorage(headers: Record<string, string>): Promise<Captured>
 }
 
 async function main(): Promise<void> {
+  // Cloud phase 07: raw upload type boundary and executor callback confinement.
+  const raw = Buffer.from([0, 127, 255]);
+  const copied = copyRawUploadBody(raw);
+  assert.deepEqual(copied, raw);
+  assert.notEqual(copied, raw);
+  raw[0] = 42;
+  assert.equal(copied?.[0], 0);
+  assert.deepEqual(copyRawUploadBody(Buffer.alloc(0)), Buffer.alloc(0));
+  for (const invalid of ['abc', [1, 2], { type: 'Buffer', data: [1, 2] }, new Uint8Array([1]), null, undefined]) {
+    assert.equal(copyRawUploadBody(invalid), undefined);
+  }
+  const session = 'frpc_' + 'a'.repeat(32);
+  const origin = 'https://api.example.test';
+  const callback = origin + '/internal/functions/rpc/' + session;
+  assert.equal(resolveExecutorRpcCallback(callback, origin).href, callback);
+  const internal = 'http://brisabase:8080';
+  assert.equal(resolveExecutorRpcCallback(internal + '/internal/functions/rpc/' + session, internal).origin, internal);
+  for (const invalid of [
+    'https://other.example.test/internal/functions/rpc/' + session,
+    callback + '?q=1', callback + '#fragment', callback + '/extra',
+    origin + '/internal/functions/rpc/invalid',
+    origin + '/internal/functions/rpc/%2e%2e/' + session,
+    origin + '/internal/functions/rpc/../rpc/' + session,
+    'https://user@api.example.test/internal/functions/rpc/' + session,
+    [callback], null,
+  ]) {
+    assert.throws(() => resolveExecutorRpcCallback(invalid, origin));
+  }
   const state = generateRandomToken(32);
   assert.equal(matchesOAuthState(state, state), true);
   const consumeFixture = 'oauth-consume-regression:' + generateRandomToken(16);
