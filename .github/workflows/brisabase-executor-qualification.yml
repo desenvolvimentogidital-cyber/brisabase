@@ -37,3 +37,7 @@ jobs:
         env:
           BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
         run: node scripts/test-cloud-gateway-tls.mjs
+      - name: Qualify actual Caddy edge HTTPS with a local test authority
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: "true"
+        run: node scripts/test-hosting-caddy-tls.mjs
