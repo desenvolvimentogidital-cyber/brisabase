@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import { Router, raw } from 'express';
+import { rateLimit, type Store } from 'express-rate-limit';
+import { redisClient } from '../redis';
 import { hostingEngine, HostingContext } from '../platform/hostingEngine';
 import { config } from '../config';
 
@@ -92,6 +94,27 @@ hostingCustomDomainRouter.use(async(req,res,next)=>{
   }catch{return deny();}
 });
 
+// Shared Redis window: Caddy's authorization endpoint must not allow
+// unlimited authentication attempts across API replicas.
+const ASK_WINDOW_MS=60_000;
+class HostingAskStore implements Store {
+  readonly localKeys=false;
+  readonly prefix='rate:hosting:tls-ask:v1:';
+  async increment(key:string){return redisClient.incrementHttpWindow(this.prefix+key,ASK_WINDOW_MS);}
+  async decrement(key:string){await redisClient.decrementHttpWindow(this.prefix+key);}
+  async resetKey(key:string){await redisClient.del(this.prefix+key);}
+}
+const hostingAskLimit=rateLimit({
+  windowMs:ASK_WINDOW_MS,
+  limit:120,
+  ipv6Subnet:56,
+  standardHeaders:'draft-8',
+  legacyHeaders:false,
+  passOnStoreError:false,
+  store:new HostingAskStore(),
+  message:{error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many certificate authorization attempts.'}},
+});
+
 function operatorAuthorized(req:any):boolean{
   if(req.headers['x-brisabase-public-edge']!==undefined||req.headers['x-brisabase-hosting-only']!==undefined)return false;
   const expected=config.hosting.caddyAskToken;
@@ -101,7 +124,7 @@ function operatorAuthorized(req:any):boolean{
   const b=crypto.createHash('sha256').update(received).digest();
   return crypto.timingSafeEqual(a,b);
 }
-hostingInternalRouter.get('/internal/hosting/domain-authorized',async(req,res)=>{
+hostingInternalRouter.get('/internal/hosting/domain-authorized',hostingAskLimit,async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   if(!operatorAuthorized(req))return res.status(401).end();
   const domain=req.query?.domain;

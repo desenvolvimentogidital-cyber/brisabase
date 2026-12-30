@@ -397,6 +397,24 @@ async function runContract(): Promise<void> {
       assert.deepEqual(boundary,{origin:'null',localDenied:true,cookieDenied:true});
     }finally{await browser.close();}
     console.log('Hosting browser opaque-origin sandbox, preview no-store, scoped redirects and virtual-host isolation: PASS');
+    // Exercise the real shared Redis limiter with unauthenticated attempts.
+    // The certificate ask route must deny every attempt and eventually throttle.
+    const ask='/internal/hosting/domain-authorized?domain=unverified-host.contract.invalid';
+    let throttled=false;
+    for(let attempt=0;attempt<121;attempt++){
+      const denied=await response(ask);
+      if(denied.status===429){
+        const detail=await payload(denied);
+        assert.equal(detail.error.code,'RATE_LIMIT_EXCEEDED');
+        throttled=true;
+        break;
+      }
+      assert.equal(denied.status,401,'Missing certificate authorization token must be denied');
+      await denied.text();
+    }
+    assert.ok(throttled,'Certificate authorization attempts must be rate-limited');
+    assert.equal((await response('/health/required')).status,200);
+    console.log('Hosting TLS authorization Redis rate limit and fail-closed token check: PASS');
     await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE,{projectId:projectA.id,environmentId:environmentA.id,organizationId:organizationA.id,apiKey:keyA.fullSecretKey,table:replayTable,bucket:bucketName,uploadId:resumed.id,oldSession:oldSession.id,otherSession:otherSession.id});
     console.log('SDK multipart fixture: 56 MiB committed before application restart.');
   }
