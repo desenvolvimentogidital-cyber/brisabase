@@ -27,7 +27,7 @@ const t=map[key],tls=t?.tls;
 if(!t||typeof t.host!=='string'||!isIPv4(t.host)||!Number.isInteger(t.port)||t.port<1024||t.port>65535)throw new Error('Invalid probe target.');
 const [a,b]=t.host.split('.').map(Number);
 if(!(a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)))throw new Error('Probe target must be private.');
-if(!tls||typeof tls.ca!=='string'||tls.ca.length>16384||typeof tls.servername!=='string'||!/^release-[a-z0-9-]{1,63}\\.internal$/.test(tls.servername)||typeof tls.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(tls.fingerprint))throw new Error('Invalid probe TLS policy.');
+if(!tls||typeof tls.ca!=='string'||tls.ca.length>16384||typeof tls.servername!=='string'||!/^release-[a-z0-9-]{1,63}\.internal$/.test(tls.servername)||typeof tls.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(tls.fingerprint))throw new Error('Invalid probe TLS policy.');
 new X509Certificate(tls.ca);
 const bundle=rotatingClient('/client/identity.json','/operator/client-policy.json')();
 const q=request({hostname:t.host,port:t.port,path:'/health',method:'GET',agent:false,ca:tls.ca,servername:tls.servername,cert:bundle.cert,key:bundle.key,rejectUnauthorized:true,minVersion:'TLSv1.2',checkServerIdentity:(_host,c)=>{
