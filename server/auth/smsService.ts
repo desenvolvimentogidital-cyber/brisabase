@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { assertExternalProviderAllowed, externalProviderAllowed } from '../security/externalProviderPolicy';
 
 function normalizePhone(phone:string):string {
   const cleaned=String(phone||'').trim().replace(/[\s()-]/g,'');
@@ -8,8 +9,9 @@ function normalizePhone(phone:string):string {
 
 export class SmsService {
   public normalize(phone:string):string{return normalizePhone(phone);}
-  public isConfigured():boolean{return Boolean(process.env.TWILIO_ACCOUNT_SID&&process.env.TWILIO_AUTH_TOKEN&&process.env.TWILIO_FROM_NUMBER);}
+  public isConfigured():boolean{return externalProviderAllowed(config.externalProviderProfile, 'sms') && Boolean(process.env.TWILIO_ACCOUNT_SID&&process.env.TWILIO_AUTH_TOKEN&&process.env.TWILIO_FROM_NUMBER);}
   public async sendMessage(phone:string,body:string):Promise<void>{
+    assertExternalProviderAllowed(config.externalProviderProfile, 'sms');
     const to=normalizePhone(phone);const sid=process.env.TWILIO_ACCOUNT_SID||'';const token=process.env.TWILIO_AUTH_TOKEN||'';const from=process.env.TWILIO_FROM_NUMBER||'';
     const message=String(body||'').trim(); if(!message||message.length>1600) throw new Error('SMS body is required and must be at most 1600 characters.');
     if(!sid||!token||!from) throw new Error('[BRISABASE SMS ERROR] Twilio SMS is not configured.');

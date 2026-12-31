@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { config } from '../config';
+import { externalProviderAllowed } from '../security/externalProviderPolicy';
 
 export type PitrStatus = {
   provider: 'neon';
@@ -54,7 +55,7 @@ function safePreserveName(timestamp: Date): string {
 
 export class NeonPitrProvider {
   public configured(): boolean {
-    return enabled() && Boolean(projectId()) && Buffer.byteLength(apiKey(), 'utf8') >= 20;
+    return externalProviderAllowed(config.externalProviderProfile,'neon') && enabled() && Boolean(projectId()) && Buffer.byteLength(apiKey(), 'utf8') >= 20;
   }
 
   private async api<T>(pathname: string, init: RequestInit = {}): Promise<T> {

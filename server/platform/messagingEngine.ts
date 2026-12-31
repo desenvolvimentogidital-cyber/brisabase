@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { config } from '../config';
+import { assertExternalProviderAllowed, externalProviderAllowed } from '../security/externalProviderPolicy';
 import { postgres } from '../db/postgres';
 import { encryptSecret, decryptSecret } from '../auth/cryptoUtils';
 import { controlRepository } from '../db/controlRepository';
@@ -103,7 +105,7 @@ export class MessagingEngine {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
 
-  public configured(): boolean { return Boolean(serviceAccountFromEnv()); }
+  public configured(): boolean { return externalProviderAllowed(config.externalProviderProfile, 'fcm') && Boolean(serviceAccountFromEnv()); }
 
   public start(): void {
     if (this.running) return;
@@ -171,6 +173,7 @@ export class MessagingEngine {
 
   public async createMessage(ctx: MessagingContext, input: MessageInput): Promise<any> {
     this.assertManage(ctx);
+    assertExternalProviderAllowed(config.externalProviderProfile, 'fcm');
     const body = String(input.body || '').trim();
     if (!body || body.length > 4_000) throw new Error('Push message body is required and must be at most 4000 characters.');
     const title = input.title ? String(input.title).trim().slice(0, 255) : null;
@@ -197,6 +200,7 @@ export class MessagingEngine {
 
   public async send(ctx: MessagingContext, messageId: string): Promise<any> {
     this.assertManage(ctx);
+    assertExternalProviderAllowed(config.externalProviderProfile, 'fcm');
     const row = (await postgres.query<any>(
       `SELECT * FROM messaging_messages WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4`,
       [messageId, ctx.organizationId, ctx.projectId, ctx.environmentId],
@@ -277,6 +281,7 @@ export class MessagingEngine {
   }
 
   private async oauthAccessToken(account: ServiceAccount): Promise<string> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'fcm');
     if (this.accessToken && this.accessToken.expiresAt > Date.now() + 60_000) return this.accessToken.value;
     const now = Math.floor(Date.now() / 1000);
     const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
@@ -306,6 +311,7 @@ export class MessagingEngine {
   }
 
   private async sendFcm(token: string, message: { title?: string; body: string; data: Record<string, unknown> }): Promise<void> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'fcm');
     const account = serviceAccountFromEnv();
     if (!account) throw new Error('FCM is not configured.');
     const accessToken = await this.oauthAccessToken(account);

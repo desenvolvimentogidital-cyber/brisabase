@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { parseExternalProviderProfile, assertIndependentBilling } from './security/externalProviderPolicy';
 dotenv.config();
 
 type DeploymentMode = 'managed' | 'self-hosted';
@@ -153,6 +154,7 @@ export const config = {
   nodeEnv,
   production,
   deploymentMode: mode,
+  externalProviderProfile: parseExternalProviderProfile(process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE),
   release: process.env.BRISABASE_RELEASE || process.env.RENDER_GIT_COMMIT || '',
   databaseUrl,
   databaseMigrationUrl,
@@ -350,3 +352,6 @@ export const config = {
     if (config.observability.otlpEndpoint) validPublicUrl('OTEL_EXPORTER_OTLP_ENDPOINT', config.observability.otlpEndpoint, ['https:']);
   },
 };
+
+// Reject incompatible billing configuration even outside production/test boot paths.
+assertIndependentBilling(config.externalProviderProfile, config.billing.provider);

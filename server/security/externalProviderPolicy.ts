@@ -1,0 +1,27 @@
+/** E01: explicit provider policy. Not a network sandbox; legacy remains the default. */
+export type ExternalProviderProfile = 'legacy' | 'independent';
+export type DeferredProvider = 'fcm' | 'sms' | 'ai' | 'oauth' | 'neon' | 'paddle';
+
+export function parseExternalProviderProfile(value: string | undefined): ExternalProviderProfile {
+  if (value === undefined || value === 'legacy') return 'legacy';
+  if (value === 'independent') return 'independent';
+  throw new Error('BRISABASE_EXTERNAL_PROVIDER_PROFILE must be legacy or independent.');
+}
+
+export function externalProviderAllowed(profile: ExternalProviderProfile, _provider: DeferredProvider): boolean {
+  return profile === 'legacy';
+}
+
+export function assertExternalProviderAllowed(profile: ExternalProviderProfile, provider: DeferredProvider): void {
+  if (!externalProviderAllowed(profile, provider)) {
+    throw Object.assign(new Error('External provider is disabled by the independent profile: ' + provider), {
+      code: 'EXTERNAL_PROVIDER_DISABLED',
+    });
+  }
+}
+
+export function assertIndependentBilling(profile: ExternalProviderProfile, billingProvider: string): void {
+  if (profile === 'independent' && billingProvider !== 'disabled') {
+    assertExternalProviderAllowed(profile, 'paddle');
+  }
+}

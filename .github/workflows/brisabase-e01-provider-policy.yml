@@ -1,0 +1,36 @@
+name: BrisaBase E01 provider policy
+on:
+  push:
+    branches: [evolution/brisabase-cloud-e01]
+    paths:
+      - 'server/security/externalProviderPolicy.ts'
+      - 'server/tests/e01-external-provider-policy.test.ts'
+      - 'server/config.ts'
+      - 'server/auth/smsService.ts'
+      - 'server/auth/oauth.ts'
+      - 'server/platform/messagingEngine.ts'
+      - 'server/platform/advancedPlatformEngine.ts'
+      - 'server/backup/neonPitrProvider.ts'
+      - 'docker-compose.local.yml'
+      - 'docker-compose.production.yml'
+      - 'package.json'
+      - '.github/workflows/brisabase-e01-provider-policy.yml'
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run release:manifest:verify
+      - run: npm run typecheck
+      - run: npm run test:e01:providers
+      - name: Legacy static contracts
+        run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs
