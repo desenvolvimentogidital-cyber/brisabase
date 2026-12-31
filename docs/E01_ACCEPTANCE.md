@@ -1,0 +1,25 @@
+# E01 — critérios de aceite e evidências cumulativas
+
+Estado: candidato em validação. Não é release, deploy ou homologação integral. Base F09 imutável `c36ca0c24c79d420c6beb09d5e3266fa366a662a`. Main imutável `da739c72c18c3a2e69b88c1672d08f93d3c2caad`. E01-N SHA `e30ba03b01c7c87cd992668696a0a1f41b0bd379`, [execução aprovada 53033236060](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53033236060).
+
+| Critério | Evidência confirmada E01-N | Estado |
+|---|---|---|
+| Inventário e referências individuais | 411/411; 71 FUTURO separados, lacunas preservadas | Passagem estática concluída |
+| Política de provedores opt-in | testes focal/legacy, guardas em runtime, DNS Hosting | Aprovado focal |
+| Topologia e credenciais locais | seis serviços saudáveis sem credenciais verificadas, endpoints Compose restritos | Aprovado para stack descartável |
+| Rede | bridge interna, ausência de portas host, sentinela IPv4 inacessível a API/executor | Aprovado no escopo; não firewall geral/DNS/IPv6 |
+| SMTP | recuperação local completa via Mailpit | Aprovado para teste; MTA público E06 |
+| Backup e transição | backup criptografado preservado após restart, restore banco/storage/security, recusa SSO obrigatório | Aprovado no escopo; PITR local E02 |
+| Regressão legada | npm run test:ci, build SDK e phase8:verify | Aprovado no SHA E01-N |
+| Carga REST | 600/600, 15 concorrentes, p95 1004,1 ms <= 2000, zero falhas | Aprovado |
+| Licenças npm | 428 entradas lockfile, 315 instaladas, 113 não instaladas, 22 sem arquivo de licença top-level | Inventário parcial; distribuição não liberada |
+| Regressão Docker/browser/produção descartável | mesmo script integral da F09, perfil legacy | E01-O pendente |
+| RustFS/replica/executor | mesmas provas existentes de F09 | E01-O pendente |
+| CodeQL security-extended | SARIF local com contagem obrigatória; nenhum upload extra | E01-O pendente |
+| Imagens/OS e evidências de licença | identidade da imagem e metadados disponíveis, busca delimitada de notices | E01-O pendente; revisão de obrigações ainda necessária |
+
+## Limites e decisões
+
+E01-O não altera código de runtime. Reexecuta os scripts legados integrais em runners padrão; fixtures são exclusivamente descartáveis. O gate independente mantém os testes da E01-N. O gate legado usa legacy porque contratos anteriores incluem integrações que o perfil independente suspende; não confundir teste legacy com homologação de todas as funcionalidades em independent. CodeQL local usa as mesmas queries da F09, mas não publica SARIF em Code Scanning e não substitui os dois eventos push/PR históricos. Não haverá upload de pacotes ou artefatos de release, cache novo ou publicação; somente logs das execuções. Não afirmar custo operacional zero.
+
+Depois do resultado, revisar evidências por SHA, classificação dos itens de licença faltantes, licenças das imagens e obrigações de distribuição, eventuais achados de segurança, escopo e lacunas de egress (inclusive DNS forwarding/IPv6). Para produção: domínio/TLS, MTA público, capacidade, backup físico independente e regras de acesso exigem etapas e autorização próprias. E02 não liberada automaticamente por um job verde; consolidar o aceite e as pendências explícitas.

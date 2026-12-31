@@ -17,6 +17,9 @@ on:
       - 'server/platform/messagingEngine.ts'
       - 'server/platform/hostingEngine.ts'
       - 'scripts/e01-installed-license-inventory.cjs'
+      - 'scripts/e01-container-license-inventory.sh'
+      - 'scripts/e01-check-codeql-sarif.cjs'
+      - 'docs/E01_ACCEPTANCE.md'
       - 'server/tests/docker.load.test.ts'
       - 'server/platform/advancedPlatformEngine.ts'
       - 'server/backup/neonPitrProvider.ts'
@@ -114,9 +117,109 @@ jobs:
           docker compose exec -T -e BRISABASE_LOAD_SMOKE=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_LOAD_REQUESTS=300 -e BRISABASE_LOAD_ROUNDS=2 -e BRISABASE_LOAD_CONCURRENCY=15 -e BRISABASE_LOAD_P95_MS=2000 brisabase node --experimental-strip-types /tmp/e01-load.ts
           docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
           docker compose exec -T brisabase df -h /app /tmp
+      - name: Record running image identities and available OS license metadata
+        run: bash scripts/e01-container-license-inventory.sh
       - name: Print diagnostics on failure
         if: failure()
         run: docker compose ps -a && docker compose logs --no-color --tail 100
       - name: Remove only this disposable stack
         if: always()
         run: docker compose down --volumes --remove-orphans
+
+  cumulative-docker-browser:
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      BRISABASE_EXTERNAL_PROVIDER_PROFILE: legacy
+      BILLING_PROVIDER: disabled
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run release:manifest:verify
+      - name: Re-run complete historical release qualification on disposable stacks
+        run: npm run release:validate:docker
+      - name: Package candidates locally without publishing
+        run: npm run build:sdk && npm run release:package
+      - name: Record candidate checksums in job log
+        run: |
+          test -f artifacts/BRISABASE_ARTIFACT_SHA256SUMS.txt || find artifacts -maxdepth 1 -type f -name '*SHA256*'
+          find artifacts -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum
+      - name: Verify hobby and enterprise configurations without starting them
+        run: |
+          docker compose --env-file .env.hobby.example -f docker-compose.local.yml -f docker-compose.hobby.yml config --quiet
+          docker compose --env-file .env.enterprise.example -f docker-compose.enterprise.yml config --quiet
+
+  rustfs-and-executor:
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run release:manifest:verify
+      - name: Qualify real S3 operations and scoped IAM
+        run: bash scripts/qualify-rustfs-s3.sh
+      - name: Recover encrypted backup from separate disposable storage and database
+        env:
+          BRISABASE_DISPOSABLE_BACKUP_DRILL: 'true'
+        run: bash scripts/qualify-backup-replica.sh
+      - name: Qualify encrypted identity custody and cold restoration
+        run: node scripts/test-cloud-identity-custody.mjs
+      - name: Qualify isolated candidate execution and failure preservation
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: 'true'
+        run: node scripts/test-cloud-executor-qualification.mjs
+      - name: Qualify local HTTP release promotion and recovery
+        run: node scripts/test-cloud-local-release-router.mjs
+      - name: Qualify Docker internal network HTTP routing and rollback
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: 'true'
+        run: node scripts/test-cloud-docker-routing.mjs
+      - name: Qualify direct streaming HTTP gateway without Docker socket
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: 'true'
+        run: node scripts/test-cloud-scoped-gateway.mjs
+      - name: Qualify authenticated internal HTTPS release identities
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: 'true'
+        run: node scripts/test-cloud-gateway-tls.mjs
+      - name: Qualify actual Caddy edge HTTPS with a local test authority
+        env:
+          BRISABASE_DISPOSABLE_EXECUTOR_TEST: 'true'
+        run: node scripts/test-hosting-caddy-tls.mjs
+
+  codeql-local:
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - name: Analyze locally without uploading database or SARIF
+        uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          category: /language:javascript-typescript
+          output: ${{ runner.temp }}/e01-codeql-sarif
+          upload: never
+          upload-database: false
+      - name: Assert CodeQL findings require review
+        run: node scripts/e01-check-codeql-sarif.cjs "${{ runner.temp }}/e01-codeql-sarif"

@@ -125,3 +125,7 @@ E01-L aprovado. 46 IDs tiveram fontes inspecionadas e lacunas delimitadas por ev
 ## E01-N — consolidação das referências, licenças e carga (pendente)
 
 Todas as 411 linhas receberam referência estática; 83 novas avaliações não são funcionalidades prontas. E01-M policy e Compose verdes, regressão não chegou a executar por falha de download de action no runner. O novo gate reutiliza instalação do job policy e mantém SHA pins. Inventário de license/notice real (hash, arquivo e declaração) após npm ci, sem concluir conformidade; atenção especial a libvips LGPL, lightningcss MPL, caniuse-lite CC-BY e imagens/OS. Bloqueio de cadastro e verificação DNS de domínio Hosting em independent, preservando legado. Carga REST isolada e medições, sem produção, deploy ou contratação. Acesso administrativo, dados e F09 não promovidos.
+
+## E01-O — revisão de evidências de licença
+
+E01-N aprovado: 315 instalados/428 no lockfile; 113 não instalados, 22 sem arquivo top-level. Não são automaticamente pacotes sem licença. Busca delimitada de arquivos aninhados, hashes e indicação de truncamento; sem equivalência automática de licença de pacote pai. Inventário de seis imagens executadas, IDs/digests/label OCI e metadados de pacotes OS disponíveis; indisponibilidades explícitas. Ver [critério de aceite](E01_ACCEPTANCE.md). Revisar textos e obrigações antes de redistribuir, em especial libvips, lightningcss, caniuse-lite, Redis e componentes de imagem. Nenhum serviço novo ou troca de tecnologia autorizados neste lote.
