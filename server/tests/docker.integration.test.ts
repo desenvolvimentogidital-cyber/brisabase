@@ -41,6 +41,7 @@ const serviceHeaders = {
   'content-type': 'application/json',
 };
 let controlHeaders: Record<string, string> = {};
+let isolationEnvironmentId: string | undefined;
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`${apiUrl}${path}`, init);
@@ -173,6 +174,7 @@ async function run(): Promise<void> {
   if(process.env.GITHUB_ACTIONS==='true'){
     const otherEnv=await jsonRequest('/api/projects/'+projectId+'/environments','POST',{name:'Worker isolation '+runId,type:'staging'},controlHeaders,201);
     assert.notEqual(otherEnv.id,environmentId);
+    isolationEnvironmentId=otherEnv.id;
     const otherHeaders={...controlHeaders,'x-environment-id':otherEnv.id};
     const registrations:Array<{id:string;headers:Record<string,string>}>=[]; 
     const reservations:Array<{id:string;headers:Record<string,string>}>=[]; 
@@ -620,6 +622,17 @@ async function run(): Promise<void> {
   sdkA = new BrisaBaseClient({ url: apiUrl, projectId, environmentId, accessToken: accessA });
   const userAAfterReplay = await expectStatus(await request('/api/auth/user', { headers: { authorization: `Bearer ${accessA}` } }), 200, 'new login after replay revocation');
   assert.equal(userAAfterReplay.email, userAEmail);
+  if(isolationEnvironmentId){
+    const remoteHeaders={...controlHeaders,'x-environment-id':isolationEnvironmentId};
+    const remoteAuth=`/api/projects/${projectId}/environments/${isolationEnvironmentId}/auth`;
+    const remoteUsers=await expectStatus(await request(remoteAuth+'/users',{headers:remoteHeaders}),200,'list users in other environment');
+    assert.ok(Array.isArray(remoteUsers)&&!remoteUsers.some((row:any)=>row.id===userA.id));
+    await expectStatus(await request(remoteAuth+'/users/'+userA.id+'/status',{method:'PATCH',headers:remoteHeaders,body:JSON.stringify({status:'disabled'})}),404,'cannot disable a user from a different environment');
+    await expectStatus(await request(remoteAuth+'/users/'+userA.id+'/authorization',{method:'PATCH',headers:remoteHeaders,body:JSON.stringify({role:'user',claims:{foreign:true}})}),404,'cannot alter claims across environments');
+    await expectStatus(await request(remoteAuth+'/sessions/'+recoveredLoginA.session.session_id+'/revoke',{method:'POST',headers:remoteHeaders,body:'{}'}),404,'cannot revoke session from different environment');
+    await expectStatus(await request('/api/auth/user',{headers:{authorization:`Bearer ${accessA}`}}),200,'local account remains active after all denied changes');
+    console.log('Auth cross-environment: no foreign list/read, status, claims or session revocation; original session intact: PASS');
+  }
 
   // DATABASE: schemas, tables, rows, relationship, index, migration, SQL,
   // PostgreSQL function and trigger all execute through the real data plane.
@@ -716,6 +729,16 @@ async function run(): Promise<void> {
   assert.ok(anonymous.status >= 400, `anonymous request unexpectedly accessed scoped data (${anonymous.status})`);
 
   // REST + REALTIME: the change events follow API commits into PostgreSQL and
+  if(isolationEnvironmentId){
+    const deniedSocket=new WebSocket(`${apiUrl.replace(/^http/,'ws')}/realtime/v1/websocket`);
+    try{
+      await new Promise<void>((resolve,reject)=>{deniedSocket.once('open',resolve);deniedSocket.once('error',reject);});
+      const denied=waitForSocketMessage(deniedSocket,m=>m.type==='error'&&m.error?.code==='AUTH_FAILED');
+      deniedSocket.send(JSON.stringify({type:'connect',apiKey:serviceKey,projectId,environmentId:isolationEnvironmentId}));
+      await denied;
+      console.log('Realtime cross-environment credential mismatch denied: PASS');
+    }finally{deniedSocket.close();}
+  }
   // Redis-backed WebSocket delivery. INSERT, UPDATE and DELETE are all proven.
   const socket = new WebSocket(`${apiUrl.replace(/^http/, 'ws')}/realtime/v1/websocket`);
   try {
@@ -818,6 +841,22 @@ async function run(): Promise<void> {
   const signedDownload = await fetch(signed.signedUrl);
   assert.equal(signedDownload.status, 200);
   assert.equal(await signedDownload.text(), 'second MinIO version');
+  // Signed URLs are scoped bearer capabilities; reject altered grammar,
+  // signature, object path and operation. Do not log tokens.
+  const proofUrl=new URL(signed.signedUrl);
+  const proofToken=proofUrl.searchParams.get('token');
+  assert.ok(proofToken);
+  const signedReadPath=(value:string)=>proofUrl.pathname+'?token='+encodeURIComponent(value);
+  await expectStatus(await request(signedReadPath(proofToken+'.extra')),403,'signed token trailing segment denied');
+  const last=proofToken.slice(-1);
+  await expectStatus(await request(signedReadPath(proofToken.slice(0,-1)+(last==='A'?'B':'A'))),403,'altered signed token denied');
+  await expectStatus(await request(proofUrl.pathname.replace(/proof\.txt$/,'other.txt')+'?token='+encodeURIComponent(proofToken)),403,'signed token path substitution denied');
+  await expectStatus(await request(proofUrl.pathname.replace('/object/sign/','/object/upload/')+'?token='+encodeURIComponent(proofToken),{method:'PUT',headers:{'content-type':'text/plain'},body:'must not write'}),403,'read token cannot authorize upload');
+  if(isolationEnvironmentId){
+    await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`,{headers:{...serviceHeaders,'x-environment-id':isolationEnvironmentId}}),401,'storage service key cannot change environment');
+    await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`,{headers:{authorization:`Bearer ${accessA}`,'x-project-id':projectId,'x-environment-id':isolationEnvironmentId}}),401,'storage user token cannot change environment');
+  }
+  console.log('Storage signed capability: strict grammar, signature/path/operation denial and scoped credential checks: PASS');
   await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`, { method: 'DELETE', headers: serviceHeaders }), 200, 'storage soft delete');
   await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`, { headers: serviceHeaders }), 404, 'soft-deleted object must not download');
   await jsonRequest(`/storage/v1/object/restore/${bucket}`, 'POST', { path: 'proof.txt' }, serviceHeaders);

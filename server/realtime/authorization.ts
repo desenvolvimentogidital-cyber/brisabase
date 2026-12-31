@@ -2,7 +2,7 @@ import { db } from '../db/database';
 import { authDatabase } from '../db/authDatabase';
 import { ApiPermissionEngine } from '../apiEngine/permissionEngine';
 import { SchemaIntrospectionService } from '../apiEngine/schemaIntrospection';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
 import { realAuthRepository } from '../auth/realAuthRepository';
@@ -68,6 +68,7 @@ export class RealtimePermissionEngine {
     if (token) {
       try {
         const payload = verifyJwt(token.startsWith('Bearer ') ? token.slice(7) : token);
+        assertAccessToken(payload);
         if (!payload.project_id || !payload.environment_id || !this.hasActiveProjectEnvironment(payload.project_id, payload.environment_id)) {
           throw new Error('JWT project or environment is inactive.');
         }
@@ -155,6 +156,7 @@ export class RealtimePermissionEngine {
     if (token) {
       try {
         const payload = verifyJwt(token.startsWith('Bearer ') ? token.slice(7) : token);
+        assertAccessToken(payload);
         if (!payload.project_id || !payload.environment_id || !await activeScope(payload.project_id, payload.environment_id)) throw new Error('JWT project or environment is inactive.');
         if (fallbackProjectId && fallbackProjectId !== payload.project_id) throw new Error('JWT project mismatch.');
         if (fallbackEnvId && fallbackEnvId !== payload.environment_id) throw new Error('JWT environment mismatch.');

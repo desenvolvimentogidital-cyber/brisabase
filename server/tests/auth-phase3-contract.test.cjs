@@ -3,7 +3,7 @@ console.log('AUTH PHASE 3 CONTRACT');
 const route=read('server/routes/realAuth.ts');
 assert.match(route,/findRefreshTokenAny/);assert.match(route,/revokeRefreshFamily/);assert.match(route,/auth\.refresh_reuse_detected/);console.log('✓ refresh-token replay revokes the token family');
 assert.match(route,/ACCOUNT_LINK_REQUIRED/);assert.match(route,/oauth\/:provider\/link/);assert.match(route,/linkSessionId/);console.log('✓ OAuth account linking is explicit and bound to an active authenticated session');
-assert.match(route,/beginMfaEnrollment/);assert.match(route,/completeMfaEnrollment/);assert.match(route,/disableVerifiedMfa/);assert.match(route,/revokeUserSessionsExcept\(auth\.user\.id,auth\.payload\.session_id\)/);const mfaRepo=read('server/auth/realAuthRepository.ts');assert.ok(mfaRepo.includes("status='active' FOR UPDATE")&&mfaRepo.includes('secret_encrypted=$5 AND verified_at IS NULL')&&mfaRepo.includes('verified_at IS NOT NULL FOR UPDATE'));console.log('✓ Transactional MFA enrollment, replacement refusal and scoped disable');
+assert.match(route,/beginMfaEnrollment/);assert.match(route,/completeMfaEnrollment/);assert.match(route,/disableVerifiedMfa/);assert.match(route,/changePasswordForSession\(/);const mfaRepo=read('server/auth/realAuthRepository.ts');assert.ok(mfaRepo.includes("status='active' FOR UPDATE")&&mfaRepo.includes('secret_encrypted=$5 AND verified_at IS NULL')&&mfaRepo.includes('verified_at IS NOT NULL FOR UPDATE'));console.log('✓ Transactional MFA enrollment, replacement refusal and scoped disable');
 assert.match(route,/passwordlessResult/);assert.doesNotMatch(route,/issue\([^\n]*settings\.require_mfa/);console.log('✓ passwordless login cannot falsely assert MFA');
 const webauthn=read('server/auth/webauthn.ts');for(const token of ['data.challenge!==challenge','expectedOrigins().includes(data.origin)','timingSafeEqual(authData.subarray(0,32),expected)','flags&0x04','crypto.verify','counter<=stored.signCount'])assert.ok(webauthn.includes(token),`missing WebAuthn control: ${token}`);console.log('✓ passkeys verify challenge, origin, RP, UV, signature and counter');
 const callback=route.split('\n').find(line=>line.startsWith("realAuthRouter.get('/api/auth/oauth/:provider/callback'"));
@@ -58,3 +58,11 @@ const changePassword=e02Repo.slice(e02Repo.indexOf('public async changePasswordF
 for(const part of ['postgres.transaction(', 'this.lockMfaActor(', 'AND password_hash=$4', 'UPDATE auth_password_reset_tokens', 'UPDATE auth_sessions'])assert.ok(changePassword.includes(part),'Missing E02 password change control: '+part);
 assert.ok(route.includes('realAuthRepository.changePasswordForSession(')&&route.includes("issue(updated,settings,req,res,'password',false,user.password_hash)"));
 console.log('✓ E02 scoped updates and atomic credential change contract');
+
+const statusPatch=mfaRepo.slice(mfaRepo.indexOf('public async setUserStatusInScope('),mfaRepo.indexOf('public async listUsers('));
+assert.ok(statusPatch.includes('postgres.transaction(')&&statusPatch.includes('this.revokeScopedSessions(')&&statusPatch.includes('project_id=$2 AND environment_id=$3'));
+const rolePatch=mfaRepo.slice(mfaRepo.indexOf('public async setUserAuthorization('),mfaRepo.indexOf('public async updatePhone('));
+assert.ok(rolePatch.includes('postgres.transaction(')&&rolePatch.includes('this.revokeScopedSessions('));
+assert.ok(route.includes('realAuthRepository.setUserStatusInScope('));
+assert.ok(mfaSession.includes('input.verifiedPasswordHash')&&mfaSession.includes('password_hash=$4'));
+console.log('✓ E02 transactional management revocation and locked password proof');

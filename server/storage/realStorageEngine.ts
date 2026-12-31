@@ -508,7 +508,28 @@ export class RealStorageEngine {
     // Previous and abandoned restore keys are reclaimed only after metadata commit.
   }
   public signedToken(ctx: StorageOpContext, bucketName: string, rawPath: string, operation: 'read' | 'upload', expiresIn: number): { token: string; expiresAt: string } { requireBucketAccess(ctx,bucketName); const path = StoragePathUtils.normalizePath(rawPath); if (!path) throw new Error('Invalid object path.'); const expiresAt = new Date(Date.now()+Math.min(Math.max(expiresIn || 60,1),604800)*1000).toISOString(); const payload = Buffer.from(JSON.stringify({ o:ctx.organizationId,p:ctx.projectId,e:ctx.environmentId,b:bucketName,k:path,op:operation,exp:expiresAt })).toString('base64url'); return { token: `${payload}.${createHmac('sha256',config.jwtSecret).update(payload).digest('base64url')}`, expiresAt }; }
-  public resolveToken(token: string, operation: 'read' | 'upload'): { ctx: StorageOpContext; bucket: string; path: string } | null { try { const [payload,sig] = token.split('.'); const expected = createHmac('sha256',config.jwtSecret).update(payload).digest('base64url'); if (!payload || !sig || Buffer.byteLength(sig)!==Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(sig),Buffer.from(expected))) return null; const parsed=JSON.parse(Buffer.from(payload,'base64url').toString()) as any; if (parsed.op!==operation || Date.parse(parsed.exp)<=Date.now() || typeof parsed.b!=='string' || parsed.b.toLowerCase()===HOSTING_BUCKET || !StoragePathUtils.normalizePath(parsed.k)) return null; return { ctx:{organizationId:parsed.o,projectId:parsed.p,environmentId:parsed.e,role:'service',userId:'signed-url'},bucket:parsed.b,path:parsed.k }; } catch { return null; } }
+  public resolveToken(token: string, operation: 'read' | 'upload'): { ctx: StorageOpContext; bucket: string; path: string } | null {
+    try {
+      if(typeof token!=='string'||token.length>16384)return null;
+      const parts=token.split('.');
+      if(parts.length!==2)return null;
+      const [payload,sig]=parts;
+      if(!/^[A-Za-z0-9_-]+$/.test(payload)||!/^[A-Za-z0-9_-]{43}$/.test(sig))return null;
+      const expected=createHmac('sha256',config.jwtSecret).update(payload).digest('base64url');
+      if(!timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return null;
+      const decoded=Buffer.from(payload,'base64url');
+      if(decoded.toString('base64url')!==payload)return null;
+      const parsed=JSON.parse(decoded.toString()) as any;
+      if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return null;
+      const expires=typeof parsed.exp==='string'?Date.parse(parsed.exp):NaN;
+      if(parsed.op!==operation||!Number.isFinite(expires)||expires<=Date.now())return null;
+      if(![parsed.o,parsed.p,parsed.e].every(v=>typeof v==='string'&&v.length>0&&v.length<=128))return null;
+      if(!StoragePathUtils.isValidBucketName(parsed.b)||parsed.b.toLowerCase()===HOSTING_BUCKET)return null;
+      const path=StoragePathUtils.normalizePath(parsed.k);
+      if(!path||path!==parsed.k)return null;
+      return {ctx:{organizationId:parsed.o,projectId:parsed.p,environmentId:parsed.e,role:'service',userId:'signed-url'},bucket:parsed.b,path};
+    } catch { return null; }
+  }
 }
 
 export const realStorageEngine = new RealStorageEngine();

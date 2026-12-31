@@ -280,8 +280,23 @@ async function main(): Promise<void> {
       const loginWith=(password:string)=>request('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:recoveryEmail,password,project_id:projectId,environment_id:environmentId})});
       await expectStatus(await loginWith(newPassword),401,'previous password denied');
       await expectStatus(await loginWith(alternatives[1-winnerIndex]),401,'losing concurrent password denied');
-      await expectStatus(await loginWith(alternatives[winnerIndex]),200,'winning password accepted');
+      const winning=await expectStatus(await loginWith(alternatives[winnerIndex]),200,'winning password accepted');
       console.log('Concurrent password change: one commit, initiating session preserved, peer revoked, only winning password accepted: PASS');
+      const accountPath=`/api/projects/${projectId}/environments/${environmentId}/auth/users/${recoveryUserId}`;
+      const patchAccount=(suffix:string,value:unknown)=>request(accountPath+'/'+suffix,{method:'PATCH',headers:controlHeaders,body:JSON.stringify(value)});
+      const readUser=(token:string)=>request('/api/auth/user',{headers:{authorization:`Bearer ${token}`}});
+      await expectStatus(await patchAccount('authorization',{role:'user',claims:{e02_fixture:true}}),200,'change account claims');
+      await expectStatus(await readUser(winning.session.access_token),401,'previous claims session revoked');
+      const newClaims=await expectStatus(await loginWith(alternatives[winnerIndex]),200,'login with new claims');
+      const currentUser=await expectStatus(await readUser(newClaims.session.access_token),200,'current scoped claims');
+      assert.equal(currentUser.custom_claims?.e02_fixture,true);
+      await expectStatus(await patchAccount('status',{status:'disabled'}),200,'disable account');
+      await expectStatus(await readUser(newClaims.session.access_token),401,'disabled account token denied');
+      await expectStatus(await loginWith(alternatives[winnerIndex]),403,'disabled account login denied');
+      await expectStatus(await patchAccount('status',{status:'active'}),200,'reactivate account');
+      await expectStatus(await readUser(newClaims.session.access_token),401,'reactivation must not revive old session');
+      await expectStatus(await loginWith(alternatives[winnerIndex]),200,'reactivated account can log in again');
+      console.log('Administrative claims/status: stale sessions revoked, disabled login denied, reactivation does not revive session: PASS');
     } finally {
       await expectStatus(await patchLimit(originalLimit),200,'restore disposable session limit');
     }

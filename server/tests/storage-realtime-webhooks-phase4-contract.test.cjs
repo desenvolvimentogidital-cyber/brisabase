@@ -27,3 +27,8 @@ assert(sdk.includes('scheduleReconnect')&&sdk.includes("type: 'heartbeat'"),'SDK
 const cors=read('server/middleware/cors.ts');
 assert(cors.includes('bucketCorsRoute'),'bucket-level public storage CORS is not delegated');
 console.log('Storage + Realtime + Webhooks Phase 4 contract: PASS');
+
+assert(storage.includes("parts.length!==2")&&storage.includes("Number.isFinite(expires)")&&storage.includes("path!==parsed.k"),'signed capability grammar/expiry/path validation missing');
+const rtAuth=read('server/realtime/authorization.ts');
+assert((rtAuth.match(/assertAccessToken\(payload\)/g)||[]).length===2,'Realtime JWT validation must reject non-access tokens in both modes');
+console.log('E02 Storage and Realtime credential contracts: PASS');

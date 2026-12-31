@@ -140,6 +140,18 @@ export class RealAuthRepository {
       return true;
     });
   }
+  /** Management changes and revocation must become visible together. */
+  public async setUserStatusInScope(projectId:string,environmentId:string,userId:string,status:RealAuthUser['status']):Promise<RealAuthUser|null>{
+    return postgres.transaction(async client=>{
+      const user=(await client.query<RealAuthUser>('UPDATE auth_users SET status=$4,updated_at=now() WHERE id=$1 AND project_id=$2 AND environment_id=$3 RETURNING *',[userId,projectId,environmentId,status])).rows[0];
+      if(!user)return null;
+      if(status!=='active')await this.revokeScopedSessions(client,userId,projectId,environmentId);
+      return user;
+    });
+  }
+  private async revokeScopedSessions(client:PoolClient,userId:string,projectId:string,environmentId:string):Promise<void>{
+    await client.query('UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE user_id=$1 AND project_id=$2 AND environment_id=$3 AND revoked_at IS NULL',[userId,projectId,environmentId]);
+  }
   public async listUsers(projectId: string, environmentId: string, search = ''): Promise<RealAuthUser[]> { return postgres.query<RealAuthUser>('SELECT * FROM auth_users WHERE project_id=$1 AND environment_id=$2 AND ($3=\'\' OR email ILIKE $4 OR display_name ILIKE $4) ORDER BY created_at DESC', [projectId, environmentId, search, `%${search}%`]); }
   public async deleteUser(userId: string): Promise<boolean> { return (await postgres.query<{ id: string }>('DELETE FROM auth_users WHERE id=$1 RETURNING id', [userId])).length > 0; }
   public async deleteUserInScope(projectId: string, environmentId: string, userId: string): Promise<boolean> { return (await postgres.query<{ id: string }>('DELETE FROM auth_users WHERE id=$1 AND project_id=$2 AND environment_id=$3 RETURNING id', [userId, projectId, environmentId])).length > 0; }
@@ -335,7 +347,14 @@ export class RealAuthRepository {
   public async countUsersByRole(projectId:string,environmentId:string,name:string):Promise<number>{ const rows=await postgres.query<{count:string}>('SELECT count(*)::text AS count FROM auth_users WHERE project_id=$1 AND environment_id=$2 AND role=$3',[projectId,environmentId,name]); return Number(rows[0]?.count||0); }
   public async upsertRole(projectId:string,environmentId:string,name:string,description:string,claims:Record<string,unknown>):Promise<AuthCustomRole>{ return (await postgres.query<AuthCustomRole>('INSERT INTO auth_custom_roles(id,project_id,environment_id,name,description,claims) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(project_id,environment_id,name) DO UPDATE SET description=EXCLUDED.description,claims=EXCLUDED.claims,updated_at=now() RETURNING *',[id('role'),projectId,environmentId,name,description,JSON.stringify(claims||{})]))[0]; }
   public async deleteRole(projectId:string,environmentId:string,name:string):Promise<boolean>{ return (await postgres.query<{id:string}>('DELETE FROM auth_custom_roles WHERE project_id=$1 AND environment_id=$2 AND name=$3 RETURNING id',[projectId,environmentId,name])).length>0; }
-  public async setUserAuthorization(projectId:string,environmentId:string,userId:string,role:string,claims:Record<string,unknown>):Promise<RealAuthUser|null>{ return (await postgres.query<RealAuthUser>('UPDATE auth_users SET role=$4,custom_claims=$5::jsonb,updated_at=now() WHERE id=$3 AND project_id=$1 AND environment_id=$2 RETURNING *',[projectId,environmentId,userId,role,JSON.stringify(claims||{})]))[0]||null; }
+  public async setUserAuthorization(projectId:string,environmentId:string,userId:string,role:string,claims:Record<string,unknown>):Promise<RealAuthUser|null>{
+    return postgres.transaction(async client=>{
+      const user=(await client.query<RealAuthUser>('UPDATE auth_users SET role=$4,custom_claims=$5::jsonb,updated_at=now() WHERE id=$3 AND project_id=$1 AND environment_id=$2 RETURNING *',[projectId,environmentId,userId,role,JSON.stringify(claims||{})])).rows[0];
+      if(!user)return null;
+      await this.revokeScopedSessions(client,userId,projectId,environmentId);
+      return user;
+    });
+  }
   public async updatePhone(userId:string,phone:string,verified:boolean):Promise<RealAuthUser|null>{ return (await postgres.query<RealAuthUser>('UPDATE auth_users SET phone=$2,phone_verified=$3,updated_at=now() WHERE id=$1 RETURNING *',[userId,phone,verified]))[0]||null; }
   public async convertAnonymousUser(userId:string,email:string,passwordHash:string,displayName?:string):Promise<RealAuthUser|null>{
     return (await postgres.query<RealAuthUser>(`UPDATE auth_users SET email=$2,email_verified=FALSE,password_hash=$3,display_name=COALESCE(NULLIF($4,''),display_name),provider='email',is_anonymous=FALSE,status='pending',updated_at=now() WHERE id=$1 AND is_anonymous=TRUE RETURNING *`,[userId,normalizeEmail(email),passwordHash,displayName||'']))[0]||null;
