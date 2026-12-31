@@ -97,3 +97,13 @@ for(const name of ['createView','createMaterializedView','refreshMaterializedVie
   const method=viewSource.slice(start,end<0?undefined:end);
   assert.ok(start>=0&&method.includes('await realProjectDatabase.bindScope(client,schema);'),name+' must bind tenant scope before executing the view statement.');
 }
+
+const sqlSource=readFileSync(path.join(root,'server/db/realProjectDatabase.ts'),'utf8');
+const sqlScope=sqlSource.slice(sqlSource.indexOf('private async bindSqlEditorScope('),sqlSource.indexOf('public async executeSql('));
+for(const token of ['pg_catalog.pg_my_temp_schema()','pg_catalog.pg_type','unsafe!==false',"pg_catalog.set_config('search_path',$1,true)",'await this.bindScope(client,schema)'])assert.ok(sqlScope.includes(token),'Missing scoped editor isolation check: '+token);
+for(const method of ['executeSql','explainSql']){
+  const start=sqlSource.indexOf('public async '+method+'(');
+  const end=sqlSource.indexOf('\n  public async ',start+1);
+  const body=sqlSource.slice(start,end<0?undefined:end);
+  assert.ok(body.includes('await this.bindSqlEditorScope(client,schema)')&&body.includes('singleStatementQuery('),'SQL editor must bind a clean tenant scope before extended-protocol execution: '+method);
+}

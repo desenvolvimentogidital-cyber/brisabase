@@ -1,5 +1,6 @@
 import { Request, Response, Router } from 'express';
 import { realProjectDatabase } from '../db/realProjectDatabase';
+import { assertScopedSqlInput } from '../db/scopedSql';
 import { controlRepository } from '../db/controlRepository';
 import { postgres } from '../db/postgres';
 import { securityEngine } from '../security/securityEngine';
@@ -119,7 +120,9 @@ realDatabaseRouter.delete('/api/database/tables/:tableName/rows/:rowId', async (
 
 realDatabaseRouter.post('/api/database/sql/execute', async (req: ScopedRequest, res) => {
   if(typeof req.body?.query!=='string'){res.status(400).json({error:{code:'INVALID_DATABASE_REQUEST',message:'SQL query must be a string.'}});return;}
-  const query = req.body.query as string; const current = scope(req);
+  const query = req.body.query as string;
+  try { assertScopedSqlInput(query); } catch(error) { fail(res,error); return; }
+  const current = scope(req);
   try {
     const result = await realProjectDatabase.executeSql(current, query, { queryId: req.body?.queryId, timeoutMs: req.body?.timeoutMs, maxRows: req.body?.maxRows });
     await controlRepository.recordSqlHistory({ projectId: current.projectId, environmentId: current.environmentId, userId: req.user?.id || 'system', query, executionTimeMs: result.executionTimeMs, rowCount: result.rowCount, status: 'success' });
@@ -133,7 +136,7 @@ realDatabaseRouter.post('/api/database/sql/execute', async (req: ScopedRequest, 
 realDatabaseRouter.get('/api/database/sql/history', async (req: ScopedRequest, res) => { try { const current = scope(req); res.json(await controlRepository.listSqlHistory(current.projectId, current.environmentId, Number(req.query.limit) || 100)); } catch (error) { fail(res, error, 500); } });
 realDatabaseRouter.get('/api/database/sql/metrics', async (req: ScopedRequest, res) => { try { const current = scope(req); res.json(await controlRepository.getSqlMetrics(current.projectId, current.environmentId)); } catch (error) { fail(res, error, 500); } });
 
-realDatabaseRouter.post('/api/database/sql/explain', async (req: ScopedRequest, res) => { try { const result = await realProjectDatabase.explainSql(scope(req), String(req.body?.query || ''), Boolean(req.body?.analyze), { queryId: req.body?.queryId, timeoutMs: req.body?.timeoutMs }); await audit(req, 'database.sql.explained', 'sql', result.queryId, { analyze: result.analyze, executionTimeMs: result.executionTimeMs }); res.json(result); } catch (error) { fail(res, error); } });
+realDatabaseRouter.post('/api/database/sql/explain', async (req: ScopedRequest, res) => { try { const result = await realProjectDatabase.explainSql(scope(req), req.body?.query, req.body?.analyze === true, { queryId: req.body?.queryId, timeoutMs: req.body?.timeoutMs }); await audit(req, 'database.sql.explained', 'sql', result.queryId, { analyze: result.analyze, executionTimeMs: result.executionTimeMs }); res.json(result); } catch (error) { fail(res, error); } });
 realDatabaseRouter.post('/api/database/sql/cancel/:queryId', async (req: ScopedRequest, res) => { try { const cancelled = await realProjectDatabase.cancelSql(scope(req), req.params.queryId); if (!cancelled) { notFound(res, 'Running query not found.'); return; } await audit(req, 'database.sql.cancelled', 'sql', req.params.queryId); res.json({ cancelled: true }); } catch (error) { fail(res, error); } });
 realDatabaseRouter.get('/api/database/sql/saved', async (req: ScopedRequest, res) => { try { const current = scope(req); res.json(await controlRepository.listSavedSqlQueries(current.projectId, current.environmentId, req.user?.id || 'system')); } catch (error) { fail(res, error, 500); } });
 realDatabaseRouter.post('/api/database/sql/saved', async (req: ScopedRequest, res) => { try { const current = scope(req); const saved = await controlRepository.saveSqlQuery({ projectId: current.projectId, environmentId: current.environmentId, userId: req.user?.id || 'system', name: String(req.body?.name || ''), query: String(req.body?.query || ''), favorite: Boolean(req.body?.favorite) }); res.status(201).json(saved); } catch (error) { fail(res, error); } });

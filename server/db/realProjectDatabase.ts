@@ -406,6 +406,17 @@ export class RealProjectDatabase {
     return { status: 'connected', version: 'PostgreSQL', databaseSize: sizeBytes, tableCount: tables.length, rowCount: tables.reduce((total, table) => total + table.rowCount, 0), schemas: await this.getSchemas(scope), tables };
   }
 
+  /** Raw editor statements must not resolve objects left in a pooled session's
+   * temporary namespace. Reject the session rather than executing against it.
+   */
+  private async bindSqlEditorScope(client:PoolClient,schema:string):Promise<void>{
+    if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid SQL editor scope.');
+    const temporary=await client.query<{unsafe:boolean}>(`SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace=pg_catalog.pg_my_temp_schema()) OR EXISTS(SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace=pg_catalog.pg_my_temp_schema()) AS unsafe`);
+    if(temporary.rows[0]?.unsafe!==false)throw new Error('SQL editor cannot use a connection containing temporary objects.');
+    await client.query("SELECT pg_catalog.set_config('search_path',$1,true)",[quote(schema)+', pg_catalog, pg_temp']);
+    await this.bindScope(client,schema);
+  }
+
   public async executeSql(scope: Scope, sql: string, options: { queryId?: string; timeoutMs?: number; maxRows?: number } = {}): Promise<{ rows: any[]; rowCount: number; executionTimeMs: number; columns: string[]; queryId: string; truncated: boolean }> {
     const prepared = prepareScopedSql(sql);
     const schema = await this.schema(scope);
@@ -426,9 +437,8 @@ export class RealProjectDatabase {
         if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
+        await this.bindSqlEditorScope(client,schema);
         const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT $1` : prepared.sql;
-        await this.bindScope(client,schema);
         const executed=await client.query(singleStatementQuery(executable,prepared.readOnly?[Math.floor(maxRows)+1]:[]));
         if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
         return executed;
@@ -475,8 +485,8 @@ export class RealProjectDatabase {
         }
         await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
-        await this.bindScope(client,schema);
+        await client.query("SET LOCAL lock_timeout = '3000ms'");
+        await this.bindSqlEditorScope(client,schema);
         return client.query(singleStatementQuery(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`));
       });
       return { queryId, executionTimeMs: Math.round(performance.now() - started), analyze, plan: result.rows[0]?.['QUERY PLAN'] ?? result.rows };

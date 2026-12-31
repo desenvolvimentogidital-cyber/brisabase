@@ -98,7 +98,16 @@ function assertNoQualifiedExternalRelations(scrubbed: string): void {
   }
 }
 
+/** Catalog names are reserved in every identifier position, including comma joins
+ * and nested statements. String literal contents have already been scrubbed.
+ */
+function assertNoCatalogIdentifiers(scrubbed:string):void {
+  if(/\b(?:pg_[A-Za-z0-9_]*|information_schema)\b/i.test(scrubbed))throw new Error('Protected PostgreSQL catalog identifier is not permitted.');
+  if(/\b(?:OPERATOR|COLLATE)\s*(?:\(\s*)?[A-Za-z_][A-Za-z0-9_]*\s*\./i.test(scrubbed))throw new Error('Schema-qualified operators and collations are not permitted.');
+}
+
 function assertCommonSafety(scrubbed: string): void {
+  assertNoCatalogIdentifiers(scrubbed);
   // Managed guards and physical schemas are not user SQL surfaces.
   if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF|SECURITY\s+DEFINER|SET\s+TABLESPACE)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or Schema-qualified relations are not permitted.');
   if (PROTECTED_RESOURCE.test(scrubbed) || SYSTEM_SCHEMA.test(scrubbed) || SYSTEM_RELATION.test(scrubbed)) {
@@ -114,7 +123,8 @@ function assertCommonSafety(scrubbed: string): void {
     throw new Error('PostgreSQL registry casts are not accepted in the scoped Database Editor.');
   }
   if(/\b(?:DISABLE|ENABLE)\s+(?:ALWAYS\s+|REPLICA\s+)?TRIGGER\b/i.test(scrubbed))throw new Error('Changing trigger enforcement is not permitted in the scoped editor.');
-  if(/^(?:DROP\s+TABLE|TRUNCATE)\b/i.test(scrubbed)&&/\bCASCADE\b/i.test(scrubbed))throw new Error('Cascading removal is not permitted in the scoped editor.');
+  if(/^(?:DROP\s+(?:TABLE|INDEX)|TRUNCATE|ALTER\s+TABLE\b[\s\S]*\bDROP)\b/i.test(scrubbed)&&/\bCASCADE\b/i.test(scrubbed))throw new Error('Cascading removal is not permitted in the scoped editor.');
+  if(/\b(?:DISABLE|ENABLE)\s+(?:ALWAYS\s+|REPLICA\s+)?RULE\b/i.test(scrubbed))throw new Error('Changing rule enforcement is not permitted in the scoped editor.');
   assertNoQualifiedExternalRelations(scrubbed);
 }
 
@@ -199,6 +209,7 @@ export function validateScopedFunctionBody(body: string): string {
   if (!normalized) throw new Error('Function body is required.');
   assertScopedSqlInput(normalized);
   const scrubbed = scrubSingleQuotedStrings(normalized);
+  assertNoCatalogIdentifiers(scrubbed);
   if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF|SECURITY\s+DEFINER|SET\s+TABLESPACE)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or Schema-qualified relations are not permitted.');
   if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('Function body comments are not accepted by the scoped Functions editor.');
   if(/\b(?:CREATE|ALTER|DROP|TRUNCATE|REINDEX|CLUSTER|VACUUM|DISCARD|RESET)\b/i.test(scrubbed))throw new Error('DDL and session maintenance are not permitted in scoped function bodies.');

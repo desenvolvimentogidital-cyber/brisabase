@@ -139,3 +139,19 @@ assert.equal(prepareScopedSql("SELECT 'regclass'").kind,'read');
 
 assert.throws(()=>prepareScopedSql({toString:()=> 'SELECT 1'} as any),/input format/);
 assert.throws(()=>prepareScopedSql(' '.repeat(262145)+'SELECT 1'),/input format/);
+
+/* Reject catalog references regardless of FROM/JOIN syntax, and preserve ordinary SQL. */
+for(const statement of [
+  'SELECT * FROM notes, pg_roles',
+  'SELECT * FROM notes, "pg_class"',
+  'WITH q AS (SELECT * FROM notes, pg_user) SELECT * FROM q',
+  'SELECT id FROM notes ORDER BY title COLLATE other_schema.custom',
+  'SELECT 1 OPERATOR(other_schema.+) 2',
+])expectReject(statement,/protected|not permitted/i);
+expectReject('ALTER TABLE notes DROP COLUMN title CASCADE',/Cascading removal/i);
+expectReject('DROP INDEX idx_notes CASCADE',/Cascading removal/i);
+expectReject('ALTER TABLE notes DISABLE RULE rewrite_notes',/rule enforcement/i);
+assert.throws(()=>validateScopedFunctionBody('BEGIN PERFORM id FROM notes, pg_user; RETURN NEW; END;'),/protected/i);
+assert.equal(prepareScopedSql("SELECT 'pg_roles' AS label FROM notes").kind,'read');
+assert.equal(prepareScopedSql('SELECT t.id FROM notes t JOIN tags x ON t.id=x.note_id').kind,'read');
+assert.equal(prepareScopedSql('CREATE TABLE child_notes (id int REFERENCES notes(id) ON DELETE CASCADE)').kind,'ddl');

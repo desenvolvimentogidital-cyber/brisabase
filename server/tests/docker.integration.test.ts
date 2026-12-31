@@ -649,6 +649,15 @@ async function run(): Promise<void> {
   assert.equal(migration.status, 'success');
   const sql = await jsonRequest('/api/database/sql/execute', 'POST', { query: `SELECT id FROM ${table} WHERE id = 'migration-row'` }, serviceHeaders);
   assert.equal(sql.rowCount, 1, 'SQL editor must query the real project schema');
+  const scopedPlan=await jsonRequest('/api/database/sql/explain','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`,analyze:false},serviceHeaders);
+  assert.ok(scopedPlan.plan,'EXPLAIN must remain functional for a scoped read');
+  for(const endpoint of ['/api/database/sql/execute','/api/database/sql/explain']){
+    for(const query of [`SELECT id FROM ${table}; SELECT 1`,`SELECT * FROM ${table}, pg_roles`,`SELECT * FROM ${table}, public.users`,{query:'SELECT 1'}]){
+      await jsonRequest(endpoint,'POST',{query},serviceHeaders,400);
+    }
+  }
+  const afterDeniedSql=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`},serviceHeaders);
+  assert.equal(afterDeniedSql.rowCount,1,'Rejected SQL must leave the project table unchanged');
 
   // SECURITY/RLS: service bypass is explicit; users can only see their own row.
   for (const [operation, condition] of [
