@@ -104,3 +104,15 @@ assert.ok(rawSql.includes('compileScopedEditorSql(sql)')&&rawSql.includes('...pr
 // Both query parameter numbering and the separately bound limit must retain the PostgreSQL sigil.
 assert.ok(read('server/db/scopedSql.ts').includes('append(canonical,String.fromCharCode(36)+values.length,true);'));
 assert.ok(rawSql.includes('LIMIT ${String.fromCharCode(36)}${prepared.values.length+1}'));
+
+// Cloud 09 qualification is additive: never replace the original load, restore or browser gate.
+for(const file of ['scripts/run-docker-release-gates.sh','scripts/run-docker-release-gates.ps1']){
+ const gate=read(file);for(const token of ['test:docker:load','cloud09-mixed.integration.test.ts','cloud09-upgrade.integration.cjs','test:docker:restore','test:docker:restart','test:browser'])assert.ok(gate.includes(token),file+' missing '+token);
+}
+assert.ok(read('server/tests/cloud09-upgrade.integration.cjs').includes('598f372c0a724197bba17c60151a98475b01c705'));
+
+// The runtime dispatches one-argument handlers with context; HTTP handlers
+// need two formal parameters. Keep the actual roundtrip and reconciliation.
+const mixed09=read('server/tests/cloud09-mixed.integration.test.ts');
+assert.ok(mixed09.includes('export default async (req, ctx)')&&mixed09.includes('Functions HTTP payload preflight mismatch')&&mixed09.includes('Functions HTTP payload mismatch'));
+assert.ok(mixed09.includes('const passed=reconciled&&failures.length===0'));

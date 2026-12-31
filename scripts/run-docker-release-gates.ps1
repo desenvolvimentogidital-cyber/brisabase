@@ -142,6 +142,13 @@ try {
   $env:BRISABASE_LOAD_SMOKE = 'true'
   npm run test:docker:load
   Assert-NativeCommand 'Docker load smoke'
+  $env:BRISABASE_CLOUD09_DISPOSABLE = 'true'
+  try {
+    node --import tsx server/tests/cloud09-mixed.integration.test.ts
+    Assert-NativeCommand 'Cloud 09 mixed workload'
+    node server/tests/cloud09-upgrade.integration.cjs
+    Assert-NativeCommand 'Cloud 09 upgrade and isolated rollback'
+  } finally { Remove-Item Env:BRISABASE_CLOUD09_DISPOSABLE -ErrorAction SilentlyContinue }
 
   Write-Host "`n[4/8] Destructive restore and restart persistence"
   node scripts/prepare-local-recovery-certification.cjs

@@ -145,6 +145,8 @@ BRISABASE_DISPOSABLE_DATABASE_ROLES=true node --import tsx server/tests/database
 BRISABASE_LOAD_SMOKE=true \
 ADMIN_BOOTSTRAP_TOKEN=local-bootstrap-token-for-isolated-e2e-only-2026 \
 npm run test:docker:load
+BRISABASE_CLOUD09_DISPOSABLE=true node --import tsx server/tests/cloud09-mixed.integration.test.ts
+BRISABASE_CLOUD09_DISPOSABLE=true node server/tests/cloud09-upgrade.integration.cjs
 
 printf '\n[4/8] Restore destrutivo e persistência após restart\n'
 COMPOSE_PROJECT_NAME="$LOCAL_PROJECT" node scripts/prepare-local-recovery-certification.cjs
