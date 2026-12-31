@@ -145,7 +145,7 @@ export class RealStorageEngine {
     this.allowed(bucketDef,mime,size);
     const current=(await client.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 FOR UPDATE',[bucketDef.id,normalized])).rows[0];
     const delta=bucketDef.versioningEnabled?size:Math.max(0,size-Number(current?.size||0));
-    await localBillingEngine.assertStorageReservation(client,ctx.organizationId,delta,uploadId);
+    await localBillingEngine.assertStorageReservation(client,ctx.organizationId,delta,uploadId,ctx.projectId);
     const objectId=current?.id||id('obj'),objectVersion=current?Number(current.version)+1:1;
     // Immutable unique key: an aborted or ambiguous DB commit cannot replace
     // bytes referenced by an already-published metadata row.
@@ -339,7 +339,7 @@ export class RealStorageEngine {
       if(uploaded>Math.min(Number(row.file_size_limit),MAX_MULTIPART_BYTES))throw new Error('Multipart upload exceeds the bucket or staging size limit.');
       // Replaced bytes are retained until terminal cleanup; count them against
       // the quota as well. Identical retries do not create new bytes.
-      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,size);
+      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,size,undefined,ctx.projectId);
       const key=`${row.storage_key}/part-${String(partNumber).padStart(5,'0')}-${randomUUID()}`;
       await this.assertPhysicalCapacity(size);
       const result=await adapter.putObjectStream(key,createReadStream(file),'application/octet-stream',size,checksum);
@@ -492,7 +492,7 @@ export class RealStorageEngine {
         if(bytes.length!==Number(item.size)||!item.checksum||createHash('sha256').update(bytes).digest('hex')!==item.checksum)throw new Error('Storage backup checksum or size mismatch.');
         total+=bytes.length;
       }
-      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,Math.max(0,total-Number(existing.bytes)));
+      await localBillingEngine.assertStorageReservation(client,ctx.organizationId,Math.max(0,total-Number(existing.bytes)),undefined,ctx.projectId);
       await this.assertPhysicalCapacity(total);
       for(const item of incoming){
         const bytes=Buffer.from(contents.get(String(item.storage_key))!,'base64');

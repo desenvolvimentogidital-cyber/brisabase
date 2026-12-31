@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 import { Project, NotificationItem, AuthUser } from '../types';
 import { mockApi } from '../services/mockApi';
 import {
@@ -40,6 +40,7 @@ interface AppContextType {
   activeOrganizationId: string;
   activeProjectId: string | null;
   activeEnvironmentId: string;
+  scopePending: boolean;
   currentProject: Project | null;
   environment: Project['category'];
   setEnvironment: (environment: Project['category']) => Promise<void>;
@@ -112,6 +113,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [scopePending,setScopePending]=useState(false);
+  const selectionGeneration=useRef(0);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
@@ -130,17 +133,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, []);
 
   const applyProjectSelection = useCallback(async (projs: Project[], requestedId?: string | null) => {
-    const matched = projs.find((p) => p.id === requestedId) || projs[0] || null;
-    if (matched && isRealMode) {
-      try {
-        await configureRealProjectScope(matched);
-      } catch (error) {
-        setRuntimeError(error instanceof Error ? error.message : 'Falha ao selecionar o ambiente real do projeto.');
-      }
-    }
-    setActiveProjectState(matched);
-    if (matched) localStorage.setItem('brisabase_active_project_id', matched.id);
-    return matched;
+    const generation=++selectionGeneration.current;
+    const original=projs.find(p=>p.id===requestedId)||projs[0]||null;
+    const matched=original?{...original}:null;
+    setScopePending(isRealMode);setRuntimeError(null);
+    try{
+      if(isRealMode){if(matched)await configureRealProjectScope(matched);else clearRealScope();}
+      if(generation!==selectionGeneration.current)return null;
+      setActiveProjectState(matched);
+      if(matched)localStorage.setItem('brisabase_active_project_id',matched.id);
+      return matched;
+    }catch(error){
+      if(generation===selectionGeneration.current){if(isRealMode)clearRealScope();setActiveProjectState(null);setRuntimeError(error instanceof Error?error.message:'Falha ao selecionar o ambiente real do projeto.');}
+      return null;
+    }finally{if(generation===selectionGeneration.current)setScopePending(false);}
   }, []);
 
   const refreshProjects = useCallback(async () => {
@@ -232,17 +238,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [loadData]);
 
   const setActiveProject = (proj: Project) => {
-    setActiveProjectState(proj);
-    localStorage.setItem('brisabase_active_project_id', proj.id);
-    if (isRealMode) {
-      void configureRealProjectScope(proj).catch((error) => {
-        setRuntimeError(error instanceof Error ? error.message : 'Falha ao alterar escopo do projeto.');
-        showToast('Falha ao trocar projeto', error instanceof Error ? error.message : undefined, 'error');
-      });
-    }
-    showToast('Projeto Ativo Alterado', `Agora você está gerenciando ${proj.name}`, 'info');
+    void applyProjectSelection([proj],proj.id).then(selected=>{if(selected)showToast('Projeto Ativo Alterado','Agora você está gerenciando '+selected.name,'info');});
   };
-
 
   const selectProject = (projectId: string) => {
     const project = projects.find((item) => item.id === projectId);
@@ -251,6 +248,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const setEnvironment = async (nextEnvironment: Project['category']): Promise<void> => {
     if (!activeProject || activeProject.category === nextEnvironment) return;
+    if(isRealMode){localStorage.removeItem('brisabase_environment_id:'+activeProject.id);await applyProjectSelection([{...activeProject,category:nextEnvironment}],activeProject.id);return;}
     try {
       const updated = await mockApi.updateProject(activeProject.id, {
         category: nextEnvironment,
@@ -285,6 +283,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const logout = useCallback(async () => {
+    selectionGeneration.current++;
+    setScopePending(false);
     if (isRealMode) {
       await adminAuthService.logout();
       clearRealScope();
@@ -355,9 +355,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         logout,
         runtimeMode: isRealMode ? 'real' : 'mock',
         runtimeError,
-        activeOrganizationId: isRealMode ? (localStorage.getItem('brisabase.organizationId') || activeProject?.organizationId || '') : 'org_mock',
+        activeOrganizationId: isRealMode ? (activeProject?.organizationId || '') : 'org_mock',
         activeProjectId: activeProject?.id || null,
-        activeEnvironmentId: isRealMode ? (localStorage.getItem('brisabase.environmentId') || activeProject?.environmentId || '') : 'env_mock',
+        activeEnvironmentId: isRealMode ? (activeProject?.environmentId || '') : 'env_mock',
+        scopePending,
         currentProject: activeProject,
         environment: activeProject?.category || 'development',
         setEnvironment,

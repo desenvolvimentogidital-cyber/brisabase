@@ -15,8 +15,8 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 | 04 Storage | EM IMPLEMENTAÇÃO | S3 compatível mantido; streaming, multipart concorrente e retomável, quotas, checksums, lifecycle, testes de objetos grandes |
 | 05 Realtime | EM IMPLEMENTAÇÃO | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
 | 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
-| 07 Segurança e backup | EM PREPARAÇÃO | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
-| 08 Console | PENDENTE | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
+| 07 Segurança e backup | HOMOLOGAÇÃO TÉCNICA APROVADA (598f372c; validação operacional pendente) | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
+| 08 Console | CANDIDATO INTEGRADO | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
 | 09 Certificação integrada | PENDENTE | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
 | 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
 | 11 Migração de aplicativos | DEPENDE DA FASE 10 | Piloto de baixo risco, reconciliação, rollback, migração gradual e Diga Aí por último |
@@ -402,3 +402,35 @@ e1547949: SARIF PR zero e push um novo alerta de SQL em CREATE TYPE ENUM; os qua
 ### Auditoria final — correção de tipagem ENUM
 
 837178a2: ambos os relatórios SARIF completos (PR e push) com zero resultados e 535 artefatos cada, hashes conferidos. CI falhou TS2769 em databasePhase2.ts; candidato seguinte usa QueryConfig & {queryMode:'extended'}, sem retirar as proteções ENUM. Homologação integral do novo SHA e auditoria de encerramento pendentes. Não transferir status verde entre commits.
+
+## Fase 08 — Console, pacote consolidado
+
+Base imutável 598f372c0a724197bba17c60151a98475b01c705; auditoria fase 07 PR 66 comment 8257502318. Branch hardening/brisabase-cloud-phase-08, sem merge ou deploy.
+
+| Subetapa | Entrega candidata | Critério de aceite |
+|---|---|---|
+| 08.1 | Componentes responsivos, layout por escopo | Browser desktop/tablet/mobile sem overflow |
+| 08.2 | Dashboard real, usuários cadastrados, saúde, reservas/cotas | Ausência distinta de zero; erro explícito |
+| 08.3 | Seleção de projeto/ambiente aguarda resolução e protege retry | Troca rápida e escopo incompatível |
+| 08.4 | Janela 24h/7d, até 10k amostras, abas sob demanda | Medição e período corretos |
+| 08.5 | Reservas por projeto e cotas existentes por organização, avisos 80/100% | Enforcement existente preservado |
+| 08.6 | Notificações reais, regras e eventos; isolamento org/projeto/ambiente | Deduplicação 60s, negativos entre escopos |
+| 08.7 | Auditoria filtrada por ação/ator/data, páginas de 50, exportação JSON de campos seguros | Owner/admin e escopo verificados |
+| 08.8 | AbortController, descarte por chave, polling sequencial e aba visível | Sem respostas obsoletas |
+| 08.9 | Regressões unitárias e browser; gates cumulativos | 6/6 e ambos SARIF zero no mesmo SHA |
+
+Limites: amostras não representam tráfego integral; reservas não equivalem a CPU/RAM físicas. Cotas individuais configuráveis de DB/storage/API e enforcement abrangente ainda requerem revisão; mostra limites já existentes, não ativa cobrança. Notificações são eventos recentes, não leitura persistente por usuário, push externo ou resolução automática de incidentes. Auditoria por ambiente não substitui trilha organizacional; exportação da página atual apenas. Qualificação do VPS fica na fase 10. Testar cada critério, não declarar concluído antes das evidências. Nenhum serviço pago.
+
+Pacote integrado: habilitados workflows push CodeQL, Production Gate, executor e S3 na fase 08, mantendo recuperação independente no gate S3 e CI/CodeQL do PR. Regressões Docker para resumo real, auditoria limitada, projeção segura, ambiente inválido e credencial data-plane; contratos de escopo/cancelamento e browser para aba ativa. Cancelamento de reserva exige confirmação. Não transferir a homologação da fase 07 ao novo candidato.
+
+### Fase 08 — complemento de cotas e notificações
+
+Baseline 711add7e: seis workflows verdes; Production Gate 52989981151, job 164069846182, 634 arquivos, SBOM 315, 91 browser, 600 requisições, zero falhas, p95 1771,7ms (meta 2000ms). Candidato introduz migração 035, limites persistidos por projeto (todos os ambientes), reserva Storage incluindo versões/multipart, contador REST por mês UTC iniciado na instalação, lock transacional compartilhado por organização para medição e alteração, trilha de auditoria de alterações e controles owner/admin. IDs de requisição fornecidos pelo cliente deixam de deduplicar faturamento REST. Cotas da organização continuam aplicáveis. Banco: limite de aviso e tamanho real de tabelas/views materializadas, não bloqueio físico, pois schema PostgreSQL não oferece essa garantia; não confundir com hard quota. Não promete cotas de Functions, Realtime, tráfego ou CPU física por projeto. Notificações: últimas 100 ocorrências persistidas de alerta do escopo, leitura individual ou das ocorrências exibidas por usuário, FK e INSERT SELECT filtrado pelo escopo, badge, sem push externo; retenção existente remove recibos por cascade. Teste Docker de quotas e contrato de inbox, leitura positiva condicionada a evento disponível; prova completa de dois usuários e concorrência ainda necessária. Nenhum serviço pago, deploy ou merge. Revalidar todos os gates e SARIF; não declarar 08 encerrada até auditoria.
+
+### Correção da homologação do complemento — a795d12c
+
+Cinco gates verdes; Production Gate 52993695714 job 164082389637 falhou em PUT /api/observability/project-quotas, PostgreSQL 42P08: tipos inconsistentes de $3. A auditoria reutilizava $3 para project_id VARCHAR e resource_id TEXT (migração 009). Candidato usa parâmetros distintos e mantém transação e binding. Ambos SARIF anteriores efetivamente baixados, SHA256 conferido e JSON lido: PR 52993701751 artifact 18341287805 540ec4c1d07be026c5874e0294d920992b6a55acc8cf3cd8ac27009c0e36f6ee; push 52993695655 artifact 18341092551 2f108b3a4f9846882246e1a29b95e8216200884558379c9cde8e6f4410b6d95f; zero resultados/540 artefatos cada, execução bem-sucedida. Nova correção também liga métricas HTTP ao event bus usando escopo de autorização concluída (control-plane) ou contexto validado do gateway, nunca headers de escopo brutos. Regressões verificam gravação de auditoria, concorrência REST e IDs repetidos, rejeição Storage 429 com código de cota, criação de evento real, leitura persistida e idempotência e ambiente estrangeiro. Sem desativar testes nem aumentar orçamento de latência. Prova de dois usuários independentes ainda pendente. Revalidar seis workflows e os dois SARIF no novo SHA. Sem deploy ou serviço pago.
+
+### Fase 08 — correção de fixture de ambiente e leitores independentes
+
+92773f15: cinco gates verdes, Production Gate 52997247394 job 164094301759 falhou em POST /api/projects/proj_local_1/environments, PostgreSQL 23505, constraint project_environments_project_id_slug_key. O fluxo ultrapassou os testes anteriores de atualização/auditoria de cotas, concorrência REST, limite Storage e criação de evento real; o teste de notificação tentava recriar staging já criado pelo fixture de workers. O slug deriva do tipo, não do nome. Reutilizar ambiente distinto existente, preferindo staging, com criação apenas na ausência de alternativa; afirmar que inbox estrangeiro não contém o evento. Não alterar constraint ou afrouxar isolamento. Acrescentado segundo usuário real com signup/login, acesso negado antes da associação, membro viewer sem permissão de editar cotas, leitura independente, confirmação persistida por usuário e acesso revogado após remoção da associação. Ambos SARIF do candidato anterior baixados e hashes recalculados: PR 52997255286 artefato 18342752443 2b8103dee351568ad58c3d2a4cb697b27a33ddbbd00fb86470d7fb9099c8605c; push 52997247384 artefato 18342849154 702404faf482bdc29a2dfee9e7c60f6af09e847202903f4878e81552ce60930b; ambos zero resultados, 540 artefatos e executionSuccessful=true. Novo candidato altera testes e registro, não runtime nem migrações. Exige nova homologação integral, ambos SARIF e auditoria. Sem merge/deploy.

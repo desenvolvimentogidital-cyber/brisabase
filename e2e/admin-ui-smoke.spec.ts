@@ -321,6 +321,20 @@ test.describe('Admin UI Smoke Tests', () => {
     expect(hasContent, 'Dashboard should show real authenticated content').toBe(true);
   });
 
+  test('Console loads real summary and only active observability tab',async({page})=>{
+    await page.goto('/',{waitUntil:'networkidle'});
+    await expect(page.getByText('Usuários cadastrados',{exact:true})).toBeVisible();
+    await expect(page.getByText('Reservas do projeto (todos os ambientes)',{exact:true})).toBeVisible();
+    const calls:string[]=[];
+    page.on('request',request=>{const path=new URL(request.url()).pathname;if(path.startsWith('/api/observability/'))calls.push(path);});
+    await page.goto('/observability',{waitUntil:'networkidle'});
+    await expect(page.getByRole('button',{name:'Auditoria',exact:true})).toBeVisible();
+    expect(calls).toContain('/api/observability/overview');
+    expect(calls).not.toContain('/api/observability/traces');
+    await page.getByRole('button',{name:'Auditoria',exact:true}).click();
+    await expect.poll(()=>calls.includes('/api/observability/audit')).toBe(true);
+  });
+
   test('Billing shows "not configured" instead of fake financial data', async ({ page }) => {
     await page.goto('/billing', { waitUntil: 'networkidle' });
     await page.waitForTimeout(2_000);

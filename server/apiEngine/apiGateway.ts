@@ -258,7 +258,7 @@ export class ApiGateway {
     // Meter authenticated/anonymous REST requests against the organization's plan.
     // Paid plans use overage billing; the Free plan is fail-closed at its monthly API quota.
     if (!config.testMode) {
-      try { await localBillingEngine.meterApiRequest(orgId, requestId); }
+      try { await localBillingEngine.meterApiRequest(orgId, requestId, projId); }
       catch (error: any) {
         if (error?.code === 'PLAN_LIMIT_EXCEEDED') {
           res.status(429).json({ error: { code: 'PLAN_LIMIT_EXCEEDED', message: error.message, metric: error.metric, used: error.used, limit: error.limit } });

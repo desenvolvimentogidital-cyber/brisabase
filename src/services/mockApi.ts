@@ -478,11 +478,13 @@ export const mockApi = {
 
   // Notifications
   async getNotifications(): Promise<NotificationItem[]> {
+    if(isRealMode)return [];
     await delay(200);
     return getStored<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, initialNotifications);
   },
 
   async markAllNotificationsRead(): Promise<void> {
+    if(isRealMode)return;
     const notifs = getStored<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, initialNotifications);
     const updated = notifs.map((n) => ({ ...n, read: true }));
     setStored(STORAGE_KEYS.NOTIFICATIONS, updated);

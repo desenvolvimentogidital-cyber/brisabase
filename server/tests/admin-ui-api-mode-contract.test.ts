@@ -300,3 +300,11 @@ main().catch((err) => {
   console.error('Test runner error:', err);
   process.exit(1);
 });
+
+// Cloud phase 08: real console queries are explicitly scoped and discard late results.
+{
+  const consoleQuery=readFileSync(path.resolve(process.cwd(),'src/brisabase/services/consoleQuery.ts'),'utf8');
+  const dashboard=readFileSync(path.resolve(process.cwd(),'src/brisabase/pages/DashboardPage.tsx'),'utf8');
+  assert.ok(consoleQuery.includes('active?.abort()')&&consoleQuery.includes('snapshot.key===key')&&consoleQuery.includes("headers.set('x-environment-id',scope.environmentId)"));
+  assert.ok(dashboard.includes('/api/observability/console-summary')&&!dashboard.includes('requestsPerSec * 10'));
+}

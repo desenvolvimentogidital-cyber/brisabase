@@ -13,7 +13,7 @@ import { X, FolderPlus } from 'lucide-react';
 import { BrisaLogo } from '../BrisaLogo';
 
 export const AppLayout: React.FC<React.PropsWithChildren> = ({ children }) => {
-  const { sidebarCollapsed, refreshProjects, setActiveProject, showToast, language, authReady, isAuthenticated, runtimeError, runtimeMode } = useApp();
+  const { sidebarCollapsed, refreshProjects, setActiveProject, showToast, language, authReady, isAuthenticated, runtimeError, runtimeMode, scopePending, activeOrganizationId, activeProjectId, activeEnvironmentId } = useApp();
   const isEnglish = language === 'en-US';
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
@@ -108,7 +108,7 @@ export const AppLayout: React.FC<React.PropsWithChildren> = ({ children }) => {
               <strong>{runtimeMode === 'real' ? 'Runtime real:' : 'Mock:'}</strong> {runtimeError}
             </div>
           )}
-          <div className="min-w-0 max-w-full">{children ?? <Outlet />}</div>
+          <div className="min-w-0 max-w-full" key={JSON.stringify([activeOrganizationId,activeProjectId,activeEnvironmentId])}>{scopePending?<p role="status" className="p-4 text-sm">Validando projeto e ambiente…</p>:(children ?? <Outlet />)}</div>
         </main>
       </div>
 

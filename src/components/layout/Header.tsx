@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { UserMenu } from './UserMenu';
 import { NotificationPanel } from './NotificationPanel';
+import {useConsoleNotifications} from '../../brisabase/services/consoleNotifications';
 import { useNavigate } from 'react-router-dom';
 
 interface HeaderProps {
@@ -17,11 +18,14 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
   const {
     language,
-    unreadNotificationsCount,
+    unreadNotificationsCount:mockUnread,
+    runtimeMode,
     setIsSearchOpen,
     activeProject
   } = useApp();
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const realNotifications=useConsoleNotifications(runtimeMode==='real');
+  const unreadNotificationsCount=runtimeMode==='real'?(realNotifications.data?.unread??0):mockUnread;
   const navigate = useNavigate();
 
   return (
@@ -95,7 +99,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
             )}
           </button>
 
-          <NotificationPanel isOpen={isNotifOpen} onClose={() => setIsNotifOpen(false)} />
+          <NotificationPanel isOpen={isNotifOpen} onClose={() => setIsNotifOpen(false)} realNotifications={realNotifications} />
         </div>
 
         <div className="h-6 w-px bg-white/[0.08] mx-1 hidden sm:block" />

@@ -29,6 +29,7 @@ export interface AuthenticatedRequest extends Request {
   authKind?: AuthenticationKind;
   adminSessionId?: string;
   adminSession?: AdminSession;
+  validatedTelemetryScope?: {organizationId:string;projectId:string;environmentId:string;userId:string};
 }
 
 const rolePermissions: Record<string, ControlPlanePermission[]> = {
@@ -175,6 +176,7 @@ export function requirePermission(permission: ControlPlanePermission) {
 }
 
 function requestedPermission(req: Request): ControlPlanePermission {
+  if(req.method==='POST'&&req.path==='/api/observability/notifications/read')return 'read';
   if (/^\/api\/billing(?:\/|$)/.test(req.path) && !['GET','HEAD'].includes(req.method)) return 'billing';
   if (req.method === 'GET' || req.method === 'HEAD') return 'read';
   if (/^\/api\/database(?:\/|$)/.test(req.path) || /\/(?:api-keys|members)(?:\/|$)/.test(req.path) || /^\/api\/organization-members\//.test(req.path)) return 'admin';
@@ -275,6 +277,7 @@ export async function controlPlaneAuthorizationMiddleware(req: AuthenticatedRequ
     }
     if (projectId) req.projectId = projectId;
     if (environmentId) req.environmentId = environmentId;
+    if(organizationId&&projectId&&environmentId)req.validatedTelemetryScope={organizationId,projectId,environmentId,userId:req.user.id};
     next();
   } catch {
     deny(res, 403, 'CONTROL_PLANE_FORBIDDEN', 'The requested control-plane scope could not be authorized.');

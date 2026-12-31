@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { config } from '../config';
 import { postgres } from '../db/postgres';
 import type { PoolClient } from 'pg';
+import {assertProjectStorage,lockApi,reserveProjectApiRequest} from './projectQuotas';
 
 export type BillingPlan = {
   id: string; name: string; priceMonthly: number; description: string; isCurrentPlan?: boolean; isPopular?: boolean;
@@ -156,8 +157,9 @@ export class LocalBillingEngine {
   }
   // Called inside the storage organization's transaction lock. Count staged
   // parts (including obsolete parts) and retained versions, not only live rows.
-  public async assertStorageReservation(client:PoolClient,organizationId:string,delta:number,excludeUploadId?:string):Promise<void>{
+  public async assertStorageReservation(client:PoolClient,organizationId:string,delta:number,excludeUploadId?:string,projectId?:string):Promise<void>{
     if(!Number.isSafeInteger(delta)||delta<0)throw new Error('Invalid storage reservation.');
+    if(projectId)await assertProjectStorage(client,organizationId,projectId,delta,excludeUploadId);
     const planId=provider()==='disabled'?'plan_free':(await client.query("SELECT plan_id FROM billing_subscriptions WHERE organization_id=$1 AND status IN ('active','trialing') ORDER BY started_at DESC LIMIT 1",[organizationId])).rows[0]?.plan_id||'plan_free';
     const plan=plansFromEnv().find(p=>p.id===planId)||plansFromEnv()[0];
     if(plan.overageEnabled||plan.storageLimitGb===null)return;
@@ -169,7 +171,21 @@ export class LocalBillingEngine {
     if(Number(result.used)+delta>plan.storageLimitGb*1024**3)throw Object.assign(new Error('Storage quota exceeded, including reserved multipart bytes.'),{code:'PLAN_LIMIT_EXCEEDED'});
   }
   public async assertCanConsume(organizationId:string,metric:'database_bytes'|'storage_bytes'|'bandwidth_bytes'|'function_invocations'|'api_requests',delta=0):Promise<void>{const result=await this.entitlement(organizationId,metric,delta);if(!result.allowed){const error:any=new Error(`${result.planName} plan limit exceeded for ${metric}. Upgrade the organization plan or reduce usage.`);error.code='PLAN_LIMIT_EXCEEDED';error.metric=metric;error.used=result.used;error.limit=result.limit;throw error;}}
-  public async meterApiRequest(organizationId:string,requestId:string):Promise<void>{let plan:BillingPlan;if(provider()==='disabled'){plan=plansFromEnv()[0];}else{await this.ensurePlans();const subscription=await this.currentSubscription(organizationId);plan=plansFromEnv().find(item=>item.id===String(subscription?.plan_id||'plan_free'))||plansFromEnv()[0];}if(!plan.overageEnabled&&plan.apiRequestsLimit!==null){const row=(await postgres.query<{value:string}>("SELECT coalesce(sum(quantity),0)::text AS value FROM billing_usage_ledger WHERE organization_id=$1 AND metric='api_requests' AND occurred_at>=date_trunc('month',now())",[organizationId]))[0];const used=Number(row?.value||0);if(used+1>plan.apiRequestsLimit){const error:any=new Error(`${plan.name} plan limit exceeded for api_requests. Upgrade the organization plan or reduce usage.`);error.code='PLAN_LIMIT_EXCEEDED';error.metric='api_requests';error.used=used;error.limit=plan.apiRequestsLimit;throw error;}}await this.recordUsage(organizationId,'api_requests',1,'rest_api',`api:${requestId}`,{});}
+  public async meterApiRequest(organizationId:string,requestId:string,projectId?:string):Promise<void>{
+    let plan:BillingPlan;
+    if(provider()==='disabled'){plan=plansFromEnv()[0];}else{await this.ensurePlans();const subscription=await this.currentSubscription(organizationId);plan=plansFromEnv().find(item=>item.id===String(subscription?.plan_id||'plan_free'))||plansFromEnv()[0];}
+    await postgres.transaction(async client=>{
+      await lockApi(client,organizationId);
+      if(!plan.overageEnabled&&plan.apiRequestsLimit!==null){
+        const row=(await client.query("SELECT coalesce(sum(quantity),0)::text AS value FROM billing_usage_ledger WHERE organization_id=$1 AND metric='api_requests' AND occurred_at>=date_trunc('month',now())",[organizationId])).rows[0];
+        const used=Number(row?.value||0);
+        if(used+1>plan.apiRequestsLimit)throw Object.assign(new Error('Organization REST API quota exceeded.'),{code:'PLAN_LIMIT_EXCEEDED',metric:'api_requests',used,limit:plan.apiRequestsLimit});
+      }
+      if(projectId)await reserveProjectApiRequest(client,organizationId,projectId);
+      // Client-provided request IDs are correlation labels, never metering keys.
+      await client.query("INSERT INTO billing_usage_ledger(id,organization_id,metric,quantity,source,idempotency_key,metadata) VALUES($1,$2,'api_requests',1,'rest_api',$3,$4)",[id('usage'),organizationId,'api:'+crypto.randomUUID(),JSON.stringify({requestId,projectId})]);
+    });
+  }
   public async verifyPaddleWebhook(rawBody:Buffer,signatureHeader:string):Promise<any>{
     const secret=paddleWebhookSecret();
     if(!secret)throw new Error('Paddle webhook is not configured.');
