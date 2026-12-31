@@ -15,7 +15,7 @@ import { ApiGateway, type ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { db } from '../db/database';
 import { classifyFunctionRoute } from '../functions/routePlane';
 import { redisClient } from '../redis';
-import { generateRandomToken, matchesOAuthState, hashToken } from '../auth/cryptoUtils';
+import { generateRandomToken, matchesOAuthState, hashToken, mfaAttemptKey, sealAdminRefreshCookie, openAdminRefreshCookie, encryptSecret } from '../auth/cryptoUtils';
 import { storageGateway } from '../routes/realStorage';
 import { resolveExecutorRpcCallback } from '../functions/rpcCallback';
 import { copyRawUploadBody } from '../storage/rawUploadBody';
@@ -324,3 +324,21 @@ const forgedPayload=Buffer.from(JSON.stringify({...verifyJwt(signedAccess),role:
 assert.throws(()=>verifyJwt([jwtParts[0],forgedPayload,jwtParts[2]].join('.')),/Assinatura JWT inválida/);
 const alteredSignature=(jwtParts[2][0]==='A'?'B':'A')+jwtParts[2].slice(1);
 assert.throws(()=>verifyJwt([jwtParts[0],jwtParts[1],alteredSignature].join('.')),/Assinatura JWT inválida/);
+
+// MFA rate key is stable for an account/network, separate from proofs and other actions.
+const rateKey=mfaAttemptKey('challenge','auth_fixture','127.0.0.1');
+assert.equal(rateKey,mfaAttemptKey('challenge','auth_fixture','127.0.0.1'));
+assert.notEqual(rateKey,mfaAttemptKey('challenge','auth_other','127.0.0.1'));
+assert.notEqual(rateKey,mfaAttemptKey('enroll','auth_fixture','127.0.0.1'));
+assert.notEqual(rateKey,mfaAttemptKey('challenge','auth_fixture','127.0.0.2'));
+assert.ok(!rateKey.includes('127.0.0.1'));
+assert.throws(()=>mfaAttemptKey('challenge','invalid:account','127.0.0.1'));
+const cookieToken=generateRandomToken(32);
+const encryptedCookie=sealAdminRefreshCookie(cookieToken);
+assert.ok(!encryptedCookie.includes(cookieToken));
+assert.notEqual(encryptedCookie,sealAdminRefreshCookie(cookieToken));
+assert.equal(openAdminRefreshCookie(encryptedCookie),cookieToken);
+assert.equal(openAdminRefreshCookie(cookieToken),cookieToken,'Legacy refresh cookies remain readable during migration.');
+assert.equal(openAdminRefreshCookie(encryptedCookie.slice(0,-1)+(encryptedCookie.endsWith('0')?'1':'0')),null);
+assert.equal(openAdminRefreshCookie('v1.'+encryptSecret(cookieToken)),null,'Different encrypted secret purposes must not be accepted.');
+assert.equal(openAdminRefreshCookie('v1.invalid'),null);

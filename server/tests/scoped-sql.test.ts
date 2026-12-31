@@ -136,3 +136,6 @@ assert.throws(()=>scopedColumnDefault("'a' || 'b'"),/Unsupported column default/
 for(const sql of ["SELECT regclass('notes')", "SELECT 'notes'::regclass[]", 'SELECT "regnamespace"(\'public\')'])expectReject(sql,/registry casts/i);
 assert.throws(()=>validateScopedFunctionBody("BEGIN RETURN regclass('notes'); END;"),/registry casts/i);
 assert.equal(prepareScopedSql("SELECT 'regclass'").kind,'read');
+
+assert.throws(()=>prepareScopedSql({toString:()=> 'SELECT 1'} as any),/input format/);
+assert.throws(()=>prepareScopedSql(' '.repeat(262145)+'SELECT 1'),/input format/);

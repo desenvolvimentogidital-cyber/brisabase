@@ -63,7 +63,8 @@ export function assertScopedSqlInput(value: string): void {
 }
 
 function normalizeSingleStatement(sql: string): { sql: string; scrubbed: string } {
-  let normalized = String(sql || '').trim();
+  assertScopedSqlInput(sql);
+  let normalized = sql.trim();
   if (!normalized) throw new Error('SQL statement is required.');
   // The lexical gate models standard quoted SQL, not PostgreSQL escape-string
   // or Unicode-escape syntax. Reject those forms before scanning.

@@ -4,7 +4,7 @@ import { isSimpleEmail } from '../security/linearInput';
 import crypto from 'node:crypto';
 import { Request, Response, Router } from 'express';
 import { signJwt, verifyJwt } from '../auth/jwt';
-import { hashPasswordAsync, verifyPasswordAsync, hashToken, generateRandomToken, normalizeEmail, decryptSecret } from '../auth/cryptoUtils';
+import { hashPasswordAsync, verifyPasswordAsync, hashToken, generateRandomToken, normalizeEmail, decryptSecret, sealAdminRefreshCookie, openAdminRefreshCookie } from '../auth/cryptoUtils';
 import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes, claimTotpLogin, parseMfaProof } from '../auth/mfa';
 import { adminAuthRepository, AdminUser } from '../auth/adminAuthRepository';
 import { redisClient } from '../redis';
@@ -67,7 +67,7 @@ function cookie(req: Request, name: string): string | null {
   return null;
 }
 function setRefreshCookie(res: Response, token: string): void {
-  res.cookie(REFRESH_COOKIE, token, { httpOnly: true, secure: config.cookies.secure, sameSite: config.cookies.sameSite as 'strict' | 'lax' | 'none', domain: config.cookies.domain, path: '/api/admin/auth', maxAge: config.auth.jwtRefreshTokenTtlSeconds * 1000 });
+  res.cookie(REFRESH_COOKIE, sealAdminRefreshCookie(token), { httpOnly: true, secure: config.cookies.secure, sameSite: config.cookies.sameSite as 'strict' | 'lax' | 'none', domain: config.cookies.domain, path: '/api/admin/auth', maxAge: config.auth.jwtRefreshTokenTtlSeconds * 1000 });
 }
 function clearRefreshCookie(res: Response): void {
   res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: config.cookies.secure, sameSite: config.cookies.sameSite as 'strict' | 'lax' | 'none', domain: config.cookies.domain, path: '/api/admin/auth' });
@@ -181,7 +181,9 @@ adminAuthRouter.post('/api/admin/auth/sso/exchange', async (req, res) => {
 // POST /api/admin/auth/refresh — rotate refresh token
 adminAuthRouter.post('/api/admin/auth/refresh', async (req, res) => {
   try {
-    const refreshToken = String(req.body?.refresh_token || cookie(req, REFRESH_COOKIE) || '');
+    const supplied=req.body?.refresh_token;
+    if(supplied!==undefined&&supplied!==''&&(typeof supplied!=='string'||!/^[a-f0-9]{64}$/.test(supplied)))return send(res,400,'INVALID_INPUT','Invalid refresh token format.');
+    const refreshToken=typeof supplied==='string'&&supplied?supplied:openAdminRefreshCookie(cookie(req,REFRESH_COOKIE));
     if (!refreshToken) return send(res, 400, 'INVALID_INPUT', 'refresh_token is required.');
     const record = await adminAuthRepository.findRefreshToken(hashToken(refreshToken));
     if (!record) return send(res, 401, 'INVALID_REFRESH_TOKEN', 'Invalid or expired refresh token.');
@@ -189,7 +191,7 @@ adminAuthRouter.post('/api/admin/auth/refresh', async (req, res) => {
       adminAuthRepository.findSession(record.session_id),
       adminAuthRepository.findUserById(record.user_id),
     ]);
-    if (!session || !user || user.status !== 'active') return send(res, 401, 'SESSION_EXPIRED', 'Session is no longer active.');
+    if (!session || !user || session.user_id!==record.user_id || user.id!==record.user_id || user.status !== 'active') return send(res, 401, 'SESSION_EXPIRED', 'Session is no longer active.');
     await adminAuthRepository.revokeRefreshToken(record.id);
     await adminAuthRepository.revokeSession(session.id);
     const newSession = await adminAuthRepository.createSession({ user_id: user.id, expires_at: new Date(Date.now() + config.auth.jwtRefreshTokenTtlSeconds * 1000).toISOString(), ip_address: req.ip, user_agent: req.headers['user-agent'], auth_method: session.auth_method || 'password', organization_id: session.organization_id });

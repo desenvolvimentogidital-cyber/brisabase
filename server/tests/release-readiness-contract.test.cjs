@@ -89,3 +89,11 @@ assert.match(read('public/.well-known/security.txt'), /^Contact: https:\/\//m);
 assert.match(read('public/.well-known/security.txt'), /^Expires: /m);
 
 console.log('Release readiness contract: PASS');
+
+// Shared browser credentials are encrypted before any disk write and authenticated before JSON parsing.
+for(const token of ["createCipheriv('aes-256-gcm'","createDecipheriv('aes-256-gcm'","cipher.getAuthTag()","decipher.setAuthTag(","sealCache(Buffer.from(JSON.stringify(cache)","JSON.parse(openCache(","CACHE_LIMIT+CACHE_OVERHEAD"])assert.ok(releaseHelper.includes(token),'Missing release cache envelope control: '+token);
+assert.ok(releaseSetup.includes("process.env.BRISABASE_E2E_SESSION_KEY=randomBytes(32).toString('hex')"));
+assert.ok(releaseSetup.includes('delete process.env.BRISABASE_E2E_SESSION_KEY'));
+const rawSql=read('server/db/realProjectDatabase.ts');
+assert.ok(rawSql.includes("queryMode:'extended'")&&rawSql.includes('client.query(singleStatementQuery(executable,'));
+assert.ok(rawSql.includes('SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp'));

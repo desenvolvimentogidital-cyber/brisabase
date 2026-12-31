@@ -118,7 +118,8 @@ realDatabaseRouter.patch('/api/database/tables/:tableName/rows/:rowId', async (r
 realDatabaseRouter.delete('/api/database/tables/:tableName/rows/:rowId', async (req: ScopedRequest, res) => { try { const current = await realProjectDatabase.getRow(scope(req), req.params.tableName, req.params.rowId); if (!current) { notFound(res, 'Record not found.'); return; } if (!canWriteManagedRows(req) && !securityEngine.evaluate(securityContext(req), 'table', req.params.tableName, 'DELETE', current).allowed) { res.status(403).json({ error: { code: 'RLS_DENIED', message: 'Security policy denied this deletion.' } }); return; } const deleted = await realProjectDatabase.deleteRow(scope(req), req.params.tableName, req.params.rowId); if (!deleted) { notFound(res, 'Record not found.'); return; } await emit(req, req.params.tableName, 'DELETE', undefined, current); await audit(req, 'row.deleted', 'row', req.params.rowId); res.json({ success: true }); } catch (error) { fail(res, error); } });
 
 realDatabaseRouter.post('/api/database/sql/execute', async (req: ScopedRequest, res) => {
-  const query = String(req.body?.query || ''); const current = scope(req);
+  if(typeof req.body?.query!=='string'){res.status(400).json({error:{code:'INVALID_DATABASE_REQUEST',message:'SQL query must be a string.'}});return;}
+  const query = req.body.query as string; const current = scope(req);
   try {
     const result = await realProjectDatabase.executeSql(current, query, { queryId: req.body?.queryId, timeoutMs: req.body?.timeoutMs, maxRows: req.body?.maxRows });
     await controlRepository.recordSqlHistory({ projectId: current.projectId, environmentId: current.environmentId, userId: req.user?.id || 'system', query, executionTimeMs: result.executionTimeMs, rowCount: result.rowCount, status: 'success' });

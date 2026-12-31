@@ -1,7 +1,7 @@
 import { escapeIdentifier } from 'pg';
 import crypto from 'node:crypto';
 import { postgres } from './postgres';
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryConfig } from 'pg';
 import { ColumnDef, DbIndexDef, DbRelationshipDef, DbSchemaDef, TableDef } from './projectDatabase';
 import { prepareScopedSql, validateScopedFunctionBody, scopedColumnDefault } from './scopedSql';
 import { migrateLegacyProjectMigrationHistory } from './legacy-compat.cjs';
@@ -20,6 +20,14 @@ const physicalType: Record<ColumnDef['type'], string> = {
 function quote(name: string): string {
   if (typeof name!=='string'||name.length>63||!identifier.test(name)) throw new Error('Invalid PostgreSQL identifier.');
   return escapeIdentifier(name);
+}
+
+/** PostgreSQL extended protocol parses exactly one statement, even for zero bind parameters.
+ * Lexical scope rules remain mandatory; this is an independent multi-statement defense.
+ */
+function singleStatementQuery(text:string,values:unknown[]=[]):QueryConfig {
+  const query:QueryConfig & {queryMode:'extended'}={text,values,queryMode:'extended'};
+  return query;
 }
 
 function stableSchemaName(projectId: string, environmentId: string): string {
@@ -418,10 +426,10 @@ export class RealProjectDatabase {
         if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
         const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT $1` : prepared.sql;
         await this.bindScope(client,schema);
-        const executed=await client.query(executable,prepared.readOnly?[Math.floor(maxRows)+1]:[]);
+        const executed=await client.query(singleStatementQuery(executable,prepared.readOnly?[Math.floor(maxRows)+1]:[]));
         if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
         return executed;
       });
@@ -467,9 +475,9 @@ export class RealProjectDatabase {
         }
         await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
         await this.bindScope(client,schema);
-        return client.query(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`);
+        return client.query(singleStatementQuery(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`));
       });
       return { queryId, executionTimeMs: Math.round(performance.now() - started), analyze, plan: result.rows[0]?.['QUERY PLAN'] ?? result.rows };
     } finally {
@@ -495,7 +503,7 @@ export class RealProjectDatabase {
         if (preparedUp.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SET LOCAL statement_timeout = '10000ms'");
         await client.query("SET LOCAL lock_timeout = '3000ms'");
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
         await this.bindScope(client,schema);
         await client.query(preparedUp.sql);
         if(preparedUp.kind==='ddl')await this.guardProjectTables(client,schema);
@@ -524,7 +532,7 @@ export class RealProjectDatabase {
       if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
       await client.query("SET LOCAL statement_timeout = '30000ms'");
       await client.query("SET LOCAL lock_timeout = '3000ms'");
-      await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+      await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
       await this.bindScope(client,schema);
       await client.query(prepared.sql);
       if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);

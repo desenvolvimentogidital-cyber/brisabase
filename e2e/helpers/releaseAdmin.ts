@@ -1,6 +1,6 @@
 import { lstat, open, rm, writeFile, rename } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import path from 'node:path';
 
 const DEFAULT_API_URL = process.env.ADMIN_UI_URL || 'http://localhost:3000';
@@ -36,6 +36,29 @@ interface ReleaseCache {
 
 let memoryCache: ReleaseCache | null = null;
 const CACHE_LIMIT=64*1024;
+const CACHE_AAD=Buffer.from('brisabase-e2e-cache-v1');
+const CACHE_HEADER=Buffer.from('BBE1');
+const CACHE_OVERHEAD=4+12+16;
+function fixtureCacheKey():Buffer{
+  const value=process.env.BRISABASE_E2E_SESSION_KEY;
+  if(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value))throw new Error('Release cache encryption key must be initialized by global setup.');
+  return Buffer.from(value,'hex');
+}
+function sealCache(data:Buffer):Buffer{
+  if(data.length>CACHE_LIMIT)throw new Error('Release session cache exceeds limit.');
+  const iv=randomBytes(12);
+  const cipher=createCipheriv('aes-256-gcm',fixtureCacheKey(),iv);
+  cipher.setAAD(CACHE_AAD);
+  const ciphertext=Buffer.concat([cipher.update(data),cipher.final()]);
+  return Buffer.concat([CACHE_HEADER,iv,cipher.getAuthTag(),ciphertext]);
+}
+function openCache(data:Buffer):Buffer{
+  if(data.length<CACHE_OVERHEAD||data.length>CACHE_LIMIT+CACHE_OVERHEAD||!data.subarray(0,4).equals(CACHE_HEADER))throw new Error('Invalid encrypted release session cache.');
+  const decipher=createDecipheriv('aes-256-gcm',fixtureCacheKey(),data.subarray(4,16));
+  decipher.setAAD(CACHE_AAD);
+  decipher.setAuthTag(data.subarray(16,32));
+  return Buffer.concat([decipher.update(data.subarray(32)),decipher.final()]);
+}
 function fixtureOrigin(value:string):string {
   const u=new URL(value), expected=new URL(DEFAULT_API_URL);
   const loopback=['localhost','127.0.0.1','[::1]'].includes(u.hostname);
@@ -71,11 +94,11 @@ async function readPrivateCache():Promise<ReleaseCache>{
   const fd=await open(await sessionFile(),constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
   try{
     const st=await fd.stat();
-    if(!st.isFile()||st.size>CACHE_LIMIT||(process.platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid?.())))throw new Error('Invalid private release session cache.');
-    const bytes=Buffer.alloc(CACHE_LIMIT+1);let length=0;
+    if(!st.isFile()||st.size>CACHE_LIMIT+CACHE_OVERHEAD||(process.platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid?.())))throw new Error('Invalid private release session cache.');
+    const bytes=Buffer.alloc(CACHE_LIMIT+CACHE_OVERHEAD+1);let length=0;
     while(length<bytes.length){const part=await fd.read(bytes,length,bytes.length-length,null);if(!part.bytesRead)break;length+=part.bytesRead;}
-    if(length>CACHE_LIMIT||length!==st.size)throw new Error('Release session cache size changed.');
-    return JSON.parse(bytes.subarray(0,length).toString('utf8')) as ReleaseCache;
+    if(length>CACHE_LIMIT+CACHE_OVERHEAD||length!==st.size)throw new Error('Release session cache size changed.');
+    return JSON.parse(openCache(bytes.subarray(0,length)).toString('utf8')) as ReleaseCache;
   }finally{await fd.close();}
 }
 
@@ -109,11 +132,10 @@ async function readCache(apiUrl: string): Promise<ReleaseCache | null> {
 async function writeCache(cache: ReleaseCache): Promise<void> {
   fixtureOrigin(cache.apiUrl);
   if(!validCache(cache,cache.apiUrl))throw new Error('Invalid release session or scope.');
-  const data=JSON.stringify(cache)+'\n';
-  if(Buffer.byteLength(data)>CACHE_LIMIT)throw new Error('Release session cache exceeds limit.');
+  const data=sealCache(Buffer.from(JSON.stringify(cache)+'\n','utf8'));
   const target=await sessionFile();
   const temporary=target+'.'+randomUUID()+'.tmp';
-  try { await writeFile(temporary,data,{encoding:'utf8',mode:0o600,flag:'wx'}); await rename(temporary,target); }
+  try { await writeFile(temporary,data,{mode:0o600,flag:'wx'}); await rename(temporary,target); }
   finally { await rm(temporary,{force:true}); }
   memoryCache = cache;
 }
