@@ -92,6 +92,8 @@ test.describe('MFA Integration E2E', () => {
     const login4Data = await json(login4);
     expect(login4Data.access_token).toBeTruthy();
     const accessToken2 = login4Data.access_token as string;
+    const replay=await request('/api/admin/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:adminEmail,password:adminPassword,totp_code:validCode2})});
+    expect(replay.status).toBe(401);
 
     const overwrite = await request('/api/admin/auth/mfa/setup', {
       method:'POST',headers:{Authorization:`Bearer ${accessToken2}`},

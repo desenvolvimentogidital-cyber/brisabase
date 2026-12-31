@@ -28,7 +28,21 @@ async function config(required = true) {
     if (required) throw new Error('brisabase.json was not found. Run "brisabase init" first.');
     return {};
   }
-  return JSON.parse(await readFile(configPath, 'utf8'));
+  const handle=await open(configPath,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+  try{
+    const info=await handle.stat(),limit=65536;
+    if(!info.isFile()||info.size>limit)throw new Error('Invalid BrisaBase configuration file.');
+    const data=Buffer.alloc(limit+1);let length=0;
+    while(length<data.length){const part=await handle.read(data,length,data.length-length,null);if(!part.bytesRead)break;length+=part.bytesRead;}
+    if(length!==info.size||length>limit)throw new Error('Configuration changed during read.');
+    const value=JSON.parse(data.subarray(0,length).toString('utf8'));
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid BrisaBase configuration.');
+    for(const field of ['organizationId','projectId','environmentId','environment']){
+      if(value[field]!==undefined&&(typeof value[field]!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(value[field])))throw new Error('Invalid configured scope identifier.');
+    }
+    if(value.url!==undefined&&(typeof value.url!=='string'||value.url.length>2048))throw new Error('Invalid configured API origin.');
+    return value;
+  }finally{await handle.close();}
 }
 async function session() {
   let handle;
@@ -91,7 +105,10 @@ async function request(method, apiPath, body, options = {}) {
     ...(envId ? { 'x-environment-id': envId } : {}),
     ...(options.headers || {}),
   };
-  const response = await fetch(`${origin}${apiPath}`, {
+  if(typeof apiPath!=='string'||!apiPath.startsWith('/')||apiPath.startsWith('//')||apiPath.includes('\\'))throw new Error('Invalid API path.');
+  const destination=new URL(apiPath,origin);
+  if(destination.origin!==origin||destination.hash||!(destination.pathname==='/health'||destination.pathname.startsWith('/api/')))throw new Error('API path escaped the configured API boundary.');
+  const response = await fetch(destination, {
     method, redirect:'error',
     headers,
     ...(body === undefined ? {} : { body: options.rawBody ? body : JSON.stringify(body) }),

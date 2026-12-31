@@ -43,6 +43,19 @@ class RedisRuntime {
     else await this.requireClient().set(prefixed, payload);
   }
 
+  /** Reserve a verified authentication proof for a bounded time, atomically. */
+  public async claimOnce(key:string,ttlSeconds:number):Promise<boolean>{
+    if(!Number.isSafeInteger(ttlSeconds)||ttlSeconds<1||ttlSeconds>300)throw new Error('Invalid proof lifetime.');
+    const prefixed=this.key(key);
+    if(config.testMode&&!this.client){
+      const now=Date.now(),old=this.testCache.get(prefixed);
+      if(old&&(old.expiresAt===undefined||old.expiresAt>now))return false;
+      this.testCache.set(prefixed,{value:'true',expiresAt:now+ttlSeconds*1000});
+      return true;
+    }
+    return (await this.requireClient().set(prefixed,'true',{NX:true,EX:ttlSeconds}))==='OK';
+  }
+
   /** Consume a short-lived value atomically; simultaneous requests cannot replay it. */
   public async consume<T>(key: string): Promise<T | null> {
     const prefixed = this.key(key);

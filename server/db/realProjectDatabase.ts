@@ -128,7 +128,9 @@ export class RealProjectDatabase {
       const valid=await postgres.query<{valid:boolean}>('SELECT EXISTS(SELECT 1 FROM projects p JOIN project_environments e ON e.project_id=p.id WHERE p.organization_id=$1 AND p.id=$2 AND e.id=$3) AS valid',[scope.organizationId,scope.projectId,scope.environmentId]);
       if(valid[0]?.valid!==true)throw new Error('Invalid project database scope.');
       const rows = await postgres.query<{ schema_name: string }>('SELECT schema_name FROM project_database_registry WHERE project_id=$1 AND environment_id=$2', [scope.projectId, scope.environmentId]);
-      const schemaName = rows[0]?.schema_name || stableSchemaName(scope.projectId, scope.environmentId);
+      const expectedSchema=stableSchemaName(scope.projectId,scope.environmentId);
+      const schemaName=rows[0]?.schema_name||expectedSchema;
+      if(schemaName!==expectedSchema)throw new Error('Database registry does not match the requested project environment.');
       if (!rows[0]) {
         await postgres.execute('INSERT INTO project_database_registry(project_id,environment_id,schema_name) VALUES($1,$2,$3) ON CONFLICT(project_id,environment_id) DO NOTHING', [scope.projectId, scope.environmentId, schemaName]);
       }
@@ -407,7 +409,11 @@ export class RealProjectDatabase {
       const result = await postgres.transaction(async (client) => {
         const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         backendPid = Number(pid.rows[0]?.pid || 0);
-        if (backendPid) this.activeQueries.set(queryId, { backendPid, scopeKey: this.scopeKey(scope) });
+        if (backendPid) {
+          const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+          if(this.activeQueries.has(activeKey))throw new Error('Query ID already active in this project environment.');
+          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope)});
+        }
         if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
@@ -429,12 +435,13 @@ export class RealProjectDatabase {
         truncated,
       };
     } finally {
-      if (backendPid && this.activeQueries.get(queryId)?.backendPid === backendPid) this.activeQueries.delete(queryId);
+      const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+      if(backendPid&&this.activeQueries.get(activeKey)?.backendPid===backendPid)this.activeQueries.delete(activeKey);
     }
   }
 
   public async cancelSql(scope: Scope, queryId: string): Promise<boolean> {
-    const active = this.activeQueries.get(queryId);
+    const active = this.activeQueries.get(JSON.stringify([this.scopeKey(scope),queryId]));
     if (!active || active.scopeKey !== this.scopeKey(scope)) return false;
     const rows = await postgres.query<{ cancelled: boolean }>('SELECT pg_cancel_backend($1) AS cancelled', [active.backendPid]);
     return rows[0]?.cancelled === true;
@@ -452,7 +459,11 @@ export class RealProjectDatabase {
       const result = await postgres.transaction(async (client) => {
         const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         backendPid = Number(pid.rows[0]?.pid || 0);
-        if (backendPid) this.activeQueries.set(queryId, { backendPid, scopeKey: this.scopeKey(scope) });
+        if (backendPid) {
+          const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+          if(this.activeQueries.has(activeKey))throw new Error('Query ID already active in this project environment.');
+          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope)});
+        }
         await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
@@ -461,7 +472,8 @@ export class RealProjectDatabase {
       });
       return { queryId, executionTimeMs: Math.round(performance.now() - started), analyze, plan: result.rows[0]?.['QUERY PLAN'] ?? result.rows };
     } finally {
-      if (backendPid && this.activeQueries.get(queryId)?.backendPid === backendPid) this.activeQueries.delete(queryId);
+      const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+      if(backendPid&&this.activeQueries.get(activeKey)?.backendPid===backendPid)this.activeQueries.delete(activeKey);
     }
   }
 

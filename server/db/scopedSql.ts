@@ -108,9 +108,11 @@ function assertCommonSafety(scrubbed: string): void {
   if (/\b"?[A-Za-z_][A-Za-z0-9_]*"?\s*\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?\s*\(/.test(scrubbed)) {
     throw new Error('Schema-qualified function calls are not accepted in the scoped Database Editor.');
   }
-  if (/::\s*(?:regclass|regnamespace|regrole|regprocedure|regtype|regoperator)\b/i.test(scrubbed)) {
+  if (/(?:\bAS\s+|::\s*)(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
     throw new Error('PostgreSQL registry casts are not accepted in the scoped Database Editor.');
   }
+  if(/\b(?:DISABLE|ENABLE)\s+(?:ALWAYS\s+|REPLICA\s+)?TRIGGER\b/i.test(scrubbed))throw new Error('Changing trigger enforcement is not permitted in the scoped editor.');
+  if(/^(?:DROP\s+TABLE|TRUNCATE)\b/i.test(scrubbed)&&/\bCASCADE\b/i.test(scrubbed))throw new Error('Cascading removal is not permitted in the scoped editor.');
   assertNoQualifiedExternalRelations(scrubbed);
 }
 
@@ -197,6 +199,7 @@ export function validateScopedFunctionBody(body: string): string {
   const scrubbed = scrubSingleQuotedStrings(normalized);
   if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF|SECURITY\s+DEFINER|SET\s+TABLESPACE)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or Schema-qualified relations are not permitted.');
   if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('Function body comments are not accepted by the scoped Functions editor.');
+  if(/\b(?:CREATE|ALTER|DROP|TRUNCATE|REINDEX|CLUSTER|VACUUM|DISCARD|RESET)\b/i.test(scrubbed))throw new Error('DDL and session maintenance are not permitted in scoped function bodies.');
   if (/\$[A-Za-z0-9_]*\$/.test(scrubbed)) throw new Error('Dollar-quoted strings are not accepted in scoped function bodies.');
   if (PROTECTED_RESOURCE.test(scrubbed) || SYSTEM_SCHEMA.test(scrubbed) || SYSTEM_RELATION.test(scrubbed) || DANGEROUS_FUNCTION.test(scrubbed) || PHYSICAL_SCHEMA_INTROSPECTION.test(scrubbed)) {
     throw new Error('Function body targets a protected BrisaBase or PostgreSQL system resource.');
@@ -207,7 +210,7 @@ export function validateScopedFunctionBody(body: string): string {
   if (/\b"?[A-Za-z_][A-Za-z0-9_]*"?\s*\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?\s*\(/.test(scrubbed)) {
     throw new Error('Schema-qualified function calls are not accepted in project functions.');
   }
-  if (/::\s*(?:regclass|regnamespace|regrole|regprocedure|regtype|regoperator)\b/i.test(scrubbed)) {
+  if (/(?:\bAS\s+|::\s*)(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
     throw new Error('PostgreSQL registry casts are not accepted in project functions.');
   }
   assertNoQualifiedExternalRelations(scrubbed);

@@ -1,5 +1,5 @@
 import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
-import { generateMfaRecoveryCodes } from '../auth/mfa';
+import { generateMfaRecoveryCodes, claimTotpLogin } from '../auth/mfa';
 import { verifyTotpCode, generateTotpSecret, generateTotpCode } from '../auth/mfa';
 import { RealtimePermissionEngine } from '../realtime/authorization';
 import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
@@ -106,6 +106,11 @@ async function main(): Promise<void> {
   const consumed = await Promise.all([redisClient.consume<{ marker: string }>(consumeFixture), redisClient.consume<{ marker: string }>(consumeFixture)]);
   assert.equal(consumed.filter(value => value?.marker === 'single-use').length, 1, 'OAuth state must be consumed exactly once');
   assert.equal(await redisClient.consume(consumeFixture), null, 'Consumed OAuth state must not be reusable');
+  const replayScope='unit:'+generateRandomToken(16);
+  const replaySecret=generateTotpSecret().secret,replayCode=generateTotpCode(replaySecret);
+  const replay=await Promise.all([claimTotpLogin(replaySecret,replayCode,replayScope,(key,ttl)=>redisClient.claimOnce(key,ttl)),claimTotpLogin(replaySecret,replayCode,replayScope,(key,ttl)=>redisClient.claimOnce(key,ttl))]);
+  assert.equal(replay.filter(Boolean).length,1,'One verified TOTP step can establish only one login.');
+  assert.equal(await claimTotpLogin(replaySecret,'invalid',replayScope,(key,ttl)=>redisClient.claimOnce(key,ttl)),false);
   const mfaIdentity={userId:'mfa-user',projectId:'mfa-project',environmentId:'mfa-environment'};
   const ticket=await issueMfaTicket(mfaIdentity,'mfa_challenge');
   assert.match(ticket,/^[a-f0-9]{64}$/);
@@ -274,7 +279,8 @@ assert.equal(verifyTotpCode(totpFixture,generateTotpCode(totpFixture)),true);
 
 assert.equal(hasMalformedCredentialHeaders({}),false);
 assert.equal(hasMalformedCredentialHeaders({authorization:'Bearer abc.def.xyz'}),false);
-assert.equal(hasMalformedCredentialHeaders({apikey:'bb_pub_fixture',authorization:'Bearer abc.def.xyz'}),false);
+assert.equal(hasMalformedCredentialHeaders({apikey:'bb_pub_fixture',authorization:'Bearer abc.def.xyz'}),true);
+assert.equal(hasMalformedCredentialHeaders({apikey:'bb_pub_fixture',authorization:'Bearer bb_pub_fixture'}),false);
 for(const headers of [{authorization:''},{authorization:'Basic abc'},{authorization:'Bearer '},{authorization:'Bearer abc, def'},{apikey:[]},{apikey:''},{apikey:'bb_pub_one','x-apikey':'bb_pub_two'},{apikey:'x'.repeat(65537)}]) assert.equal(hasMalformedCredentialHeaders(headers),true);
 const strongRecoveryCodes=generateMfaRecoveryCodes();
 assert.equal(strongRecoveryCodes.rawCodes.length,10);

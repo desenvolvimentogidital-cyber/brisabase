@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { Request, Response, Router } from 'express';
 import { signJwt, verifyJwt } from '../auth/jwt';
 import { hashPasswordAsync, verifyPasswordAsync, hashToken, generateRandomToken, normalizeEmail } from '../auth/cryptoUtils';
-import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes } from '../auth/mfa';
+import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes, claimTotpLogin } from '../auth/mfa';
 import { adminAuthRepository, AdminUser } from '../auth/adminAuthRepository';
 import { redisClient } from '../redis';
 import { config } from '../config';
@@ -148,8 +148,8 @@ adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('admin
         return res.status(200).json({ mfa_required: true, message: 'MFA code is required.', user_id: user.id });
       }
       const secret = await adminAuthRepository.getMfaSecret(user.id);
-      let mfaValid = secret ? verifyTotpCode(secret, totpCode) : false;
-      if (!mfaValid) {
+      let mfaValid = secret ? await claimTotpLogin(secret,totpCode,'admin:'+user.id,(key,ttl)=>redisClient.claimOnce(key,ttl)) : false;
+      if (!mfaValid && /^[A-F0-9]{4}-[A-F0-9]{4}$|^[A-F0-9]{8}(?:-[A-F0-9]{8}){3}$/.test(totpCode)) {
         mfaValid = await adminAuthRepository.verifyAndConsumeRecoveryCode(user.id, hashToken(totpCode));
       }
       if (!mfaValid) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid MFA or recovery code.');

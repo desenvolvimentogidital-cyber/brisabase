@@ -120,3 +120,10 @@ assert.equal(scopedColumnDefault(''),null);
 assert.throws(()=>scopedColumnDefault("'broken' extra 'value'"),/Unsupported column default/);
 assert.throws(()=>scopedColumnDefault({}),/Unsupported column default/);
 assert.throws(()=>scopedColumnDefault("nextval('x')"),/Unsupported column default/);
+
+expectReject("SELECT CAST('notes' AS regclass)",/registry casts/i);
+expectReject("SELECT 'notes'::regproc",/registry casts/i);
+expectReject('ALTER TABLE notes DISABLE TRIGGER ALL',/trigger enforcement/i);
+expectReject('TRUNCATE TABLE notes CASCADE',/Cascading removal/i);
+expectReject('DROP TABLE notes CASCADE',/Cascading removal/i);
+assert.throws(()=>validateScopedFunctionBody('BEGIN CREATE TEMP TABLE scratch(id int); RETURN NEW; END;'),/not permitted/i);
