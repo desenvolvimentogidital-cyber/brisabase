@@ -6,9 +6,9 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 
 | ID | Requisito | Origem | Aceite E02 |
 |---|---|---|---|
-| 27-01 | Isolamento entre organizações e projetos | Existente | Parcial: cache SDK B aprovado; negativos multi-tenant pendentes |
+| 27-01 | Isolamento entre organizações e projetos | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 27-02 | RLS e políticas de acesso | Existente | Pendente |
-| 27-03 | RBAC e funções personalizadas | Existente | Pendente |
+| 27-03 | RBAC e funções personalizadas | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 27-04 | Criptografia de segredos | Existente | Pendente |
 | 27-05 | Rotação de chaves | Existente | Pendente |
 | 27-06 | Proteção contra brute force | Existente | Pendente |
@@ -16,7 +16,7 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 | 27-08 | Proteção SSRF | Existente | Pendente |
 | 27-09 | Auditoria de atividades | Existente | Pendente |
 | 27-10 | Análise de dependências | Existente | Pendente |
-| 27-11 | CodeQL | Existente | Aceite técnico E02-B: 0 resultados/551 artifacts; revalidar no C |
+| 27-11 | CodeQL | Existente | Aceite técnico E02-D: 0 achados/551 artifacts |
 | 27-12 | SBOM | Existente | Pendente |
 | 27-13 | IP Allowlist | Existente | Pendente |
 | 27-15 | Firewall de aplicações integrado | Parcial | Pendente |
@@ -87,17 +87,17 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 
 | ID | Requisito | Origem | Aceite E02 |
 |---|---|---|---|
-| 03-01 | Cadastro e login por e-mail | Existente | Parcial: evidências de autenticação/recuperação; C em validação |
-| 03-02 | Recuperação de senha | Existente | Parcial: evidências de autenticação/recuperação; C em validação |
+| 03-01 | Cadastro e login por e-mail | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
+| 03-02 | Recuperação de senha | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 03-03 | Verificação de e-mail | Existente | Pendente |
 | 03-04 | Login anônimo | Existente | Pendente |
 | 03-10 | Magic Link | Existente | Pendente |
 | 03-11 | OTP por e-mail | Existente | Pendente |
-| 03-12 | MFA/TOTP | Existente | Parcial: evidências de autenticação/recuperação; C em validação |
+| 03-12 | MFA/TOTP | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 03-13 | Passkeys e WebAuthn | Existente | Pendente |
-| 03-14 | Gerenciamento de sessões | Existente | Parcial: B aprovado (cache e limite concorrente); C em validação |
+| 03-14 | Gerenciamento de sessões | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 03-15 | Vinculação de contas | Existente | Pendente |
-| 03-16 | Custom Claims | Existente | Pendente |
+| 03-16 | Custom Claims | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 03-18 | Autenticação empresarial SSO | Parcial | Pendente |
 | 03-20 | Detecção inteligente de login suspeito | Proposto | Pendente |
 
@@ -109,9 +109,9 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 | 04-02 | Compatibilidade S3 e MinIO | Existente | Pendente |
 | 04-03 | Upload e download | Existente | Pendente |
 | 04-04 | Upload interrompido e retomável | Existente | Pendente |
-| 04-05 | URLs assinadas | Existente | Pendente |
+| 04-05 | URLs assinadas | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 04-06 | Versionamento de arquivos | Existente | Pendente |
-| 04-07 | Permissões de acesso | Existente | Pendente |
+| 04-07 | Permissões de acesso | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 04-08 | Limites de tamanho e formato | Existente | Pendente |
 | 04-09 | Configuração CORS | Existente | Pendente |
 | 04-10 | Expiração automática de arquivos | Existente | Pendente |
@@ -125,12 +125,12 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 
 | ID | Requisito | Origem | Aceite E02 |
 |---|---|---|---|
-| 05-01 | WebSockets | Existente | Pendente |
+| 05-01 | WebSockets | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 05-02 | Eventos de alteração do banco | Existente | Pendente |
 | 05-03 | Subscriptions | Existente | Pendente |
 | 05-04 | Broadcast | Existente | Pendente |
 | 05-05 | Presence | Existente | Pendente |
-| 05-06 | Canais privados | Existente | Pendente |
+| 05-06 | Canais privados | Existente | Parcial: E02-D aprovado; demais critérios pendentes |
 | 05-07 | Filtros de eventos | Existente | Pendente |
 | 05-08 | Reconexão automática | Existente | Pendente |
 | 05-09 | Redis Pub/Sub | Existente | Pendente |
@@ -146,3 +146,5 @@ B: sessão e concorrência; C: Auth/credenciais e isolamento negativo; D: Storag
 E02-B: 1/102 aceite técnico (CodeQL), 5/102 com evidência parcial registrada, 96/102 demais sem aceite individual registrado neste ciclo. E02-C não homologado ainda; classificação original preservada.
 
 E02-C falhou em contrato estático legado antes das provas funcionais. E02-D reúne correção do contrato, credenciais concorrentes, revogação administrativa, negativos de ambiente, URLs assinadas e autenticação Realtime. IDs alvo: 03-01/02/12/14/16, 04-05/07, 05-01/06, 27-01/03. Não promover status individual até confirmação de provas; 1/102 aceito no B, 5 com evidência parcial anterior, demais aguardando. Próximos blocos de Storage/Realtime, RLS/RBAC, backup/PITR, cotas e infraestrutura continuam no plano.
+
+E02-D aprovada (6/6), E02-C absorvida. 1/102 aceite técnico, 11/102 parciais, 90/102 restantes sem aceite individual. E02-E alvo 27-01/02/03,30-03/04, com provas de políticas e cotas; status só evolui após teste confirmado.

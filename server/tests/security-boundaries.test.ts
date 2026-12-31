@@ -21,6 +21,9 @@ import { resolveExecutorRpcCallback } from '../functions/rpcCallback';
 import { copyRawUploadBody } from '../storage/rawUploadBody';
 import { assertBackupArtifactScope } from '../backup/artifactScope';
 import type { BackupArtifact, BackupPayload, BackupRecord } from '../backup/types';
+import { PolicyCompiler } from '../security/policyCompiler';
+import { SecurityEngine } from '../security/securityEngine';
+import type { SecurityContext, SecurityPolicy } from '../security/types';
 
 type Captured = { statusCode: number; body?: unknown; nextCalled: boolean };
 
@@ -61,6 +64,28 @@ async function invokeStorage(headers: Record<string, string>): Promise<Captured>
 }
 
 async function main(): Promise<void> {
+  const policyScope:SecurityContext={organizationId:'e02-test-org',projectId:'e02-test-project',environmentId:'e02-test-env',userId:'policy-owner',role:'owner'};
+  const localPolicies=new SecurityEngine();
+  const created=localPolicies.createPolicy(policyScope,{resourceType:'table',resource:'e02_table',operation:'SELECT',name:'E02 isolated policy',condition:'row.owner_id = auth.uid()'});
+  const compile=(condition:string)=>PolicyCompiler.compile({...created,condition} as SecurityPolicy);
+  assert.ok(compile("row.owner_id = auth.uid() and auth.role() = 'owner'").evaluate(policyScope,{owner_id:'policy-owner'}));
+  assert.equal(compile("auth.claim('allowed') = true").evaluate({...policyScope,claims:Object.create({allowed:true})}),false,'inherited claims are not trusted');
+  assert.equal(compile("row.allowed = true").evaluate(policyScope,Object.create({allowed:true})),false,'inherited row fields are not trusted');
+  for(const condition of ['true and','or true','('.repeat(25)+'true'+')'.repeat(25),'('.repeat(3)+'true',"'unterminated",'x'.repeat(8193),Array(130).fill('true').join(' or ')]){
+    assert.throws(()=>compile(condition),'must reject malformed/over-budget policy');
+  }
+  for(const patch of [{id:'forged'},{organizationId:'foreign'},{projectId:'foreign'},{environmentId:'foreign'},{createdBy:'forged'},{operation:'EXECUTE'},{enabled:'false'}]){
+    assert.throws(()=>localPolicies.updatePolicy(policyScope,created.id,patch as any));
+  }
+  const edited=localPolicies.updatePolicy(policyScope,created.id,{name:'E02 revised',enabled:false});
+  assert.equal(edited.id,created.id);assert.equal(edited.organizationId,created.organizationId);assert.equal(edited.projectId,created.projectId);assert.equal(edited.environmentId,created.environmentId);assert.equal(edited.enabled,false);
+  assert.throws(()=>localPolicies.updatePolicy({...policyScope,environmentId:'foreign'},created.id,{enabled:true}));
+  const glob=localPolicies.createPolicy(policyScope,{resourceType:'storage',resource:'e02-bucket/a*b*c',operation:'SELECT',name:'literal wildcard',condition:'true'});
+  for(const [resource,expected] of [['e02-bucket/abc',true],['e02-bucket/aXXbYYc',true],['e02-bucket/aXXc',false],['e02-bucket/abcZZ',false]] as const){
+    const decision=localPolicies.evaluate(policyScope,'storage',resource,'SELECT');
+    assert.equal(decision.matchedPolicyIds.includes(glob.id),expected);
+  }
+  console.log('E02 policy boundaries: immutable identity, bounded syntax, own claims and literal wildcard: PASS');
   // Cloud phase 07: raw upload type boundary and executor callback confinement.
   const raw = Buffer.from([0, 127, 255]);
   const copied = copyRawUploadBody(raw);

@@ -11,12 +11,34 @@ function scopeKey(context: Pick<SecurityContext, 'organizationId' | 'projectId' 
   return `${context.organizationId}:${context.projectId}:${context.environmentId}`;
 }
 
+// Match only literal text and '*' without compiling user input to a regex.
+// Anchored prefix/suffix and ordered non-overlapping literal segments.
 function resourceMatches(pattern: string, resource: string): boolean {
   const source = pattern.trim().toLowerCase();
   const target = resource.trim().toLowerCase();
   if (source === '*' || source === target) return true;
-  const expression = `^${source.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`;
-  return new RegExp(expression).test(target);
+  if (!source.includes('*')) return false;
+  const parts=source.split('*'), first=parts.shift()!, last=parts.pop()!;
+  if(!target.startsWith(first)||!target.endsWith(last)||first.length+last.length>target.length)return false;
+  const end=target.length-last.length;
+  let cursor=first.length;
+  for(const part of parts){
+    if(!part)continue;
+    const offset=target.indexOf(part,cursor);
+    if(offset<0||offset+part.length>end)return false;
+    cursor=offset+part.length;
+  }
+  return cursor<=end;
+}
+const POLICY_INPUT_KEYS=new Set(['resourceType','resource','operation','name','condition','enabled']);
+function validatePolicyInput(input:Partial<SecurityPolicyInput>):void{
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!POLICY_INPUT_KEYS.has(key)))throw new Error('Invalid security policy fields.');
+  for(const [field,max] of [['resource',512],['name',255],['condition',8192]] as const){
+    if(Object.hasOwn(input,field)&&(typeof input[field]!=='string'||!input[field]!.trim()||input[field]!.length>max))throw new Error('Invalid security policy '+field+'.');
+  }
+  if(Object.hasOwn(input,'resourceType')&&!['table','storage'].includes(input.resourceType!))throw new Error('Invalid security policy resource type.');
+  if(Object.hasOwn(input,'operation')&&!['SELECT','INSERT','UPDATE','DELETE','*'].includes(input.operation!))throw new Error('Invalid security policy operation.');
+  if(Object.hasOwn(input,'enabled')&&typeof input.enabled!=='boolean')throw new Error('Invalid security policy enabled flag.');
 }
 
 export class SecurityEngine {
@@ -63,6 +85,7 @@ export class SecurityEngine {
 
   public createPolicy(context: SecurityContext, input: SecurityPolicyInput): SecurityPolicy {
     this.assertManage(context);
+    validatePolicyInput(input);
     const resource = input.resource.trim().toLowerCase();
     if (!resource || !['table', 'storage'].includes(input.resourceType) || !['SELECT', 'INSERT', 'UPDATE', 'DELETE', '*'].includes(input.operation) || !input.name.trim() || !input.condition.trim()) throw new Error('Invalid security policy.');
     const now = new Date().toISOString();
@@ -78,7 +101,16 @@ export class SecurityEngine {
     this.assertManage(context);
     const existing = this.getScopedPolicy(context, id);
     if (!existing) throw new Error('Security policy not found.');
-    const candidate: SecurityPolicy = { ...existing, ...input, resource: input.resource === undefined ? existing.resource : input.resource.trim().toLowerCase(), name: input.name === undefined ? existing.name : input.name.trim(), condition: input.condition === undefined ? existing.condition : input.condition.trim(), updatedAt: new Date().toISOString(), updatedBy: context.userId || 'system' };
+    validatePolicyInput(input);
+    // Copy only mutable fields, never id, scope, authorship or timestamps.
+    const candidate: SecurityPolicy = { ...existing,
+      resourceType: input.resourceType ?? existing.resourceType,
+      operation: input.operation ?? existing.operation,
+      enabled: input.enabled ?? existing.enabled,
+      resource: input.resource === undefined ? existing.resource : input.resource.trim().toLowerCase(),
+      name: input.name === undefined ? existing.name : input.name.trim(),
+      condition: input.condition === undefined ? existing.condition : input.condition.trim(),
+      updatedAt: new Date().toISOString(), updatedBy: context.userId || 'system' };
     if (!candidate.resource || !candidate.name || !candidate.condition) throw new Error('Invalid security policy.');
     this.compiledCache.set(candidate.id, PolicyCompiler.compile(candidate));
     this.policies.set(candidate.id, candidate);

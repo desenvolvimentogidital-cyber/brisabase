@@ -15,6 +15,7 @@ function splitTopLevel(source: string, keyword: 'and' | 'or'): string[] {
     }
   }
   chunks.push(source.slice(start).trim());
+  if(chunks.length>1&&chunks.some(part=>!part))throw new Error('Incomplete logical policy expression.');
   return chunks.filter(Boolean);
 }
 
@@ -87,11 +88,11 @@ function resolveReference(ast: Extract<PolicyAst, { type: 'reference' }>, contex
   if (ast.scope === 'auth') {
     if (ast.key === 'uid') return context.userId || null;
     if (ast.key === 'role') return context.role;
-    if (ast.key.startsWith('claim:')) return context.claims?.[ast.key.slice(6)] ?? null;
+    if (ast.key.startsWith('claim:')) return ownValue(context.claims,ast.key.slice(6));
   }
-  if (ast.scope === 'new') return proposedRow?.[ast.key] ?? null;
+  if (ast.scope === 'new') return ownValue(proposedRow,ast.key);
   if (ast.scope === 'context') return ast.key === 'path' ? path ?? null : (context as any)[ast.key] ?? null;
-  return ast.key === 'path' ? path ?? row?.path ?? null : row?.[ast.key] ?? null;
+  return ast.key === 'path' ? path ?? ownValue(row,'path') : ownValue(row,ast.key);
 }
 
 function evaluateAst(ast: PolicyAst, context: SecurityContext, row?: Record<string, any> | null, proposedRow?: Record<string, any> | null, path?: string): any {
@@ -112,8 +113,33 @@ function evaluateAst(ast: PolicyAst, context: SecurityContext, row?: Record<stri
   return typeof left === 'string' && typeof right === 'string' && left.startsWith(right);
 }
 
+// Bound work before recursive parsing and evaluation; reject malformed nesting
+// rather than silently accepting a truncated expression.
+function validateExpression(source:string):void{
+  if(typeof source!=='string'||!source.trim()||source.length>8192)throw new Error('Invalid policy expression length.');
+  let depth=0, quote='', operators=0;
+  for(let i=0;i<source.length;i++){
+    const ch=source[i];
+    if(quote){if(ch===quote&&source[i-1]!=='\\')quote='';continue;}
+    if(ch==='"'||ch==="'"){quote=ch;continue;}
+    if(ch==='('){depth++;if(depth>24)throw new Error('Policy nesting limit exceeded.');}
+    if(ch===')'){depth--;if(depth<0)throw new Error('Unbalanced policy parentheses.');}
+    if(/\s/.test(ch)&&/^\s+(?:and|or)\s+/i.test(source.slice(i))){
+      // Count the keyword once, not every whitespace character before it.
+      if(i===0||!/\s/.test(source[i-1]))operators++;
+      if(operators>128)throw new Error('Policy logical operation limit exceeded.');
+    }
+  }
+  if(quote||depth!==0)throw new Error('Unbalanced policy expression.');
+  if(/(?:^|\s)(?:and|or)\s*$/i.test(source)||/^\s*(?:and|or)\s/i.test(source))throw new Error('Incomplete logical policy expression.');
+}
+function ownValue(object:Record<string,unknown>|null|undefined,key:string):unknown{
+  return object&&Object.hasOwn(object,key)?object[key]??null:null;
+}
+
 export class PolicyCompiler {
   public static compile(policy: SecurityPolicy): CompiledPolicy {
+    validateExpression(policy.condition);
     const ast = parseExpression(policy.condition);
     return { policyId: policy.id, ast, evaluate: (context, row, proposedRow, path) => Boolean(evaluateAst(ast, context, row, proposedRow, path)) };
   }

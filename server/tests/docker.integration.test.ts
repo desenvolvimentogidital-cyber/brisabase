@@ -711,6 +711,22 @@ async function run(): Promise<void> {
   ]) {
     await jsonRequest('/api/security/policies', 'POST', { name: `${operation.toLowerCase()} own ${table}`, resourceType: 'table', resource: table, operation, condition }, serviceHeaders, 201);
   }
+  const localPolicies=await expectStatus(await request('/api/security/policies',{headers:controlHeaders}),200,'list scoped RLS policies');
+  const ownPolicy=localPolicies.find((policy:any)=>policy.resource===table&&policy.operation==='SELECT');
+  assert.ok(ownPolicy);
+  for(const patch of [{id:'forged'},{organizationId:'foreign'},{projectId:'foreign'},{environmentId:'foreign'},{operation:'EXECUTE'},{enabled:'false'},{condition:'true and'},{condition:'('.repeat(25)+'true'+')'.repeat(25)}]){
+    await jsonRequest('/api/security/policies/'+ownPolicy.id,'PATCH',patch,controlHeaders,400);
+  }
+  if(isolationEnvironmentId){
+    const otherScope={...controlHeaders,'x-environment-id':isolationEnvironmentId};
+    const remotePolicies=await expectStatus(await request('/api/security/policies',{headers:otherScope}),200,'list other environment policies');
+    assert.ok(!remotePolicies.some((policy:any)=>policy.id===ownPolicy.id));
+    await jsonRequest('/api/security/policies/'+ownPolicy.id,'PATCH',{enabled:false},otherScope,404);
+    await expectStatus(await request('/api/security/policies/'+ownPolicy.id,{method:'DELETE',headers:otherScope}),404,'foreign environment cannot delete policy');
+  }
+  const renamed=await jsonRequest('/api/security/policies/'+ownPolicy.id,'PATCH',{name:'E02 '+ownPolicy.name},controlHeaders);
+  assert.equal(renamed.id,ownPolicy.id);assert.equal(renamed.projectId,projectId);assert.equal(renamed.environmentId,environmentId);assert.equal(renamed.condition,ownPolicy.condition);
+  console.log('RLS policy management: immutable identity, invalid expressions and foreign scope denied: PASS');
   const userARow = await jsonRequest(`/rest/v1/${table}`, 'POST', { id: 'alice-row', owner_id: signupA.user.id, message: 'private alice row' }, serviceHeaders, 201);
   await jsonRequest(`/rest/v1/${table}`, 'POST', { id: 'bob-row', owner_id: signupB.user.id, message: 'private bob row' }, serviceHeaders, 201);
   assert.equal(userARow.id, 'alice-row');
@@ -906,6 +922,22 @@ async function run(): Promise<void> {
     const denied=await request(`/storage/v1/object/${bucket}/quota-proof.txt`,{method:'POST',headers:{...serviceHeaders,'content-type':'text/plain'},body:'quota proof'});
     const storageDenial=await expectStatus(denied,429,'Project storage quota must deny upload');
     assert.equal(storageDenial.error?.code,'PLAN_LIMIT_EXCEEDED');
+    const beforeStorage=await expectStatus(await request(quotaPath,{headers:controlHeaders}),200,'storage quota before concurrent writes');
+    const content='e02-quota-proof';
+    const bytes=Buffer.byteLength(content);
+    await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:null,storageBytes:beforeStorage.usage.storageBytes+2*bytes},controlHeaders);
+    const uploads=await Promise.all(Array.from({length:4},(_,index)=>request(`/storage/v1/object/${bucket}/quota-e02-${index}.txt`,{method:'POST',headers:{...serviceHeaders,'content-type':'text/plain'},body:content})));
+    assert.equal(uploads.filter(r=>r.status===201).length,2,'only two concurrent storage writes fit quota');
+    assert.equal(uploads.filter(r=>r.status===429).length,2,'remaining writes must be rejected');
+    const afterStorage=await expectStatus(await request(quotaPath,{headers:controlHeaders}),200,'storage quota after concurrent writes');
+    assert.equal(afterStorage.usage.storageBytes,beforeStorage.usage.storageBytes+2*bytes,'quota must account exactly for admitted bytes');
+    for(let index=0;index<uploads.length;index++){
+      await body(uploads[index]);
+      const result=await request(`/storage/v1/object/${bucket}/quota-e02-${index}.txt`,{headers:serviceHeaders});
+      if(uploads[index].status===201){assert.equal(result.status,200);assert.equal(await result.text(),content);}
+      else await expectStatus(result,404,'denied upload must not create object');
+    }
+    console.log('Project storage quota: four concurrent writes, two admitted, two denied, exact byte accounting: PASS');
     await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:-1},controlHeaders,400);
   }finally{await jsonRequest(quotaPath,'PUT',priorQuotas.limits,controlHeaders);}
   console.log('Cloud console: persisted quota audit, concurrent REST admission and Storage quota denial PASS');
