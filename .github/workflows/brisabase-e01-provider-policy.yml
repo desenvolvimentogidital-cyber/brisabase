@@ -26,6 +26,7 @@ on:
       - 'docker-compose.local.yml'
       - 'docker-compose.e01-isolated.yml'
       - 'scripts/qualify-e01-isolated-network.sh'
+      - 'scripts/qualify-e01-cache-engine.sh'
       - 'scripts/qualify-e01-recovery.sh'
       - 'server/tests/e01-backup-persistence.test.cjs'
       - 'server/tests/docker.restore-drill.test.ts'
@@ -67,7 +68,22 @@ jobs:
     needs: policy
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cache: redis
+            image: redis:7.4.5-alpine
+            server: redis-server
+            cli: redis-cli
+          - cache: valkey
+            image: valkey/valkey:8.1.13-alpine
+            server: valkey-server
+            cli: valkey-cli
     env:
+      E01_CACHE_IMAGE: ${{ matrix.image }}
+      E01_CACHE_SERVER: ${{ matrix.server }}
+      E01_CACHE_CLI: ${{ matrix.cli }}
       COMPOSE_PROJECT_NAME: brisabase-e01-disposable
       COMPOSE_FILE: docker-compose.local.yml:docker-compose.e01-isolated.yml
       BRISABASE_EXTERNAL_PROVIDER_PROFILE: independent
@@ -105,6 +121,8 @@ jobs:
           docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
       - name: Prove controlled network separation for API and executor
         run: bash scripts/qualify-e01-isolated-network.sh
+      - name: Qualify actual cache identity and restart persistence
+        run: bash scripts/qualify-e01-cache-engine.sh
       - name: Exercise actual local SMTP recovery without published ports
         run: |
           docker compose exec -T brisabase sh -c 'cat > /tmp/e01-password-recovery.ts' < server/tests/password-recovery.integration.test.ts

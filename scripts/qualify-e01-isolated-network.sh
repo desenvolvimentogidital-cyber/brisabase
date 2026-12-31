@@ -7,13 +7,15 @@ test "${COMPOSE_FILE:-}" = docker-compose.local.yml:docker-compose.e01-isolated.
 test "${BRISABASE_EXTERNAL_PROVIDER_PROFILE:-}" = independent
 network="${COMPOSE_PROJECT_NAME}_default"
 test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
+test "$(docker network inspect --format '{{.EnableIPv6}}' "$network")" = false
 for service in postgres redis minio mailpit functions-executor brisabase; do
   cid="$(docker compose ps -q "$service")"
   test -n "$cid"
   test "$(docker inspect --format '{{len .NetworkSettings.Networks}}' "$cid")" = 1
   test "$(docker inspect --format '{{with index .NetworkSettings.Networks "brisabase-e01-disposable_default"}}{{.NetworkID}}{{end}}' "$cid")" = "$(docker network inspect --format '{{.Id}}' "$network")"
   test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$cid")" = 0
-  printf '%s: single internal network; no published ports\n' "$service"
+  test "$(docker inspect --format '{{json .HostConfig.Dns}}' "$cid")" = '["127.0.0.1"]'
+  printf '%s: single internal IPv4 network; no published ports; loopback DNS fallback\n' "$service"
 done
 # A harmless HTTP listener on a different, ordinary Docker bridge, using the
 # already-built image. No request is sent to an Internet address.
@@ -42,4 +44,20 @@ for service in brisabase functions-executor; do
     socket.once("timeout",()=>{socket.destroy();console.log("Sentinel blocked: connection timed out")});
   ' "$target"
 done
-printf '%s\n' 'Controlled cross-network IPv4 isolation passed for API and executor. DNS forwarding, IPv6 and host firewall are not certified by this test.'
+# Positive local DNS and negative reserved-name DNS probe, using only the
+# embedded resolver and a non-existent .invalid name (not a real domain).
+for service in brisabase functions-executor; do
+  docker compose exec -T "$service" node -e '
+    const {Resolver}=require("node:dns/promises"),assert=require("node:assert/strict");
+    const resolver=new Resolver({timeout:1500,tries:1});
+    resolver.setServers(["127.0.0.11"]);
+    (async()=>{
+      for(const host of ["postgres","redis","minio","mailpit","functions-executor","brisabase"]){
+        const addresses=await resolver.resolve4(host);assert.ok(addresses.length>0,"Local DNS failed: "+host);
+      }
+      await assert.rejects(resolver.resolve4("e01-nonexistent.invalid"),e=>["ENOTFOUND","ENODATA","ESERVFAIL","ETIMEOUT","ECONNREFUSED","EREFUSED"].includes(e.code));
+      console.log("Embedded DNS: six local names resolved; reserved invalid name rejected.");
+    })().catch(e=>{console.error(e.message);process.exitCode=1});
+  '
+done
+printf '%s\n' 'Controlled cross-network IPv4 isolation, IPv6 disabled at Docker network and configured loopback DNS fallback checked. Reserved-name rejection alone does not prove absence of DNS forwarding. No host firewall or production certification.'

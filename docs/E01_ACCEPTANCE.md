@@ -35,3 +35,7 @@ Depois do resultado, revisar evidências por SHA, classificação dos itens de l
 ## Resultado E01-Q e remediação E01-R
 
 [Run 53038293150](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53038293150) quatro de cinco jobs aprovados. Diagnóstico encontrou três fluxos arquivo/HTTP em teste de backup e uma corrida de leitura no inventário. E01-R elimina arquivo de prova e abre/valida/lê cada licença com mesmo descritor e limite de tamanho. Sem alteração de regras CodeQL, sem exclusão de arquivos ou redução de testes. Aguardar novo resultado antes de aceitar E01; revisão de distribuição e egress permanece aberta.
+
+## Resultado E01-R e qualificação E01-S
+
+[Run 53040767318](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53040767318) aprovado 5/5 no SHA `52802683bbe185d5a3beb6e2e1580193815f35a9`. CodeQL 0 resultados/550 artifacts; 91 browser, 72 mixed, carga independente 600/600 p95 1025,8 ms, zero falhas, inventário seis imagens. A revisão de licenças identificou Redis 7.4 (RSALv2/SSPLv1) como risco de compatibilidade para oferta de serviço. E01-S testa Valkey 8.1.13 BSD ao lado de Redis em matriz de ambientes descartáveis e reforça DNS/IPv6, sem mudar padrão legado. Não migrar volumes Redis 7.4+ para Valkey. Aceite técnico integral pendente dos resultados e delimitação de licença/egress; redistribuição não liberada.

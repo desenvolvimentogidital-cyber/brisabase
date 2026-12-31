@@ -133,3 +133,7 @@ E01-N aprovado: 315 instalados/428 no lockfile; 113 não instalados, 22 sem arqu
 ## E01-P — evidência e ajuste de coleta
 
 E01-O: 315 instalados, 22 sem arquivo top-level e 21 sem arquivo localizado pela busca delimitada. Falha de coleta Docker na primeira imagem por campo opcional Labels ausente, não conclusão sobre sua licença. Correção representa ausência explicitamente e valida identidade, sem suprimir falha de inspect. Revisão manual de notices e distribuição continua necessária. Nenhuma nova dependência.
+
+## E01-S — decisão de licenciamento de cache (candidato)
+
+Licença servidor Redis 7.4: RSALv2 ou SSPLv1 (https://redis.io/legal/licenses/; https://redis.io/blog/redis-adopts-dual-source-available-licensing/). Restrições sobre serviços de terceiros/obrigações de disponibilização de código exigem revisão; não declarar conformidade ou custo zero para oferta comercial. Cliente npm redis MIT é distinto. Valkey BSD (https://valkey.io/topics/introduction/), candidato 8.1.13-alpine em CI (https://hub.docker.com/r/valkey/valkey; https://github.com/valkey-io/valkey/releases). Testes reais antes de selecionar; Redis 7.4.5 preservado no legado e arquivos de dados 7.4+ não compatíveis diretamente (https://valkey.io/topics/migration/). Nenhuma migração nem substituição real. 21 pacotes ainda sem arquivo localizado, cinco imagens sem licença OCI no label; ausência de label não significa sem licença. Revisão de textos/atribuição/obrigações e sistema operacional permanece pré-requisito de distribuição.

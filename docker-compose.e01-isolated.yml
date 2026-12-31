@@ -1,17 +1,38 @@
 # Disposable E01 qualification only. Requires Compose with !reset support.
-# Not a production deployment profile. All runtime services share the internal
-# default network. Builds/pulls happen before qualification, not offline.
+# Never attach this candidate overlay to an existing project/volume.
+# Builds/pulls happen before qualification; runtime is internal IPv4.
+# Docker embedded DNS resolves service names; fallback is container loopback.
 services:
   postgres:
     ports: !reset []
+    dns: [127.0.0.1]
   redis:
+    image: ${E01_CACHE_IMAGE:-redis:7.4.5-alpine}
+    command: ["${E01_CACHE_SERVER:-redis-server}", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "${E01_CACHE_CLI:-redis-cli}", "ping"]
     ports: !reset []
+    dns: [127.0.0.1]
+  rustfs-permissions:
+    dns: [127.0.0.1]
   minio:
     ports: !reset []
+    dns: [127.0.0.1]
+  minio-init:
+    dns: [127.0.0.1]
   mailpit:
     ports: !reset []
+    dns: [127.0.0.1]
+  functions-executor:
+    dns: [127.0.0.1]
+  brisabase-migrate:
+    dns: [127.0.0.1]
+  brisabase-seed:
+    dns: [127.0.0.1]
   brisabase:
     ports: !reset []
+    dns: [127.0.0.1]
 networks:
   default:
     internal: true
+    enable_ipv6: false
