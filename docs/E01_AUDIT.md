@@ -346,3 +346,35 @@ Inspeção estática no SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`: 71 IDs a
 | 30-16 | Parcial — externo adiado | server/routes/billing.ts:19 e server/billing/localBillingEngine.ts:100: portal de clientes; sem chamadas externas, FUTURO. |
 
 Próximo lote: completar lacunas específicas, inventário de licenças, recursos e egress; definir/validar perfil independente sem credenciais. E02 bloqueada.
+
+## Lote E01-E — lacunas específicas e inventário de dependências (31/12/2026)
+
+23 IDs adicionais com referências; acumulado 282/411, restantes 129. Nenhum novo teste ou homologação. Consultado lockfile com 428 entradas e 37 dependências diretas; inventário de licenças declaradas, serviços, egress e critérios de teste em [E01_INDEPENDENCE_INVENTORY.md](E01_INDEPENDENCE_INVENTORY.md). Licenças das imagens, textos LICENSE/NOTICE, chamadores completos e recursos medidos pendentes. Não houve mudança de runtime.
+
+| ID | Estado preliminar | Evidência e lacuna |
+|---|---|---|
+| 02-01 | Simulado na UI — estático | src/pages/NoSqlDatabase.tsx:129–136,161 e src/services/mockApi.ts:217–220: JSON parse/export e dados no mock; JSONB documental real não comprovado. |
+| 02-04 | Simulado na UI — estático | src/pages/NoSqlDatabase.tsx:171–175: filtro local por JSON.stringify; consulta documental no backend/índice não comprovada. |
+| 02-02 | Simulado na UI — estático | src/services/mockApi.ts:185–187,211–235 e src/pages/NoSqlDatabase.tsx:27,57–67: coleções e documentos usam mock/localStorage; motor documental dedicado não demonstrado. |
+| 02-11 | Parcial — estático | src/services/mockApi.ts:57,66,211–235: localStorage do mock não equivale à persistência offline isolada de SDK; E03/E05 precisam contrato e teste. |
+| 03-20 | Parcial — estático | server/routes/realAuth.ts:99: chave de contagem de falhas por escopo/IP/email; detecção inteligente de comportamento suspeito não comprovada. |
+| 07-01 | Parcial — estático | server/functions/functionRuntime.ts:77–101 e docker-compose.production.yml:96–97,211: execução remota por executor separado; gate F09 histórico, não retestado. |
+| 07-02 | Parcial — estático | server/functions/functionRuntime.ts:63–101: health/executeRemote e ausência de fallback embedded em produção; qualificação histórica do executor, nova regressão pendente. |
+| 07-11 | Parcial — externo adiado | developer/integrations/git.ts:1–2: catálogo GitHub lista deploy-on-push/webhooks; execução automática real não comprovada, FUTURO. |
+| 08-12 | Parcial — estático | src/brisabase/pages/ApisPage.tsx:172–205,324: API explorer constrói URL e chama serviço; teste real e escopo pendentes. |
+| 09-02 | Parcial — estático | server/realtime/realtimeEngine.ts:144–151: evento CDC database.<operation> enfileirado no webhook com escopo e eventId; teste ponta a ponta pendente. |
+| 09-05 | Parcial — estático | server/realtime/realtimeEngine.ts:144–151: dispatch de CDC via webhook; eventos de presence/broadcast não comprovados. |
+| 10-06 | Parcial — estático | server/functions/persistentFunctionEngine.ts:79,318–323 e migration 007:114–122: recuperação de jobs processing, claim e timestamps/attempts; testar falhas e transições. |
+| 11-09 | Parcial — externo adiado | developer/integrations/git.ts:1–2: capacidades declaradas no catálogo; integração automática Hosting não comprovada, adiada. |
+| 11-13 | Parcial — estático | developer/templates/templateRegistry.ts:4–13: catálogo e arquivos iniciais de templates; builds completos e persistência do catálogo não comprovados. |
+| 12-05 | Parcial — estático | server/storage/realStorageEngine.ts:410: resize sob demanda; geração automática de thumbnail e armazenamento/cache não comprovados. |
+| 25-16 | Parcial — estático | developer/generators/codeGenerator.ts:3–4: gerador de código localizado; executar compilação e validar contratos gerados. |
+| 25-18 | Parcial — estático | developer/marketplace/marketplaceRegistry.ts:4,12–14: registro/lista/publicação em memória; persistência, segurança e distribuição não comprovadas. |
+| 27-06 | Parcial — estático | server/auth/rateLimiter.ts:9–18,66–67 e server/routes/realAuth.ts:99: limitadores e contagem por login; negativos e concorrência pendentes. |
+| 29-09 | Parcial — estático | server/routes/realObservability.ts:25–29,37–38: logs/métricas/traces e exportação; testar retenção, redaction e persistência. |
+| 29-15 | Parcial — estático | server/routes/projects.ts:27,41–47: autorização e criação via controlRepository; provisionamento físico automático não comprovado. |
+| 30-06 | Parcial — estático | server/routes/organizations.ts:8–46 e server/routes/members.ts:10–42: CRUD organização/membros; convite, escopo e testes pendentes. |
+| 30-07 | Parcial — estático | server/routes/members.ts:27–34,44–45 e server/routes/projects.ts:41–47: validação de papel admin/owner/developer; negativos de todas rotas pendentes. |
+| 30-19 | Parcial — estático | server/routes/realObservability.ts:59 e server/billing/projectQuotas.ts:5–20: cotas API/Storage e aviso DB; orçamento global monetário não comprovado. |
+
+E01 permanece aberta. Ainda faltam inspeção individual dos IDs sem referência, definição/implementação do perfil e homologação com execução real. Nenhum avanço E02.

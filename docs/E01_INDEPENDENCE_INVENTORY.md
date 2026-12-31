@@ -1,0 +1,95 @@
+# E01 — Inventário de dependências e plano de independência
+
+SHA base auditado: `c36ca0c24c79d420c6beb09d5e3266fa366a662a`. Registro estático 31/12/2026. Não é implementação nem homologação. Nenhum pacote instalado e nenhum serviço acionado.
+
+## Dependências npm
+
+Lockfile íntegro segundo hash do manifesto original. 428 entradas de pacote (inclui opcionais de plataforma e desenvolvimento; não equivale ao SBOM histórico de 315 componentes). 37 dependências diretas. Licenças declaradas por entrada do lockfile, sem validação dos textos LICENSE/NOTICE ou das obrigações de distribuição; imagens Docker, dependências nativas e bibliotecas futuras precisam revisão própria.
+
+| Licença declarada | Entradas |
+|---|---:|
+| 0BSD | 2 |
+| Apache-2.0 AND LGPL-3.0-or-later AND MIT | 1 |
+| Apache-2.0 AND LGPL-3.0-or-later | 3 |
+| Apache-2.0 | 27 |
+| BSD-2-Clause | 1 |
+| BSD-3-Clause | 14 |
+| BlueOak-1.0.0 | 1 |
+| CC-BY-4.0 | 1 |
+| ISC | 24 |
+| LGPL-3.0-or-later | 10 |
+| MIT AND ISC | 1 |
+| MIT | 330 |
+| MIT-0 | 1 |
+| MPL-2.0 | 12 |
+
+| Dependência direta | Versão travada | Licença declarada |
+|---|---|---|
+| @google/genai | 2.19.0 | Apache-2.0 |
+| @playwright/test | 1.62.1 | Apache-2.0 |
+| @tailwindcss/vite | 4.3.5 | MIT |
+| @types/canvas-confetti | 1.9.0 | MIT |
+| @types/express | 4.17.25 | MIT |
+| @types/node | 22.20.1 | MIT |
+| @types/nodemailer | 8.0.1 | MIT |
+| @types/pg | 8.20.4 | MIT |
+| @types/react | 19.2.18 | MIT |
+| @types/react-dom | 19.2.4 | MIT |
+| @types/ws | 8.18.1 | MIT |
+| @vitejs/plugin-react | 5.0.4 | MIT |
+| autoprefixer | 10.5.4 | MIT |
+| canvas-confetti | 1.9.4 | ISC |
+| clsx | 2.1.1 | MIT |
+| dotenv | 17.4.2 | BSD-2-Clause |
+| esbuild | 0.25.0 | MIT |
+| express | 4.22.3 | MIT |
+| express-async-errors | 3.1.1 | ISC |
+| express-rate-limit | 8.7.6 | MIT |
+| lucide-react | 0.546.0 | ISC |
+| motion | 12.43.0 | MIT |
+| nodemailer | 10.6.11 | MIT-0 |
+| pg | 8.22.0 | MIT |
+| pg-logical-replication | 2.5.0 | MIT |
+| react | 19.2.8 | MIT |
+| react-dom | 19.2.8 | MIT |
+| react-router-dom | 7.18.8 | MIT |
+| recharts | 3.10.1 | MIT |
+| redis | 6.2.0 | MIT |
+| sharp | 0.35.6 | Apache-2.0 |
+| tailwind-merge | 3.6.0 | MIT |
+| tailwindcss | 4.3.5 | MIT |
+| tsx | 4.23.5 | MIT |
+| typescript | 5.8.3 | Apache-2.0 |
+| vite | 6.4.6 | MIT |
+| ws | 8.23.4 | MIT |
+
+O pacote @google/genai consta do lockfile; isso não prova uso em runtime nem autoriza Gemini. Localizar imports e chamadas no código completo, manter inativo no perfil independente e não remover sem regressão. Bibliotecas locais não são SaaS obrigatório. Avaliar licenças das imagens (Postgres, Redis, RustFS, Caddy, Mailpit e executor) separadamente; não substituir Redis/Valkey ou alterar imagens homologadas sem qualificação e autorização de custos.
+
+## Inventário de limites de rede e perfil
+
+| Componente | Evidência no candidato | Política proposta no perfil independente | Prova pendente |
+|---|---|---|---|
+| Postgres, Redis, RustFS | docker-compose.production.yml:4–75,154–175 | somente endpoints internos autorizados; não exigir SaaS | subir stack descartável, negar destinos externos e testar Auth/REST/Storage/Realtime |
+| Executor | docker-compose.production.yml:96–97,211,282–287; server/functions/functionRuntime.ts:63–101 | executor local isolado, sem segredos externos | preservar gate executor; negar saída indevida, demonstrar execução legítima |
+| SMTP | docker-compose.local.yml:87–88,153; production:182–183; server/config.ts:250,265 | Mailpit para testes; SMTP público adiado; não quebrar Auth | verificar cadastro, verificação/reset, falha fechada sem SMTP |
+| FCM | server/platform/messagingEngine.ts:50–51,206 | bloquear envio por provider, inclusive campanha, manter adaptador legado | chamadas zero mesmo se configuração externa presente; E06 transporte próprio |
+| SMS/Twilio | server/auth/smsService.ts:11–19; realAuth.ts:122–123; advancedPlatformEngine.ts:230,244 | bloquear envio/campanha e OTP externo | negativas sem rede e sem credenciais |
+| IA | server/platform/advancedPlatformEngine.ts:219–224; docker-compose.production.yml:195 | bloquear configuração/execução externa no perfil; preservar FTS/embedding fornecido pelo cliente | IA indisponível sem egress; busca local positiva |
+| Billing | server/config.ts:234,302; Compose production:199 | BILLING_PROVIDER=disabled, negar checkout/portal/webhook externo | planos/quotas locais funcionam, nenhum request Paddle |
+| OAuth/SSO/SCIM/SIEM | server/auth/oauth.ts:78; routes/enterprise.ts:19–37,41–56; config.ts:239 | separar funções locais de adaptadores externos, não desabilitar RBAC local indiscriminadamente | negar integrações externas, preservar permissões locais; compatibilidade legada |
+| PITR | server/routes/platformPitr.ts:5,32,48–52; Compose production:232 | Neon inativo; WAL/PITR próprio E02 | operação externa negada e backups locais positivos |
+| Webhooks/alertas | server/webhooks/webhookEngine.ts:79,212; server/observability/alertWebhook.ts:38 | destinos locais explicitamente autorizados; manter SSRF, autenticação e escopo | testes de destino permitido/negado, sem chamar rede real |
+| Telemetria | config.ts:204,350; server/observability/exporters.ts:5–16 | métricas/logs locais; OTLP externo inativo | Prometheus local e ausência de exportação externa |
+| DNS/TLS/Hosting | deploy/Caddyfile:3–4,26–36 | TLS autoridade local em CI; DNS/ACME público apenas Fase 10 | testes locais, sem registrar domínio ou emitir certificado público |
+
+## Contrato técnico proposto (não aplicado)
+
+Introduzir um perfil explícito independente e preservar o perfil legado existente. Resolver política de saída por serviço com destinos internos autorizados; negar por padrão no perfil novo, nunca apenas esconder menu. Validar configuração na inicialização, bloquear no ponto comum antes de rede/efeito colateral, registrar recusa sem segredos; impedir que campanha imediata, worker de fila, retry ou credencial configurada contornem política. Não bloquear consultas de dados locais, storage, auth local ou executor. Não mudar contratos públicos legados sem teste de compatibilidade. Determinar flags concretas após inventário completo dos chamadores; nenhuma flag nova criada neste commit.
+
+## Critérios de homologação E01
+
+- Ambiente descartável com credenciais externas ausentes, e teste negativo com credenciais sintéticas e interceptor de rede; nenhum destino externo real. TestMode não substitui runtime real. Testar boot/health e fluxos de Auth, Database, REST, Storage, Realtime, Functions, Hosting e console em execução real. 
+- Testar bloqueio de integrações adiadas pelo caminho direto e por worker/campanha/retry; testar destinos permitidos e negados, fail-closed e proteção SSRF. Não usar dados reais nem executar deploy.
+- Registrar CPU/RAM/disco e tráfego em carga representativa de CI; limites de máquina física continuam pendentes Fase 10. Baseline p95 e orçamentos F09 preservados. 
+- Reconciliar filtros de branch de CodeQL push, S3 (incluindo recuperação criptografada), executor e Production Gate. Nenhum gate reduzido; usar franquia gratuita confirmada antes de PR/execução. 
+- Executar npm run release:manifest:verify, typecheck, test, build, browser e gates cumulativos no SHA resultante. Preservar logs/artefatos e limitações; não declarar E01 verde até evidência.
