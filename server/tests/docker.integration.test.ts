@@ -658,6 +658,16 @@ async function run(): Promise<void> {
   }
   const afterDeniedSql=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`},serviceHeaders);
   assert.equal(afterDeniedSql.rowCount,1,'Rejected SQL must leave the project table unchanged');
+  const literalQuery=await jsonRequest('/api/database/sql/execute','POST',{query:"SELECT 'it''s safe; --' AS literal, 9007199254740993::text AS exact_number"},serviceHeaders);
+  assert.equal(literalQuery.rows[0].literal,"it's safe; --");
+  assert.equal(literalQuery.rows[0].exact_number,'9007199254740993');
+  const parameterized=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row' AND message = 'from migration'`,maxRows:1},serviceHeaders);
+  assert.equal(parameterized.rowCount,1,'Bound comparison values and independent result limit must coexist');
+  await jsonRequest('/api/database/sql/execute','POST',{query:`UPDATE ${table} SET message='it''s safe; --' WHERE id='migration-row'`},serviceHeaders);
+  const restoredLiteral=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT message FROM ${table} WHERE id='migration-row'`},serviceHeaders);
+  assert.equal(restoredLiteral.rows[0].message,"it's safe; --");
+  await jsonRequest('/api/database/sql/execute','POST',{query:`UPDATE ${table} SET message='from migration' WHERE id='migration-row'`},serviceHeaders);
+  for(const query of ["SELECT E'abc'","SELECT 'a' 'b'","SELECT 1 ## 2"])await jsonRequest('/api/database/sql/execute','POST',{query},serviceHeaders,400);
 
   // SECURITY/RLS: service bypass is explicit; users can only see their own row.
   for (const [operation, condition] of [

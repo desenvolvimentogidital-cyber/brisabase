@@ -1,4 +1,4 @@
-import { escapeLiteral } from 'pg';
+import { escapeIdentifier, escapeLiteral } from 'pg';
 const PROTECTED_RESOURCE = /\b(?:__brisabase_migrations|brisabase_schema_migrations|project_database_registry)\b/i;
 const SYSTEM_SCHEMA = /\b(?:pg_[A-Za-z0-9_]+|information_schema)\s*\./i;
 const SYSTEM_RELATION = /\b(?:FROM|JOIN|UPDATE|INTO|REFERENCES|DELETE\s+FROM|TABLE|TRUNCATE(?:\s+TABLE)?|ON)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?"?pg_[A-Za-z0-9_]+"?/i;
@@ -202,6 +202,158 @@ export function prepareScopedSql(sql: string): ScopedSqlStatement {
   }
 
   throw new Error('Unsupported SQL statement. Use SELECT/VALUES, INSERT/UPDATE/DELETE, table DDL, or index DDL in the scoped editor.');
+}
+
+
+/**
+ * Reconstruct the SQL editor's supported token vocabulary instead of passing
+ * the request's SQL string to the driver. This is a bounded lexer/serializer,
+ * not a full PostgreSQL parser or a substitute for tenant-role isolation.
+ * Syntax tokens are selected from constants; names and literal data have
+ * separate encoders. Unsupported lexical forms have no raw-text fallback.
+ */
+const EDITOR_KEYWORDS=new Map<string,string>((
+  'SELECT FROM WHERE AS DISTINCT ALL ON JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL USING LATERAL ONLY '+
+  'WITH RECURSIVE UNION INTERSECT EXCEPT VALUES ORDER BY GROUP HAVING LIMIT OFFSET FETCH FIRST NEXT ROW ROWS '+
+  'ASC DESC NULLS LAST AND OR NOT IS NULL TRUE FALSE UNKNOWN BETWEEN IN LIKE ILIKE SIMILAR TO ESCAPE EXISTS '+
+  'CASE WHEN THEN ELSE END CAST EXTRACT POSITION SUBSTRING TRIM BOTH LEADING TRAILING OVERLAY PLACING FOR '+
+  'COALESCE NULLIF GREATEST LEAST ARRAY ANY SOME FILTER OVER PARTITION RANGE GROUPS UNBOUNDED PRECEDING FOLLOWING '+
+  'CURRENT ROW CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP LOCALTIME LOCALTIMESTAMP AT TIME ZONE '+
+  'INSERT INTO UPDATE SET DELETE RETURNING DEFAULT CONFLICT DO NOTHING EXCLUDED '+
+  'CREATE TABLE IF ALTER ADD COLUMN DROP TRUNCATE INDEX UNIQUE PRIMARY KEY FOREIGN REFERENCES CHECK CONSTRAINT '+
+  'GENERATED ALWAYS STORED IDENTITY BY START INCREMENT MINVALUE MAXVALUE CACHE CYCLE NO RESTART '+
+  'RESTRICT CASCADE MATCH SIMPLE ACTION DEFERRABLE INITIALLY DEFERRED IMMEDIATE RENAME TYPE '+
+  'SMALLINT INT INTEGER BIGINT DECIMAL NUMERIC REAL DOUBLE PRECISION FLOAT BOOLEAN BOOL TEXT VARCHAR CHAR '+
+  'CHARACTER VARYING TIMESTAMP TIMESTAMPTZ DATE INTERVAL JSON JSONB UUID BYTEA SERIAL BIGSERIAL SMALLSERIAL '+
+  'BIT VARBIT WITHOUT COLLATE USING BTREE HASH GIN GIST SPGIST BRIN INCLUDE NULLIF DISTINCT WINDOW '+
+  'YEAR MONTH DAY HOUR MINUTE SECOND'
+).split(/\s+/).map(word=>[word,word] as const));
+const EDITOR_OPERATORS=new Map<string,string>([
+  '=', '<', '>', '<=', '>=', '<>', '!=', '+', '-', '*', '/', '%', '^', '||', '::',
+  '->', '->>', '#>', '#>>', '@>', '<@', '&&', '?', '?|', '?&', '~', '~*', '!~', '!~*', '&', '|', '#', '<<', '>>'
+].map(op=>[op,op] as const));
+const EDITOR_PUNCTUATION=new Map<string,string>(['(',')',',','.','[',']',':'].map(symbol=>[symbol,symbol] as const));
+const EDITOR_NUMERIC_CHARS=new Map<string,string>(Array.from('0123456789.eE+-',c=>[c,c] as const));
+const EDITOR_BOUND_COMPARISONS=new Set(['=','<>','!=','<','>','<=','>=','LIKE','ILIKE']);
+export interface CompiledScopedEditorSql {
+  text:string;
+  values:string[];
+  kind:ScopedSqlKind;
+  readOnly:boolean;
+}
+
+export function compileScopedEditorSql(input:string):CompiledScopedEditorSql {
+  const prepared=prepareScopedSql(input);
+  const source=prepared.sql;
+  const tokens:string[]=[];
+  const validation:string[]=[];
+  const values:string[]=[];
+  let offset=0,previous='',previousWasLiteral=false;
+  const whitespace=/[ \t\r\n\f]+/y;
+  const word=/[A-Za-z_][A-Za-z0-9_]*/y;
+  const number=/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/y;
+  const operator=/[~!@#%^&|`?+\-*\/<>=:]+/y;
+  const match=(pattern:RegExp):string|null=>{
+    pattern.lastIndex=offset;
+    return pattern.exec(source)?.[0]??null;
+  };
+  const append=(canonical:string,executable=canonical,literal=false)=>{
+    validation.push(canonical);
+    tokens.push(executable);
+    previous=canonical;
+    previousWasLiteral=literal;
+    if(tokens.length>32768)throw new Error('SQL editor token limit exceeded.');
+  };
+  while(offset<source.length){
+    const space=match(whitespace);
+    if(space){offset+=space.length;continue;}
+    const c=source[offset];
+    if(c==="'"){
+      // Do not reinterpret adjacent or escape-prefixed literals.
+      if(previousWasLiteral||/^(?:E|B|X|N|U)$/i.test(previous.replace(/"/g,'')))throw new Error('Unsupported SQL editor literal syntax.');
+      let value='',closed=false;
+      offset++;
+      while(offset<source.length){
+        const ch=source[offset++];
+        if(ch!=="'"){value+=ch;continue;}
+        if(source[offset]==="'"){value+="'";offset++;continue;}
+        closed=true;break;
+      }
+      if(!closed)throw new Error('Unterminated SQL editor literal.');
+      const canonical=escapeLiteral(value);
+      // Plain comparison operands are values, never executable SQL. Other
+      // contexts (DDL defaults, typed literals, etc.) retain SQL literal typing.
+      if(prepared.kind!=='ddl'&&EDITOR_BOUND_COMPARISONS.has(previous)){
+        if(values.length>=1024)throw new Error('SQL editor parameter limit exceeded.');
+        values.push(value);
+        append(canonical,'
+  const normalized = String(body || '').trim();
+  if (!normalized) throw new Error('Function body is required.');
+  assertScopedSqlInput(normalized);
+  const scrubbed = scrubSingleQuotedStrings(normalized);
+  assertNoCatalogIdentifiers(scrubbed);
+  if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF|SECURITY\s+DEFINER|SET\s+TABLESPACE)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or Schema-qualified relations are not permitted.');
+  if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('Function body comments are not accepted by the scoped Functions editor.');
+  if(/\b(?:CREATE|ALTER|DROP|TRUNCATE|REINDEX|CLUSTER|VACUUM|DISCARD|RESET)\b/i.test(scrubbed))throw new Error('DDL and session maintenance are not permitted in scoped function bodies.');
+  if (/\$[A-Za-z0-9_]*\$/.test(scrubbed)) throw new Error('Dollar-quoted strings are not accepted in scoped function bodies.');
+  if (PROTECTED_RESOURCE.test(scrubbed) || SYSTEM_SCHEMA.test(scrubbed) || SYSTEM_RELATION.test(scrubbed) || DANGEROUS_FUNCTION.test(scrubbed) || PHYSICAL_SCHEMA_INTROSPECTION.test(scrubbed)) {
+    throw new Error('Function body targets a protected BrisaBase or PostgreSQL system resource.');
+  }
+  if (/\b(?:EXECUTE|COPY|DO|CALL|GRANT|REVOKE|LISTEN|NOTIFY|LOAD)\b|\bSET\s+(?:ROLE|SESSION\s+AUTHORIZATION|search_path)\b|\b(?:CREATE|ALTER|DROP)\s+(?:DATABASE|ROLE|USER|SCHEMA|EXTENSION|SERVER|PUBLICATION|SUBSCRIPTION|FUNCTION|PROCEDURE|TRIGGER)\b/i.test(scrubbed)) {
+    throw new Error('Function body contains an operation that is not permitted in the scoped Functions editor.');
+  }
+  if (/\b"?[A-Za-z_][A-Za-z0-9_]*"?\s*\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?\s*\(/.test(scrubbed)) {
+    throw new Error('Schema-qualified function calls are not accepted in project functions.');
+  }
+  if (/\b(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
+    throw new Error('PostgreSQL registry casts are not accepted in project functions.');
+  }
+  assertNoQualifiedExternalRelations(scrubbed);
+  return normalized;
+}
++values.length,true);
+      }else append(canonical,canonical,true);
+      continue;
+    }
+    if(c==='"'){
+      const end=source.indexOf('"',offset+1);
+      const name=end<0?'':source.slice(offset+1,end);
+      if(!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)||source[end+1]==='"')throw new Error('Unsupported SQL editor identifier.');
+      append(escapeIdentifier(name));offset=end+1;continue;
+    }
+    const numeric=match(number);
+    if(numeric){
+      if(numeric.length>128||/[A-Za-z_]/.test(source[offset+numeric.length]??''))throw new Error('Unsupported SQL editor numeric literal.');
+      // Emit digits, exponent and decimal symbols from a fixed alphabet;
+      // preserve arbitrary-precision decimal spelling without JS rounding.
+      const pieces:string[]=[];
+      for(const ch of numeric){
+        const symbol=EDITOR_NUMERIC_CHARS.get(ch);
+        if(symbol===undefined)throw new Error('Unsupported SQL editor numeric literal.');
+        pieces.push(symbol);
+      }
+      append(pieces.join(''));offset+=numeric.length;continue;
+    }
+    const name=match(word);
+    if(name){
+      if(name.length>63)throw new Error('SQL editor identifier exceeds 63 characters.');
+      const keyword=EDITOR_KEYWORDS.get(name.toUpperCase());
+      append(keyword??escapeIdentifier(name.toLowerCase()));
+      offset+=name.length;continue;
+    }
+    const op=match(operator);
+    if(op){
+      const canonical=EDITOR_OPERATORS.get(op)??EDITOR_PUNCTUATION.get(op);
+      if(canonical===undefined)throw new Error('Unsupported SQL editor operator.');
+      append(canonical);offset+=op.length;continue;
+    }
+    const punctuation=EDITOR_PUNCTUATION.get(c);
+    if(punctuation===undefined)throw new Error('Unsupported SQL editor token.');
+    append(punctuation);offset++;
+  }
+  const checked=prepareScopedSql(validation.join(' '));
+  if(checked.kind!==prepared.kind||checked.readOnly!==prepared.readOnly)throw new Error('SQL editor statement classification changed.');
+  return {text:tokens.join(' '),values,kind:checked.kind,readOnly:checked.readOnly};
 }
 
 export function validateScopedFunctionBody(body: string): string {

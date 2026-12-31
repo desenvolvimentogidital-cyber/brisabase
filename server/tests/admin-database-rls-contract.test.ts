@@ -115,3 +115,12 @@ for(const method of ['executeSql','explainSql']){
   const end=sqlSource.indexOf('\n  public async ',start+1);
   assert.ok(sqlSource.slice(start,end).includes('postgres.sqlEditorTransaction(schema,isolated,'),method+' must use the configured isolated transaction.');
 }
+
+for(const method of ['executeSql','explainSql']){
+  const start=sqlSource.indexOf('public async '+method+'(');
+  const end=sqlSource.indexOf('\n  public async ',start+1);
+  const body=sqlSource.slice(start,end);
+  assert.ok(body.includes('compileScopedEditorSql(sql)')&&body.includes('prepared.text')&&!body.includes('prepared.sql'),'Raw editor must only execute reconstructed statements: '+method);
+}
+const scopedCompiler=readFileSync(path.join(root,'server/db/scopedSql.ts'),'utf8');
+for(const token of ['EDITOR_KEYWORDS.get(','EDITOR_OPERATORS.get(','escapeIdentifier(name','escapeLiteral(value)','EDITOR_BOUND_COMPARISONS.has(previous)','prepareScopedSql(validation.join('])assert.ok(scopedCompiler.includes(token),'Missing compiler boundary: '+token);

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { postgres } from './postgres';
 import type { PoolClient, QueryConfig } from 'pg';
 import { ColumnDef, DbIndexDef, DbRelationshipDef, DbSchemaDef, TableDef } from './projectDatabase';
-import { prepareScopedSql, validateScopedFunctionBody, scopedColumnDefault } from './scopedSql';
+import { compileScopedEditorSql, prepareScopedSql, validateScopedFunctionBody, scopedColumnDefault } from './scopedSql';
 import { migrateLegacyProjectMigrationHistory } from './legacy-compat.cjs';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
@@ -418,7 +418,7 @@ export class RealProjectDatabase {
   }
 
   public async executeSql(scope: Scope, sql: string, options: { queryId?: string; timeoutMs?: number; maxRows?: number } = {}): Promise<{ rows: any[]; rowCount: number; executionTimeMs: number; columns: string[]; queryId: string; truncated: boolean }> {
-    const prepared = prepareScopedSql(sql);
+    const prepared = compileScopedEditorSql(sql);
     const isolated=postgres.sqlEditorIsolationEnabled();
     if(isolated&&prepared.kind==='ddl')throw new Error('Restricted SQL editor does not execute DDL. Use the authorized table, index or migration tools.');
     const schema = await this.schema(scope);
@@ -440,8 +440,9 @@ export class RealProjectDatabase {
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
         await this.bindSqlEditorScope(client,schema);
-        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT $1` : prepared.sql;
-        const executed=await client.query(singleStatementQuery(executable,prepared.readOnly?[Math.floor(maxRows)+1]:[]));
+        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.text}) AS "__brisabase_query_result" LIMIT ${prepared.values.length+1}` : prepared.text;
+        const values=prepared.readOnly?[...prepared.values,Math.floor(maxRows)+1]:prepared.values;
+        const executed=await client.query(singleStatementQuery(executable,values));
         if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
         return executed;
       });
@@ -477,7 +478,7 @@ export class RealProjectDatabase {
   }
 
   public async explainSql(scope: Scope, sql: string, analyze = false, options: { queryId?: string; timeoutMs?: number } = {}): Promise<{ queryId: string; executionTimeMs: number; analyze: boolean; plan: unknown }> {
-    const prepared = prepareScopedSql(sql);
+    const prepared = compileScopedEditorSql(sql);
     if (!prepared.readOnly) throw new Error('EXPLAIN is limited to read-only SELECT/VALUES queries in the scoped editor.');
     const isolated=postgres.sqlEditorIsolationEnabled();
     const schema = await this.schema(scope);
@@ -498,7 +499,7 @@ export class RealProjectDatabase {
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
         await this.bindSqlEditorScope(client,schema);
-        return client.query(singleStatementQuery(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`));
+        return client.query(singleStatementQuery(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.text}`,prepared.values));
       });
       return { queryId, executionTimeMs: Math.round(performance.now() - started), analyze, plan: result.rows[0]?.['QUERY PLAN'] ?? result.rows };
     } finally {

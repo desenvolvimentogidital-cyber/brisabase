@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput, scopedColumnDefault } from '../db/scopedSql';
+import { compileScopedEditorSql, prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput, scopedColumnDefault } from '../db/scopedSql';
 
 function expectReject(sql: string, pattern: RegExp): void {
   assert.throws(() => prepareScopedSql(sql), pattern);
@@ -155,3 +155,20 @@ assert.throws(()=>validateScopedFunctionBody('BEGIN PERFORM id FROM notes, pg_us
 assert.equal(prepareScopedSql("SELECT 'pg_roles' AS label FROM notes").kind,'read');
 assert.equal(prepareScopedSql('SELECT t.id FROM notes t JOIN tags x ON t.id=x.note_id').kind,'read');
 assert.equal(prepareScopedSql('CREATE TABLE child_notes (id int REFERENCES notes(id) ON DELETE CASCADE)').kind,'ddl');
+
+/* The raw editor recompiles all supported syntax instead of forwarding input. */
+const compiledRead=compileScopedEditorSql("select T.ID from Notes T where T.Title = 'it''s safe; --'");
+assert.equal(compiledRead.text,'SELECT "t" . "id" FROM "notes" "t" WHERE "t" . "title" = $1');
+assert.deepEqual(compiledRead.values,["it's safe; --"]);
+assert.equal(compiledRead.kind,'read');
+const compiledWrite=compileScopedEditorSql("UPDATE notes SET title='first' WHERE id='second'");
+assert.equal(compiledWrite.text,'UPDATE "notes" SET "title" = $1 WHERE "id" = $2');
+assert.deepEqual(compiledWrite.values,['first','second']);
+assert.equal(compileScopedEditorSql('SELECT current_timestamp AS server_time;').text,'SELECT CURRENT_TIMESTAMP AS "server_time"');
+assert.equal(compileScopedEditorSql('SELECT "MixedCase" FROM "Notes"').text,'SELECT "MixedCase" FROM "Notes"');
+assert.equal(compileScopedEditorSql('SELECT 9007199254740993, 1.25e-3').text,'SELECT 9007199254740993 , 1.25e-3');
+assert.equal(compileScopedEditorSql("SELECT interval '1 day'").text,"SELECT INTERVAL '1 day'");
+assert.equal(compileScopedEditorSql("CREATE TABLE notes (id int PRIMARY KEY, title text DEFAULT 'x')").kind,'ddl');
+assert.equal(compileScopedEditorSql("INSERT INTO notes (title) VALUES ('a''b')").text,"INSERT INTO "+'"notes" ( "title" )'+" VALUES ( 'a''b' )");
+assert.equal(compileScopedEditorSql('SELECT t.id FROM notes t JOIN tags x ON t.id=x.note_id').kind,'read');
+for(const query of ['SELECT * FROM notes; SELECT 1','SELECT * FROM public.users','SELECT * FROM notes, pg_roles',"SELECT E'abc'","SELECT 'a' 'b'",'SELECT 1 ## 2','SELECT 1$abc','SELECT 1foo','SELECT '+ 'x'.repeat(64)])assert.throws(()=>compileScopedEditorSql(query),/SQL|protected|not accepted/i);
