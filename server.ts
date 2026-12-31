@@ -5,6 +5,7 @@ import express from 'express';
 import path from 'path';
 
 import { config } from './server/config';
+import { assertIndependentTransition } from './server/security/independentTopology';
 import { logger } from './server/logger';
 import { requestLogger } from './server/middleware/logger';
 import { authMiddleware, controlPlaneAuthorizationMiddleware } from './server/middleware/auth';
@@ -78,6 +79,18 @@ import { advancedPlatformEngine } from './server/platform/advancedPlatformEngine
 async function startServer() {
   config.assertRealRuntime();
   await postgres.initialize();
+  await assertIndependentTransition(config.externalProviderProfile, async () => {
+    const rows = await postgres.query<{ blocked: boolean }>(`
+      SELECT (
+        EXISTS (SELECT 1 FROM enterprise_policies WHERE key='enforce_sso'
+          AND (value = 'true'::jsonb OR COALESCE(value->'enabled','false'::jsonb)
+            NOT IN ('false'::jsonb,'null'::jsonb,'0'::jsonb,'""'::jsonb)))
+        OR EXISTS (SELECT 1 FROM enterprise_sso_connections WHERE enabled=true AND enforced=true)
+      ) AS blocked
+    `);
+    if (typeof rows[0]?.blocked !== 'boolean') throw new Error('Unable to confirm independent profile transition.');
+    return rows[0].blocked;
+  });
   await securityEngine.hydrate();
   await redisClient.connect();
   if (config.storage.enabled) {

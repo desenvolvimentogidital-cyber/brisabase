@@ -105,3 +105,7 @@ E01-G focal aprovado no run 53023780272 para o SHA anterior. E01-H acrescenta SS
 ## E01-I — limite de SMTP e pausa temporária de webhooks
 
 E01-H focal aprovado. O SMTP independente habilitado fica restrito à configuração mailpit:1025 sem autenticação/TLS para testes; não autoriza envio público. Webhooks de aplicação suspensos por padrão no perfil independente, preservando fila já existente, mas não gerando novas entregas durante a suspensão. O perfil legacy mantém entregas anteriores. A futura política de destinos locais deve preservar validação SSRF, autenticação e escopo; não confundir a restrição de configuração com firewall ou prova de egress. Testes reais Mailpit e boot sem credenciais externas continuam pendentes.
+
+## E01-J — topologia e ativação
+
+Restrição inicial aos nomes/portas do Compose conhecido; nenhum endpoint de infraestrutura remoto autorizado por esse perfil. Transição somente leitura falha fechada na presença de SSO obrigatório. Não é garantia de firewall ou DNS, nem suporta ainda topologias arbitrárias, réplica S3 independente ou MTA de produção; legado preservado. Novo job de inicialização local real sem credenciais de provedores verificadas, métricas pontuais de recursos e health. Testes de isolamento e regressão cumulativa permanecem pendentes.

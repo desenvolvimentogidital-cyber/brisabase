@@ -1,7 +1,34 @@
 import assert from 'node:assert/strict';
+import { assertIndependentTopology, assertIndependentTransition } from '../security/independentTopology';
 import { parseExternalProviderProfile, externalProviderAllowed, assertExternalProviderAllowed, assertIndependentBilling, assertIndependentTelemetry, assertIndependentSmtp, type DeferredProvider } from '../security/externalProviderPolicy';
 
 async function main(): Promise<void> {
+  const topology = {
+    deploymentMode:'self-hosted', databaseUrl:'postgresql://user:pass@postgres:5432/brisabase',
+    databaseMigrationUrl:'postgresql://user:pass@postgres:5432/brisabase',redisUrl:'redis://redis:6379',
+    storageEnabled:true,storageProvider:'minio',s3Endpoint:'http://minio:9000',
+    functionsEnabled:true,executorUrl:'http://functions-executor:3100',callbackOrigin:'http://brisabase:3000',
+    backupReplicaEnabled:'false',backupReplicaEndpoint:'',pitrEnabled:false,
+  };
+  assert.doesNotThrow(()=>assertIndependentTopology('independent',topology));
+  for (const override of [
+    {deploymentMode:'managed'},{databaseUrl:'postgresql://db.example.invalid:5432/brisabase'},
+    {databaseUrl:topology.databaseUrl+'?host=external.invalid'},{databaseMigrationUrl:'postgresql://db.example.invalid:5432/brisabase'},
+    {redisUrl:'rediss://redis.example.invalid:6379'},{s3Endpoint:'https://s3.example.invalid'},
+    {s3Endpoint:'http://minio.example.invalid:9000'},{storageProvider:'local'},
+    {executorUrl:'https://executor.example.invalid'},{callbackOrigin:'https://callback.example.invalid'},
+    {backupReplicaEnabled:'true'},{backupReplicaEndpoint:'https://backup.example.invalid'},{pitrEnabled:true},
+  ]) {
+    assert.throws(()=>assertIndependentTopology('independent',{...topology,...override}),{code:'INDEPENDENT_TOPOLOGY_REQUIRED'});
+    assert.doesNotThrow(()=>assertIndependentTopology('legacy',{...topology,...override}));
+  }
+  let preflightReads = 0;
+  await assertIndependentTransition('legacy',async()=>{preflightReads++;return true;});
+  assert.equal(preflightReads,0);
+  await assertIndependentTransition('independent',async()=>{preflightReads++;return false;});
+  await assert.rejects(assertIndependentTransition('independent',async()=>{preflightReads++;return true;}),{code:'INDEPENDENT_TRANSITION_BLOCKED'});
+  await assert.rejects(assertIndependentTransition('independent',async()=>{throw new Error('unavailable');}),/unavailable/);
+  assert.equal(preflightReads,2);
   const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle','enterprise-sso','enterprise-scim','enterprise-siem','enterprise-dns','alert-webhook','otlp','application-webhook','external-smtp'];
   assert.equal(parseExternalProviderProfile(undefined), 'legacy');
   assert.equal(parseExternalProviderProfile('legacy'), 'legacy');

@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { assertIndependentTopology } from './security/independentTopology';
 import { parseExternalProviderProfile, assertIndependentBilling, assertIndependentTelemetry, assertIndependentSmtp } from './security/externalProviderPolicy';
 dotenv.config();
 
@@ -257,6 +258,21 @@ export const config = {
   },
   assertRealRuntime(): void {
     if (testMode) return;
+    assertIndependentTopology(config.externalProviderProfile, {
+      deploymentMode: config.deploymentMode,
+      databaseUrl: config.databaseUrl,
+      databaseMigrationUrl: config.databaseMigrationUrl,
+      redisUrl: config.redisUrl,
+      storageEnabled: config.storage.enabled,
+      storageProvider: config.storage.provider,
+      s3Endpoint: config.storage.s3Endpoint,
+      functionsEnabled: config.functions.enabled,
+      executorUrl: config.functions.executorUrl,
+      callbackOrigin: process.env.FUNCTIONS_RPC_CALLBACK_ORIGIN || '',
+      backupReplicaEnabled: process.env.BACKUP_REPLICA_ENABLED || '',
+      backupReplicaEndpoint: process.env.BACKUP_REPLICA_ENDPOINT || '',
+      pitrEnabled: config.backup.pitrEnabled,
+    });
     required('DATABASE_URL', databaseUrl);
     required('REDIS_URL', process.env.REDIS_URL);
     required('JWT_SECRET', process.env.JWT_SECRET);

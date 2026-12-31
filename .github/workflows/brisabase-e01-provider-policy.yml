@@ -6,6 +6,8 @@ on:
       - 'server/security/externalProviderPolicy.ts'
       - 'server/tests/e01-external-provider-policy.test.ts'
       - 'server/config.ts'
+      - 'server.ts'
+      - 'server/security/independentTopology.ts'
       - 'server/enterprise/enterpriseEngine.ts'
       - 'server/observability/alertWebhook.ts'
       - 'server/auth/smsService.ts'
@@ -38,3 +40,48 @@ jobs:
       - run: npm run test:e01:providers
       - name: Legacy static contracts
         run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs && node server/tests/billing-enterprise-iac-phase8-contract.test.cjs && node server/tests/storage-realtime-webhooks-phase4-contract.test.cjs
+
+  independent-compose:
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: brisabase-e01-disposable
+      BRISABASE_EXTERNAL_PROVIDER_PROFILE: independent
+      BILLING_PROVIDER: disabled
+      TWILIO_ACCOUNT_SID: ''
+      TWILIO_AUTH_TOKEN: ''
+      TWILIO_FROM_NUMBER: ''
+      FCM_SERVICE_ACCOUNT_JSON: ''
+      FCM_SERVICE_ACCOUNT_BASE64: ''
+      BACKUP_REPLICA_ENABLED: 'false'
+      BRISABASE_PUBLIC_URL: http://127.0.0.1:3000
+      BRISABASE_CORS_ALLOWED_ORIGIN: http://127.0.0.1:3000
+      BRISABASE_REALTIME_PUBLIC_URL: ws://127.0.0.1:3000/realtime/v1/websocket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Start disposable Compose services without external provider credentials
+        run: |
+          docker compose -f docker-compose.local.yml config --quiet
+          docker compose -f docker-compose.local.yml up --detach --build
+      - name: Verify real service health and selected runtime profile
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 120); do
+            if curl -fsS --max-time 10 http://127.0.0.1:3000/health/required -o /tmp/brisabase-e01-health.json; then break; fi
+            sleep 3
+          done
+          node -e 'const a=require("/tmp/brisabase-e01-health.json"); if(a.status!=="healthy") process.exit(1); for(const k of ["database","redis","storage","mail","realtime"]) if(a.details[k]?.status!=="healthy") process.exit(1); console.log("Real service health:",Object.fromEntries(Object.entries(a.details).map(([k,v])=>[k,v.status])));'
+          curl -fsS http://127.0.0.1:3000/health/functions -o /tmp/brisabase-e01-functions.json
+          node -e 'const a=require("/tmp/brisabase-e01-functions.json"); if(a.status!=="healthy") process.exit(1); console.log("Functions executor:",a.status);'
+          docker compose -f docker-compose.local.yml exec -T brisabase node -e 'if(process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE!=="independent" || process.env.TWILIO_ACCOUNT_SID || process.env.FCM_SERVICE_ACCOUNT_JSON || process.env.NEON_API_KEY || process.env.PADDLE_API_KEY) process.exit(1); console.log("Independent profile selected; no checked external provider credentials.");'
+          docker compose -f docker-compose.local.yml ps
+          docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
+      - name: Print diagnostics on failure
+        if: failure()
+        run: docker compose -f docker-compose.local.yml ps -a && docker compose -f docker-compose.local.yml logs --no-color --tail 100
+      - name: Remove only this disposable stack
+        if: always()
+        run: docker compose -f docker-compose.local.yml down --volumes --remove-orphans
