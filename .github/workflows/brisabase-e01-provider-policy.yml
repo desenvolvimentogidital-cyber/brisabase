@@ -18,6 +18,9 @@ on:
       - 'server/platform/advancedPlatformEngine.ts'
       - 'server/backup/neonPitrProvider.ts'
       - 'docker-compose.local.yml'
+      - 'docker-compose.e01-isolated.yml'
+      - 'scripts/qualify-e01-isolated-network.sh'
+      - 'server/tests/password-recovery.integration.test.ts'
       - 'docker-compose.production.yml'
       - 'package.json'
       - '.github/workflows/brisabase-e01-provider-policy.yml'
@@ -47,6 +50,7 @@ jobs:
     timeout-minutes: 45
     env:
       COMPOSE_PROJECT_NAME: brisabase-e01-disposable
+      COMPOSE_FILE: docker-compose.local.yml:docker-compose.e01-isolated.yml
       BRISABASE_EXTERNAL_PROVIDER_PROFILE: independent
       BILLING_PROVIDER: disabled
       TWILIO_ACCOUNT_SID: ''
@@ -64,24 +68,30 @@ jobs:
           persist-credentials: false
       - name: Start disposable Compose services without external provider credentials
         run: |
-          docker compose -f docker-compose.local.yml config --quiet
-          docker compose -f docker-compose.local.yml up --detach --build
+          docker compose config --quiet
+          docker compose up --detach --build
       - name: Verify real service health and selected runtime profile
         run: |
           set -euo pipefail
+          ready=0
           for attempt in $(seq 1 120); do
-            if curl -fsS --max-time 10 http://127.0.0.1:3000/health/required -o /tmp/brisabase-e01-health.json; then break; fi
+            if docker compose exec -T brisabase node -e 'fetch("http://127.0.0.1:3000/health/required",{signal:AbortSignal.timeout(5000)}).then(async r=>{const a=await r.json();if(!r.ok||a.status!=="healthy")process.exit(1);for(const k of ["database","redis","storage","mail","realtime"])if(a.details[k]?.status!=="healthy")process.exit(1);console.log("Real service health:",Object.fromEntries(Object.entries(a.details).map(([k,v])=>[k,v.status])))}).catch(()=>process.exit(1))'; then ready=1; break; fi
             sleep 3
           done
-          node -e 'const a=require("/tmp/brisabase-e01-health.json"); if(a.status!=="healthy") process.exit(1); for(const k of ["database","redis","storage","mail","realtime"]) if(a.details[k]?.status!=="healthy") process.exit(1); console.log("Real service health:",Object.fromEntries(Object.entries(a.details).map(([k,v])=>[k,v.status])));'
-          curl -fsS http://127.0.0.1:3000/health/functions -o /tmp/brisabase-e01-functions.json
-          node -e 'const a=require("/tmp/brisabase-e01-functions.json"); if(a.status!=="healthy") process.exit(1); console.log("Functions executor:",a.status);'
-          docker compose -f docker-compose.local.yml exec -T brisabase node -e 'if(process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE!=="independent" || process.env.TWILIO_ACCOUNT_SID || process.env.FCM_SERVICE_ACCOUNT_JSON || process.env.NEON_API_KEY || process.env.PADDLE_API_KEY) process.exit(1); console.log("Independent profile selected; no checked external provider credentials.");'
-          docker compose -f docker-compose.local.yml ps
+          test "$ready" = 1
+          docker compose exec -T brisabase node -e 'fetch("http://127.0.0.1:3000/health/functions",{signal:AbortSignal.timeout(5000)}).then(async r=>{const a=await r.json();if(!r.ok||a.status!=="healthy")process.exit(1);console.log("Functions executor:",a.status)}).catch(()=>process.exit(1))'
+          docker compose exec -T brisabase node -e 'if(process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE!=="independent" || process.env.TWILIO_ACCOUNT_SID || process.env.FCM_SERVICE_ACCOUNT_JSON || process.env.NEON_API_KEY || process.env.PADDLE_API_KEY) process.exit(1); console.log("Independent profile selected; no checked external provider credentials.");'
+          docker compose ps
           docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
+      - name: Prove controlled network separation for API and executor
+        run: bash scripts/qualify-e01-isolated-network.sh
+      - name: Exercise actual local SMTP recovery without published ports
+        run: |
+          docker compose exec -T brisabase sh -c 'cat > /tmp/e01-password-recovery.ts' < server/tests/password-recovery.integration.test.ts
+          docker compose exec -T -e BRISABASE_REAL_E2E=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_MAILPIT_URL=http://mailpit:8025 brisabase node --experimental-strip-types /tmp/e01-password-recovery.ts
       - name: Print diagnostics on failure
         if: failure()
-        run: docker compose -f docker-compose.local.yml ps -a && docker compose -f docker-compose.local.yml logs --no-color --tail 100
+        run: docker compose ps -a && docker compose logs --no-color --tail 100
       - name: Remove only this disposable stack
         if: always()
-        run: docker compose -f docker-compose.local.yml down --volumes --remove-orphans
+        run: docker compose down --volumes --remove-orphans

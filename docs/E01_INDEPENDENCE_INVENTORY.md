@@ -109,3 +109,7 @@ E01-H focal aprovado. O SMTP independente habilitado fica restrito à configura�
 ## E01-J — topologia e ativação
 
 Restrição inicial aos nomes/portas do Compose conhecido; nenhum endpoint de infraestrutura remoto autorizado por esse perfil. Transição somente leitura falha fechada na presença de SSO obrigatório. Não é garantia de firewall ou DNS, nem suporta ainda topologias arbitrárias, réplica S3 independente ou MTA de produção; legado preservado. Novo job de inicialização local real sem credenciais de provedores verificadas, métricas pontuais de recursos e health. Testes de isolamento e regressão cumulativa permanecem pendentes.
+
+## E01-K — qualificação de rede (pendente)
+
+E01-J passou os dois jobs reais/focais. Nova sobreposição CI internal=true sem portas publicadas; os testes internos conservam local Postgres, Redis, RustFS, Mailpit e executor. Prova controlada de separação IPv4 para sentinela em outra bridge e teste SMTP/recovery real. Não afirmar isolamento global, DNS ou produção com base nesta prova. Nenhuma mudança em topologia legado, nem ativação em produção.

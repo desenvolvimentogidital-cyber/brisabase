@@ -1,0 +1,17 @@
+# Disposable E01 qualification only. Requires Compose with !reset support.
+# Not a production deployment profile. All runtime services share the internal
+# default network. Builds/pulls happen before qualification, not offline.
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  minio:
+    ports: !reset []
+  mailpit:
+    ports: !reset []
+  brisabase:
+    ports: !reset []
+networks:
+  default:
+    internal: true
