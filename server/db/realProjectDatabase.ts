@@ -411,12 +411,12 @@ export class RealProjectDatabase {
         backendPid = Number(pid.rows[0]?.pid || 0);
         if (backendPid) this.activeQueries.set(queryId, { backendPid, scopeKey: this.scopeKey(scope) });
         if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
-        await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
+        await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
         await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
-        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT ${maxRows + 1}` : prepared.sql;
+        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT $1` : prepared.sql;
         await this.bindScope(client,schema);
-        const executed=await client.query(executable);
+        const executed=await client.query(executable,prepared.readOnly?[Math.floor(maxRows)+1]:[]);
         if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
         return executed;
       });
@@ -456,7 +456,7 @@ export class RealProjectDatabase {
         backendPid = Number(pid.rows[0]?.pid || 0);
         if (backendPid) this.activeQueries.set(queryId, { backendPid, scopeKey: this.scopeKey(scope) });
         await client.query('SET LOCAL TRANSACTION READ ONLY');
-        await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
+        await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
         await this.bindScope(client,schema);
         return client.query(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`);

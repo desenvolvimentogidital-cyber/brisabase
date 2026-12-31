@@ -13,7 +13,7 @@ import {
   decryptSecret,
   normalizeEmail,
 } from '../auth/cryptoUtils';
-import { signJwt, verifyJwt, JwtPayload } from '../auth/jwt';
+import { signJwt, verifyJwt, assertAccessToken, JwtPayload } from '../auth/jwt';
 import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes } from '../auth/mfa';
 import { getOAuthProvider } from '../auth/oauth';
 import { emailService } from '../auth/emailService';
@@ -395,7 +395,10 @@ authEngineRouter.post('/api/auth/logout', rateLimit(routeLimitOptions('authEngin
   if (token) {
     try {
       const payload = verifyJwt(token);
-      authDatabase.revokeSession(payload.session_id);
+      assertAccessToken(payload);
+      const session = authDatabase.findSessionById(payload.session_id);
+      if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id) throw new Error('Invalid session.');
+      authDatabase.revokeSession(session.id);
       recordAudit('auth.logout', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id });
     } catch {
       // Ignored
@@ -414,7 +417,10 @@ authEngineRouter.post('/api/auth/logout-all', rateLimit(routeLimitOptions('authE
 
   try {
     const payload = verifyJwt(token);
-    const count = authDatabase.revokeAllUserSessions(payload.sub);
+    assertAccessToken(payload);
+    const session = authDatabase.findSessionById(payload.session_id);
+    if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id) throw new Error('Invalid session.');
+    const count = authDatabase.revokeAllUserSessions(session.user_id);
     recordAudit('auth.logout_all', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id, metadata: { revoked_count: count } });
     res.json({ message: `Todas as ${count} sessões do usuário foram revogadas.` });
   } catch (err: any) {

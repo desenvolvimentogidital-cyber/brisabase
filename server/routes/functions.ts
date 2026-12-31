@@ -91,7 +91,8 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
       organizationId = project.organization_id; projectId = token.project_id; environmentId = token.environment_id; userId = token.sub;
       sessionId = typeof token.session_id === 'string' ? token.session_id : undefined;
       claims = Object.fromEntries(Object.entries(token).filter(([key]) => !['sub', 'role', 'project_id', 'environment_id', 'session_id', 'iat', 'exp', 'iss', 'aud'].includes(key)));
-      role = token.role === 'owner' || token.role === 'admin' ? 'admin' : 'authenticated';
+      const effectiveRole = config.testMode ? token.role : user?.role;
+      role = effectiveRole === 'owner' || effectiveRole === 'admin' ? 'admin' : 'authenticated';
     } catch (error: any) { res.status(401).json({ error: { code: 'INVALID_JWT', message: config.production ? 'Invalid or expired JWT.' : error.message || 'Invalid JWT.' } }); return; }
   } else {
     const requestedProject = (req.headers['x-project-id'] as string) || (req.query.project as string);

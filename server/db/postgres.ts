@@ -67,6 +67,7 @@ export class PostgresRuntime {
     let discard = false;
     try {
       await client.query('BEGIN');
+      await client.query('SET LOCAL standard_conforming_strings = on');
       const result = await callback(client);
       await client.query('COMMIT');
       return result;

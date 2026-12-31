@@ -121,8 +121,8 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
       if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== payload.project_id) || (req.headers['x-environment-id'] && req.headers['x-environment-id'] !== payload.environment_id)) throw new Error('JWT scope does not match the requested project or environment.');
       const session = config.testMode ? authDatabase.findSessionById(payload.session_id) : await realAuthRepository.findSession(payload.session_id);
       const user = config.testMode ? authDatabase.findUserById(payload.sub) : await realAuthRepository.findUserById(payload.sub);
-      if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id || !user || user.project_id !== payload.project_id || user.environment_id !== payload.environment_id || user.status === 'disabled' || user.status === 'banned') throw new Error('JWT session is no longer valid.');
-      req.user = { id: payload.sub, email: payload.email, name: payload.email, role: payload.role };
+      if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id || !user || user.project_id !== payload.project_id || user.environment_id !== payload.environment_id || user.status !== 'active') throw new Error('JWT session is no longer valid.');
+      req.user = { id: user.id, email: user.email, name: user.email, role: user.role };
       req.organizationId = project.organization_id;
       req.projectId = payload.project_id;
       req.environmentId = payload.environment_id;

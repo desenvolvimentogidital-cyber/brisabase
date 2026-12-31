@@ -196,14 +196,17 @@ export class ApiGateway {
         const proj = config.testMode ? db.getProjectById(projId) : await controlRepository.getProject(projId);
         const environment = config.testMode ? db.getEnvironmentsByProject(projId).find((item) => item.id === envId) : await controlRepository.getEnvironment(envId);
         if (!proj || !environment || environment.project_id !== projId) throw new Error('JWT project or environment scope is invalid.');
+        let effectiveRole = String(payload.role || 'authenticated');
         if (!config.testMode) {
           const [session, user] = await Promise.all([realAuthRepository.findSession(String(payload.session_id || '')), realAuthRepository.findUserById(payload.sub)]);
           if (!session || session.user_id !== payload.sub || session.project_id !== projId || session.environment_id !== envId || !user || user.project_id !== projId || user.environment_id !== envId || user.status !== 'active') throw new Error('JWT session is invalid or revoked.');
+          effectiveRole = user.role;
         }
+        if (requestedOrganizationId && requestedOrganizationId !== proj.organization_id) throw new Error('JWT organization scope is invalid.');
         orgId = proj.organization_id;
 
-        callerRole = payload.role === 'admin' || payload.role === 'owner' ? 'admin' : 'authenticated';
-        securityRole = String(payload.role || 'authenticated');
+        callerRole = effectiveRole === 'admin' || effectiveRole === 'owner' ? 'admin' : 'authenticated';
+        securityRole = effectiveRole;
       } catch (err: any) {
         res.status(401).json({
           error: {

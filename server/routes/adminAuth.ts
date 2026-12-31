@@ -210,7 +210,7 @@ adminAuthRouter.get('/api/admin/auth/me', rateLimit(routeLimitOptions('adminAuth
       adminAuthRepository.findSession(payload.session_id),
       adminAuthRepository.findUserById(payload.sub),
     ]);
-    if (!session) return send(res, 401, 'SESSION_REVOKED', 'Session is revoked or expired.');
+    if (!session || session.user_id !== payload.sub) return send(res, 401, 'SESSION_REVOKED', 'Session is revoked or expired.');
     if (!user || user.status === 'blocked' || user.status === 'inactive') return send(res, 403, 'USER_DISABLED', 'User is disabled.');
     await adminAuthRepository.touchSession(session.id);
     res.json(publicUser(user));
@@ -225,7 +225,8 @@ adminAuthRouter.post('/api/admin/auth/logout', rateLimit(routeLimitOptions('admi
   if (token) {
     try {
       const payload = verifyControlPlaneJwt(token);
-      await adminAuthRepository.revokeSession(payload.session_id);
+      const session = await adminAuthRepository.findSession(payload.session_id);
+      if (session?.user_id === payload.sub) await adminAuthRepository.revokeSession(session.id);
     } catch { /* logout remains idempotent */ }
   }
   clearRefreshCookie(res);
@@ -238,7 +239,9 @@ adminAuthRouter.post('/api/admin/auth/logout-all', rateLimit(routeLimitOptions('
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
     const payload = verifyControlPlaneJwt(token);
-    const count = await adminAuthRepository.revokeUserSessions(payload.sub);
+    const session = await adminAuthRepository.findSession(payload.session_id);
+    if (!session || session.user_id !== payload.sub) return send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');
+    const count = await adminAuthRepository.revokeUserSessions(session.user_id);
     clearRefreshCookie(res);
     res.json({ message: `Revoked ${count} sessions.` });
   } catch {

@@ -1,4 +1,4 @@
-import { assertAccessToken, type JwtPayload } from '../auth/jwt';
+import { assertAccessToken, signJwt, verifyJwt, type JwtPayload } from '../auth/jwt';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import { trimHyphens, isSimpleEmail } from '../security/linearInput';
 import { StoragePathUtils } from '../storage/pathUtils';
@@ -232,3 +232,9 @@ for (const token_use of ['mfa_challenge','mfa_enroll','control_plane','refresh',
 assert.throws(() => assertAccessToken({...accessFixture,session_id:'preauth'}), /not an access credential/);
 assert.equal(roleAllows('__proto__','write'),false);
 assert.equal(roleAllows('constructor','write'),false);
+
+const signedAccess=signJwt({sub:'usr_fixture',project_id:'proj_fixture',environment_id:'env_fixture',session_id:'ses_fixture',role:'user',email:'fixture@example.test'});
+assert.equal(verifyJwt(signedAccess).sub,'usr_fixture');
+assert.throws(()=>verifyJwt(signedAccess+'='));
+assert.throws(()=>verifyJwt('x'.repeat(65537)));
+assert.throws(()=>verifyJwt(signJwt({sub:42,project_id:'proj_fixture',environment_id:'env_fixture',session_id:'ses_fixture',role:'user',email:'fixture@example.test'} as any)), /Claims JWT/);
