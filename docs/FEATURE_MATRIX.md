@@ -21,7 +21,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 01-13 | Row Level Security (RLS) | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 01-14 | Catálogo de extensões PostgreSQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 01-15 | Réplicas de leitura gerenciadas | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-16 | Branching de banco de dados | Não identificado | E03 | Evoluir base existente; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 01-16 | Branching de banco de dados | Não identificado | E03 | Evoluir base existente; Próprio; medir recursos | Parcial — estático | server/platform/previewDatabaseEngine.ts:126–155, 276–277: criação, TTL e persistência de preview; falta provar clonagem completa, isolamento, lifecycle e branching avançado. |
 | 01-17 | Otimização automática de consultas | Proposto | E03 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 01-18 | Suporte adicional a MySQL | Proposto | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 02. NoSQL — dossiê p. 16
@@ -30,7 +30,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 |---|---|---|---|---|---|---|
 | 02-01 | Armazenamento de dados JSON | Existente | E03 | Verificar JSONB e integrar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 02-02 | Motor documental dedicado | Parcial | E03 | Implementar backend real; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 02-03 | Coleções e documentos | Parcial | E03 | Implementar backend real; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 02-03 | Coleções e documentos | Parcial | E03 | Implementar backend real; Próprio; medir recursos | Simulado na UI — estático | src/pages/NoSqlDatabase.tsx:27,57,67,90,132–154: UI chama mockApi para coleções e CRUD de documentos; backend real e persistência não comprovados. |
 | 02-04 | Consultas e filtros documentais | Parcial | E03 | Implementar backend real; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 02-05 | Índices compostos | Parcial | E03 | Implementar backend real; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 02-06 | Operações atômicas documentais | Parcial | E03 | Implementar backend real; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -99,7 +99,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 05-09 | Redis Pub/Sub | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 05-10 | Controle de conexões | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 05-11 | Rate limiting distribuído | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-12 | Recuperação de eventos perdidos | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 05-12 | Recuperação de eventos perdidos | Parcial | E02 | Completar / validar; Próprio; medir recursos | Parcial — teste localizado | server/tests/realtime-replay.integration.test.ts:29–45: teste de replay/ACK de evento após restart; aceite histórico reporta 12 conexões; nova execução e modalidades adicionais pendentes. |
 | 05-13 | Sincronização offline | Não identificado | E02 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 05-14 | Comunicação multirregional | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 06. Offline Sync — dossiê p. 20
@@ -218,10 +218,10 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
 | 13-01 | Segmentação de usuários | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 13-02 | Agendamento | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 13-02 | Agendamento | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:179–192,262: registro e seleção por scheduled_at; entrega e persistência após restart não reexecutadas. |
 | 13-03 | Templates | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 13-04 | Integração FCM | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 13-05 | Registro de dispositivos | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 13-04 | Integração FCM | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/platform/messagingEngine.ts:50–51,206: depende de credencial FCM; não ativar, provar bloqueio no perfil independente. |
+| 13-05 | Registro de dispositivos | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:137: INSERT de dispositivo com escopo; contrato/rota/revogação e teste real pendentes. |
 | 13-06 | Notificações individuais | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 13-07 | Notificações em massa | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 13-08 | Web Push independente | Parcial | FUTURO | Adiar / avaliar dependência; Serviço do navegador | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -237,7 +237,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 14-02 | Campanhas | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 14-03 | Agendamento de envios | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 14-04 | Verificação de contatos | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 14-05 | Integração SMTP | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 14-05 | Integração SMTP | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/auth/emailService.ts:1,26–27: Nodemailer e SMTP_HOST requerido; MTA local e testes de entrega pendentes. |
 | 14-06 | E-mails de autenticação | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 14-07 | Recuperação de senha | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 14-08 | E-mails transacionais | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -279,8 +279,8 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 |---|---|---|---|---|---|---|
 | 17-01 | Registro de eventos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 17-02 | Usuários e sessões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-03 | Funis de conversão | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-04 | Retenção D1, D7 e D30 | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 17-03 | Funis de conversão | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:199: cálculo de funil a partir de analytics_events; captura móvel, rota/UI e teste de métricas pendentes. |
+| 17-04 | Retenção D1, D7 e D30 | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:201: cálculo de coortes D1/D7/D30; captura móvel, contrato e teste pendentes. |
 | 17-05 | Análise por coortes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 17-06 | Métricas diárias | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 17-07 | Segmentação | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -374,14 +374,14 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 23-01 | Busca textual Full-text Search | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 23-01 | Busca textual Full-text Search | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:215: to_tsvector/plainto_tsquery/ts_rank; índices, rota/UI e testes de relevância pendentes. |
 | 23-02 | Índices GIN | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 23-03 | Armazenamento de embeddings | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 23-04 | Similaridade por cosseno | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 23-05 | Busca híbrida | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 23-04 | Similaridade por cosseno | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:99,215: cosine e seleção limitada por MAX_VECTOR_SCAN_DOCUMENTS; teste de relevância e escala pendentes. |
+| 23-05 | Busca híbrida | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:215: combina FTS/cosseno em modo hybrid; contrato e relevância pendentes. |
 | 23-06 | Metadados de documentos | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 23-07 | RAG integrado | Existente | FUTURO | Adiar geração por IA; Modelos / capacidade | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 23-08 | Motor vetorial dedicado com pgvector | Parcial | E03 | Implementar extensão nativa; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 23-08 | Motor vetorial dedicado com pgvector | Parcial | E03 | Implementar extensão nativa; Próprio; medir recursos | Pendente — implementação não comprovada | server/platform/advancedPlatformEngine.ts:215: varredura limitada e cosseno em código; pgvector nativo não demonstrado por este motor; revisar schema, índices e testes. |
 | 23-09 | Busca semântica em grande escala | Parcial | E03 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 23-10 | Índices vetoriais HNSW e IVFFlat | Não identificado | E03 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 23-11 | Indexação automática de documentos | Proposto | E03 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -416,18 +416,18 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 25-05 | Gerenciamento de migrations | Existente | E04 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 25-06 | Gerenciamento por terminal | Existente | E04 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 25-07 | Ambiente local Docker | Existente | E04 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-08 | SDK Android/Kotlin | Parcial | E04 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-09 | SDK iOS/Swift | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-10 | SDK Flutter/Dart | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-11 | SDK Python | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-12 | SDK React Native | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-13 | SDK PHP | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-14 | SDK Go e .NET | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 25-08 | SDK Android/Kotlin | Parcial | E04 | Completar / validar; Próprio; medir recursos | Preview — estático | developer/sdk/generator.ts:7,11,20: Kotlin classificado preview; SDK real, build, contrato e APK pendentes. |
+| 25-09 | SDK iOS/Swift | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Preview — futuro | developer/sdk/generator.ts:7,11: Swift preview; não ativar iOS neste ciclo. |
+| 25-10 | SDK Flutter/Dart | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Preview — futuro | developer/sdk/generator.ts:7,11: Flutter preview; não tratar como SDK distribuído. |
+| 25-11 | SDK Python | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Preview — futuro | developer/sdk/generator.ts:7,11: Python preview; não tratar como SDK distribuído. |
+| 25-12 | SDK React Native | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Preview — futuro | developer/sdk/generator.ts:7,11: React Native preview; não tratar como SDK distribuído. |
+| 25-13 | SDK PHP | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Preview — futuro | developer/sdk/generator.ts:7,11: PHP preview; não tratar como SDK distribuído. |
+| 25-14 | SDK Go e .NET | Parcial | FUTURO | Adiar SDK adicional; Sem licença obrigatória; esforço futuro | Preview — futuro | developer/sdk/generator.ts:7,11: Go/C# preview; não tratar como SDK distribuído. |
 | 25-15 | Emuladores integrados de serviços | Parcial | E04 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 25-16 | Gerador de código de integração | Parcial | E04 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 25-17 | Servidor MCP para agentes de IA | Não identificado | FUTURO | Adiar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 25-18 | Marketplace de extensões | Proposto | E04 | Evoluir base inicial; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 25-19 | Playground interativo de APIs | Proposto | E04 | Evoluir base inicial; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 25-19 | Playground interativo de APIs | Proposto | E04 | Evoluir base inicial; Próprio; medir recursos | Parcial — estático | developer/playground.ts:8: executa alguns serviços; API/Realtime retornam instrução/metadados; contratos, escopo e testes pendentes. |
 ## 26. Migration Center — dossiê p. 40
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
@@ -480,7 +480,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 28-06 | Histórico de backups | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 28-07 | Simulação de recuperação | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 28-08 | Restauração do banco | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 28-09 | Point-in-Time Recovery (PITR) | Parcial | E02 | Substituir por PITR próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 28-09 | Point-in-Time Recovery (PITR) | Parcial | E02 | Substituir por PITR próprio; Próprio; medir recursos | Parcial — externo condicionado | server/routes/platformPitr.ts:5,32,48–52: Neon provider e exigência de certificação antes de restore; WAL/PITR próprio não comprovado; manter inativo. |
 | 28-10 | Recuperação granular de tabelas | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 28-11 | Recuperação de arquivos | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 28-12 | Restauração entre regiões | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -504,7 +504,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 29-13 | Integração Terraform | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 29-14 | Alta disponibilidade gerenciada | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 29-15 | Provisionamento automático de projetos | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 29-16 | Auto Scaling | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 29-16 | Auto Scaling | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — estático / futuro | server/infrastructure/autoscaler.ts:7–13: políticas, decisões e marcação aplicada; não comprova provisionamento ou HA real; adiar. |
 | 29-17 | Multi-AZ | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 29-18 | Infraestrutura multirregional | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 29-19 | Gerenciamento inteligente de recursos | Proposto | E02 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -516,7 +516,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 30-01 | Plano Free | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 30-02 | Estrutura de planos Pro, Team e Enterprise | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 30-03 | Controle de consumo | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 30-04 | Quotas de utilização | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 30-04 | Quotas de utilização | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/billing/projectQuotas.ts:5–20: limites storage/API e aviso DB; validar enforcement e concorrência; demais recursos pendentes. |
 | 30-05 | Ledger de consumo | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 30-06 | Organizações e equipes | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 30-07 | Permissões administrativas | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |

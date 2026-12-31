@@ -40,3 +40,36 @@ Métricas do aceite anterior: 640 arquivos, SBOM 315 componentes, npm audit sem 
 3. Consolidar correções E01, validar manifesto, typecheck, unit/integration/build/browser e gates pertinentes. Não alterar runtime até finalizar revisão documental e planejar alterações.
 4. CI e CodeQL PR são disparados por PR com base Fase 09; CodeQL push, Production Gate, S3 e executor filtram branches hardening e não incluem evolution. S3 também condiciona recuperação criptografada a nomes de Fases 07–09. Reconciliar gatilhos/condição sem enfraquecer cobertura antes da homologação. Confirmar franquia gratuita antes de disparar novas rodadas; nenhuma ativação de cobrança.
 5. Encerrar apenas com evidência por ID ou lacuna explícita, testes de independência e ausência de regressão no SHA, artefatos e limitações; E02 bloqueada até aceite. Proteção efetiva da main e inventário de alertas administrativos seguem pendentes.
+
+## Lote E01-A — inspeção estática inicial (31/12/2026)
+
+Código consultado diretamente no SHA base `c36ca0c24c79d420c6beb09d5e3266fa366a662a`, sem alteração nem execução de runtime. Onze arquivos conferidos; 24 IDs receberam evidência estática ou referência de teste localizado na matriz. Nenhum item recebeu homologação individual. As outras 387 linhas mantêm lacuna explícita. A evidência não substitui rota montada, persistência, UI/SDK e teste executado.
+
+| ID | Classificação inicial | Evidência e lacuna |
+|---|---|---|
+| 01-16 | Parcial — estático | server/platform/previewDatabaseEngine.ts:126–155, 276–277: criação, TTL e persistência de preview; falta provar clonagem completa, isolamento, lifecycle e branching avançado. |
+| 02-03 | Simulado na UI — estático | src/pages/NoSqlDatabase.tsx:27,57,67,90,132–154: UI chama mockApi para coleções e CRUD de documentos; backend real e persistência não comprovados. |
+| 05-12 | Parcial — teste localizado | server/tests/realtime-replay.integration.test.ts:29–45: teste de replay/ACK de evento após restart; aceite histórico reporta 12 conexões; nova execução e modalidades adicionais pendentes. |
+| 13-02 | Parcial — estático | server/platform/messagingEngine.ts:179–192,262: registro e seleção por scheduled_at; entrega e persistência após restart não reexecutadas. |
+| 13-04 | Parcial — externo adiado | server/platform/messagingEngine.ts:50–51,206: depende de credencial FCM; não ativar, provar bloqueio no perfil independente. |
+| 13-05 | Parcial — estático | server/platform/messagingEngine.ts:137: INSERT de dispositivo com escopo; contrato/rota/revogação e teste real pendentes. |
+| 14-05 | Parcial — estático | server/auth/emailService.ts:1,26–27: Nodemailer e SMTP_HOST requerido; MTA local e testes de entrega pendentes. |
+| 17-03 | Parcial — estático | server/platform/advancedPlatformEngine.ts:199: cálculo de funil a partir de analytics_events; captura móvel, rota/UI e teste de métricas pendentes. |
+| 17-04 | Parcial — estático | server/platform/advancedPlatformEngine.ts:201: cálculo de coortes D1/D7/D30; captura móvel, contrato e teste pendentes. |
+| 23-01 | Parcial — estático | server/platform/advancedPlatformEngine.ts:215: to_tsvector/plainto_tsquery/ts_rank; índices, rota/UI e testes de relevância pendentes. |
+| 23-04 | Parcial — estático | server/platform/advancedPlatformEngine.ts:99,215: cosine e seleção limitada por MAX_VECTOR_SCAN_DOCUMENTS; teste de relevância e escala pendentes. |
+| 23-05 | Parcial — estático | server/platform/advancedPlatformEngine.ts:215: combina FTS/cosseno em modo hybrid; contrato e relevância pendentes. |
+| 23-08 | Pendente — implementação não comprovada | server/platform/advancedPlatformEngine.ts:215: varredura limitada e cosseno em código; pgvector nativo não demonstrado por este motor; revisar schema, índices e testes. |
+| 25-08 | Preview — estático | developer/sdk/generator.ts:7,11,20: Kotlin classificado preview; SDK real, build, contrato e APK pendentes. |
+| 25-09 | Preview — futuro | developer/sdk/generator.ts:7,11: Swift preview; não ativar iOS neste ciclo. |
+| 25-10 | Preview — futuro | developer/sdk/generator.ts:7,11: Flutter preview; não tratar como SDK distribuído. |
+| 25-11 | Preview — futuro | developer/sdk/generator.ts:7,11: Python preview; não tratar como SDK distribuído. |
+| 25-12 | Preview — futuro | developer/sdk/generator.ts:7,11: React Native preview; não tratar como SDK distribuído. |
+| 25-13 | Preview — futuro | developer/sdk/generator.ts:7,11: PHP preview; não tratar como SDK distribuído. |
+| 25-14 | Preview — futuro | developer/sdk/generator.ts:7,11: Go/C# preview; não tratar como SDK distribuído. |
+| 25-19 | Parcial — estático | developer/playground.ts:8: executa alguns serviços; API/Realtime retornam instrução/metadados; contratos, escopo e testes pendentes. |
+| 28-09 | Parcial — externo condicionado | server/routes/platformPitr.ts:5,32,48–52: Neon provider e exigência de certificação antes de restore; WAL/PITR próprio não comprovado; manter inativo. |
+| 29-16 | Parcial — estático / futuro | server/infrastructure/autoscaler.ts:7–13: políticas, decisões e marcação aplicada; não comprova provisionamento ou HA real; adiar. |
+| 30-04 | Parcial — estático | server/billing/projectQuotas.ts:5–20: limites storage/API e aviso DB; validar enforcement e concorrência; demais recursos pendentes. |
+
+Próximo lote: cruzar rotas montadas, migrações, contratos UI/SDK, mocks e integrações por módulo, avaliar licenças e orçamento de recursos; perfil independente e regressão continuam pendentes. Não iniciar E02.
