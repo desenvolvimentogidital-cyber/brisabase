@@ -869,6 +869,7 @@ async function run(): Promise<void> {
     assert.equal(storageDenial.error?.code,'PLAN_LIMIT_EXCEEDED');
     await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:-1},controlHeaders,400);
   }finally{await jsonRequest(quotaPath,'PUT',priorQuotas.limits,controlHeaders);}
+  console.log('Cloud console: persisted quota audit, concurrent REST admission and Storage quota denial PASS');
   const rule=await jsonRequest('/api/observability/alerts','POST',{name:'Console notification '+runId,metric:'api.requests',operator:'>',threshold:0,severity:'warning',channels:['webhook'],enabled:true},controlHeaders,201);
   try{
     // A real authorized request publishes the metric; poll the durable event, not a mock buffer.
@@ -885,15 +886,45 @@ async function run(): Promise<void> {
     assert.equal(inbox.unread,inbox.events.filter((e:any)=>!e.read).length);
     await jsonRequest('/api/observability/notifications/read','POST',{ids:[]},controlHeaders,400);
     await jsonRequest('/api/observability/notifications/read','POST',{ids:['alr_'+'f'.repeat(20)]},controlHeaders,204);
-    const foreign=await jsonRequest('/api/projects/'+projectId+'/environments','POST',{name:'Notification isolation '+runId,type:'staging'},controlHeaders,201);
+    // The earlier worker fixture already creates staging in CI. Slugs are
+    // unique per project and derived from type, so reuse an authorized scope.
+    const environments=await expectStatus(await request('/api/projects/'+projectId+'/environments',{headers:controlHeaders}),200,'list notification isolation environments');
+    const foreign=environments.find((e:any)=>e.id!==environmentId&&e.type==='staging')??environments.find((e:any)=>e.id!==environmentId)??await jsonRequest('/api/projects/'+projectId+'/environments','POST',{name:'Notification isolation '+runId,type:'staging'},controlHeaders,201);
+    assert.notEqual(foreign.id,environmentId,'Notification isolation requires a different environment');
     const foreignHeaders={...controlHeaders,'x-environment-id':foreign.id};
+    const foreignInbox=await expectStatus(await request('/api/observability/notifications',{headers:foreignHeaders}),200,'foreign environment inbox');
+    assert.ok(!foreignInbox.events.some((e:any)=>e.id===selected.id),'Foreign environment must not see this notification');
     await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},foreignHeaders,204);
     const stillUnread=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'foreign environment cannot acknowledge');
     assert.equal(stillUnread.events.find((e:any)=>e.id===selected.id)?.read,false);
-    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},controlHeaders,204);
-    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},controlHeaders,204);
-    const readBack=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'read acknowledgement persists and is idempotent');
-    assert.equal(readBack.events.find((e:any)=>e.id===selected.id)?.read,true);
+    // Independent authenticated viewer: signup before granting membership,
+    // so no passwordless invitation or owner bootstrap is involved.
+    const viewerEmail='console-'+runId+'@brisabase.local';
+    const viewerPassword=crypto.randomUUID()+crypto.randomUUID();
+    const signup=await jsonRequest('/api/admin/auth/signup','POST',{email:viewerEmail,password:viewerPassword,name:'Console E2E Viewer'},{'content-type':'application/json'},201);
+    assert.ok(signup.user?.id&&signup.user.id!==adminLogin.user.id);
+    const viewerLogin=await jsonRequest('/api/admin/auth/login','POST',{email:viewerEmail,password:viewerPassword},{'content-type':'application/json'});
+    const viewerHeaders={...controlHeaders,authorization:'Bearer '+viewerLogin.access_token};
+    await expectStatus(await request('/api/observability/notifications',{headers:viewerHeaders}),403,'nonmember inbox denied');
+    const membership=await jsonRequest('/api/organizations/'+controlHeaders['x-organization-id']+'/members','POST',{email:viewerEmail,role:'viewer'},controlHeaders,201);
+    try{
+      const viewerInbox=await expectStatus(await request('/api/observability/notifications',{headers:viewerHeaders}),200,'viewer inbox before acknowledgement');
+      assert.equal(viewerInbox.events.find((e:any)=>e.id===selected.id)?.read,false,'Independent reader initially unread');
+      await jsonRequest(quotaPath,'PUT',priorQuotas.limits,viewerHeaders,403);
+      await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},controlHeaders,204);
+      await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},controlHeaders,204);
+      const readBack=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'owner acknowledgement persists and is idempotent');
+      assert.equal(readBack.events.find((e:any)=>e.id===selected.id)?.read,true);
+      const independent=await expectStatus(await request('/api/observability/notifications',{headers:viewerHeaders}),200,'viewer remains independent');
+      assert.equal(independent.events.find((e:any)=>e.id===selected.id)?.read,false,'Owner read must not acknowledge on behalf of viewer');
+      await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},viewerHeaders,204);
+      const viewerRead=await expectStatus(await request('/api/observability/notifications',{headers:viewerHeaders}),200,'viewer acknowledgement persists');
+      assert.equal(viewerRead.events.find((e:any)=>e.id===selected.id)?.read,true);
+    }finally{
+      await expectStatus(await request('/api/organization-members/'+membership.id,{method:'DELETE',headers:controlHeaders}),204,'remove viewer membership');
+    }
+    await expectStatus(await request('/api/observability/notifications',{headers:viewerHeaders}),403,'revoked member inbox denied');
+    console.log('Cloud console: real scoped notifications, independent readers, membership revocation and idempotent acknowledgement PASS');
   }finally{await expectStatus(await request('/api/observability/alerts/'+rule.id,{method:'DELETE',headers:controlHeaders}),204,'remove test alert rule');}
   // Logout revokes the backing PostgreSQL session and closes the access path.
   await expectStatus(await request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessA}` } }), 200, 'logout');
