@@ -286,32 +286,7 @@ export function compileScopedEditorSql(input:string):CompiledScopedEditorSql {
       if(prepared.kind!=='ddl'&&EDITOR_BOUND_COMPARISONS.has(previous)){
         if(values.length>=1024)throw new Error('SQL editor parameter limit exceeded.');
         values.push(value);
-        append(canonical,'
-  const normalized = String(body || '').trim();
-  if (!normalized) throw new Error('Function body is required.');
-  assertScopedSqlInput(normalized);
-  const scrubbed = scrubSingleQuotedStrings(normalized);
-  assertNoCatalogIdentifiers(scrubbed);
-  if(/\b(?:ROW\s+LEVEL\s+SECURITY|CREATE\s+POLICY|ALTER\s+POLICY|DROP\s+POLICY|INHERITS?|PARTITION\s+OF|SECURITY\s+DEFINER|SET\s+TABLESPACE)\b|\b(?:bb_[a-f0-9]{24}|public)"?\s*\./i.test(scrubbed))throw new Error('Protected project isolation operation or Schema-qualified relations are not permitted.');
-  if (/(?:--|\/\*|\*\/)/.test(scrubbed)) throw new Error('Function body comments are not accepted by the scoped Functions editor.');
-  if(/\b(?:CREATE|ALTER|DROP|TRUNCATE|REINDEX|CLUSTER|VACUUM|DISCARD|RESET)\b/i.test(scrubbed))throw new Error('DDL and session maintenance are not permitted in scoped function bodies.');
-  if (/\$[A-Za-z0-9_]*\$/.test(scrubbed)) throw new Error('Dollar-quoted strings are not accepted in scoped function bodies.');
-  if (PROTECTED_RESOURCE.test(scrubbed) || SYSTEM_SCHEMA.test(scrubbed) || SYSTEM_RELATION.test(scrubbed) || DANGEROUS_FUNCTION.test(scrubbed) || PHYSICAL_SCHEMA_INTROSPECTION.test(scrubbed)) {
-    throw new Error('Function body targets a protected BrisaBase or PostgreSQL system resource.');
-  }
-  if (/\b(?:EXECUTE|COPY|DO|CALL|GRANT|REVOKE|LISTEN|NOTIFY|LOAD)\b|\bSET\s+(?:ROLE|SESSION\s+AUTHORIZATION|search_path)\b|\b(?:CREATE|ALTER|DROP)\s+(?:DATABASE|ROLE|USER|SCHEMA|EXTENSION|SERVER|PUBLICATION|SUBSCRIPTION|FUNCTION|PROCEDURE|TRIGGER)\b/i.test(scrubbed)) {
-    throw new Error('Function body contains an operation that is not permitted in the scoped Functions editor.');
-  }
-  if (/\b"?[A-Za-z_][A-Za-z0-9_]*"?\s*\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?\s*\(/.test(scrubbed)) {
-    throw new Error('Schema-qualified function calls are not accepted in project functions.');
-  }
-  if (/\b(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
-    throw new Error('PostgreSQL registry casts are not accepted in project functions.');
-  }
-  assertNoQualifiedExternalRelations(scrubbed);
-  return normalized;
-}
-+values.length,true);
+        append(canonical,String.fromCharCode(36)+values.length,true);
       }else append(canonical,canonical,true);
       continue;
     }

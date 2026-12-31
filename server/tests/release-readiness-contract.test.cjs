@@ -100,3 +100,7 @@ assert.ok(rawSql.includes("pg_catalog.set_config('search_path',$1,true)")&&rawSq
 assert.ok(rawSql.includes('postgres.sqlEditorTransaction(schema,isolated,'));
 
 assert.ok(rawSql.includes('compileScopedEditorSql(sql)')&&rawSql.includes('...prepared.values,Math.floor(maxRows)+1'));
+
+// Both query parameter numbering and the separately bound limit must retain the PostgreSQL sigil.
+assert.ok(read('server/db/scopedSql.ts').includes('append(canonical,String.fromCharCode(36)+values.length,true);'));
+assert.ok(rawSql.includes('LIMIT ${String.fromCharCode(36)}${prepared.values.length+1}'));

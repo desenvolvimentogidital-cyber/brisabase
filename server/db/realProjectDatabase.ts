@@ -440,7 +440,7 @@ export class RealProjectDatabase {
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
         await this.bindSqlEditorScope(client,schema);
-        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.text}) AS "__brisabase_query_result" LIMIT ${prepared.values.length+1}` : prepared.text;
+        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.text}) AS "__brisabase_query_result" LIMIT ${String.fromCharCode(36)}${prepared.values.length+1}` : prepared.text;
         const values=prepared.readOnly?[...prepared.values,Math.floor(maxRows)+1]:prepared.values;
         const executed=await client.query(singleStatementQuery(executable,values));
         if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
