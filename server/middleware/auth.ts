@@ -175,6 +175,7 @@ export function requirePermission(permission: ControlPlanePermission) {
 }
 
 function requestedPermission(req: Request): ControlPlanePermission {
+  if(req.method==='POST'&&req.path==='/api/observability/notifications/read')return 'read';
   if (/^\/api\/billing(?:\/|$)/.test(req.path) && !['GET','HEAD'].includes(req.method)) return 'billing';
   if (req.method === 'GET' || req.method === 'HEAD') return 'read';
   if (/^\/api\/database(?:\/|$)/.test(req.path) || /\/(?:api-keys|members)(?:\/|$)/.test(req.path) || /^\/api\/organization-members\//.test(req.path)) return 'admin';

@@ -847,6 +847,27 @@ async function run(): Promise<void> {
   const deniedConsole=await request('/api/observability/console-summary',{headers:serviceHeaders});
   assert.ok([401,403].includes(deniedConsole.status),'Data-plane credentials cannot access administrative console');
 
+  // Console project quotas are persisted and enforced independently of the organization plan.
+  const quotaPath='/api/observability/project-quotas';
+  const priorQuotas=await expectStatus(await request(quotaPath,{headers:controlHeaders}),200,'project quotas');
+  try{
+    await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:0},controlHeaders);
+    await expectStatus(await request(`/rest/v1/${table}?select=id&limit=1`,{headers:serviceHeaders}),429,'project REST quota denies traffic');
+    await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:null,storageBytes:0},controlHeaders);
+    const denied=await request(`/storage/v1/object/${bucket}/quota-proof.txt`,{method:'POST',headers:{...serviceHeaders,'content-type':'text/plain'},body:'quota proof'});
+    assert.ok([400,403,413,429].includes(denied.status),'Project storage quota must deny upload: '+denied.status);
+    await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:-1},controlHeaders,400);
+  }finally{await jsonRequest(quotaPath,'PUT',priorQuotas.limits,controlHeaders);}
+  const inbox=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'persistent scoped inbox');
+  assert.equal(inbox.unread,inbox.events.filter((e:any)=>!e.read).length);
+  await jsonRequest('/api/observability/notifications/read','POST',{ids:[]},controlHeaders,400);
+  await jsonRequest('/api/observability/notifications/read','POST',{ids:['alr_'+'f'.repeat(20)]},controlHeaders,204);
+  if(inbox.events.length){
+    const selected=inbox.events[0].id;
+    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected]},controlHeaders,204);
+    const readBack=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'read acknowledgement persists');
+    assert.equal(readBack.events.find((e:any)=>e.id===selected)?.read,true);
+  }
   // Logout revokes the backing PostgreSQL session and closes the access path.
   await expectStatus(await request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessA}` } }), 200, 'logout');
   await expectStatus(await request('/api/auth/user', { headers: { authorization: `Bearer ${accessA}` } }), 401, 'revoked session must reject get user');

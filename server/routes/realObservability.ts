@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { postgres } from '../db/postgres';
 import { observability } from '../observability';
+import {parseProjectLimits,projectQuotaSnapshot,saveProjectQuotas} from '../billing/projectQuotas';
 import type { AuthenticatedRequest } from '../middleware/auth';
 
 export const realObservabilityRouter = Router();
@@ -53,4 +54,30 @@ realObservabilityRouter.get('/api/observability/audit',async(req,res)=>{
   if(action===null||user===null||since===null||(since!==''&&(!/^\d{4}-\d{2}-\d{2}$/.test(since)||!Number.isFinite(Date.parse(since))))||!Number.isSafeInteger(offset)||offset<0||offset>9950||!Number.isSafeInteger(limit)||limit<1||limit>50){res.status(400).json({error:{code:'AUDIT_FILTER_INVALID',message:'Invalid audit filter.'}});return;}
   const rows=await postgres.query('SELECT id,created_at,user_id,action,resource_type,resource_id FROM audit_logs WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3 AND ($4::text IS NULL OR action=$4) AND ($5::text IS NULL OR user_id=$5) AND ($6::timestamptz IS NULL OR created_at >= $6) ORDER BY created_at DESC,id DESC LIMIT $7 OFFSET $8',[current.organizationId,current.projectId,current.environmentId,action||null,user||null,since?new Date(since).toISOString():null,limit+1,offset]);
   res.json({items:rows.slice(0,limit),hasMore:rows.length>limit});
+});
+
+realObservabilityRouter.get('/api/observability/project-quotas',async(req,res)=>{
+ const actor=req as AuthenticatedRequest;const current=scope(req);
+ if(actor.authKind!=='admin'||!actor.user){res.status(403).json({error:{code:'QUOTA_FORBIDDEN',message:'Administrative session required.'}});return;}
+ res.json({...await projectQuotaSnapshot(current),canManage:['owner','admin'].includes(actor.user.role)});
+});
+realObservabilityRouter.put('/api/observability/project-quotas',async(req,res)=>{
+ const actor=req as AuthenticatedRequest;const current=scope(req);
+ if(actor.authKind!=='admin'||!actor.user||!['owner','admin'].includes(actor.user.role)){res.status(403).json({error:{code:'QUOTA_FORBIDDEN',message:'Administrator required.'}});return;}
+ let limits;try{limits=parseProjectLimits(req.body);}catch{res.status(400).json({error:{code:'QUOTA_INVALID',message:'Invalid project limits.'}});return;}
+ res.json({...await saveProjectQuotas(current,actor.user.id,limits),canManage:true});
+});
+realObservabilityRouter.get('/api/observability/notifications',async(req,res)=>{
+ const actor=req as AuthenticatedRequest;const current=scope(req);
+ if(actor.authKind!=='admin'||!actor.user){res.status(403).json({error:{code:'NOTIFICATION_FORBIDDEN',message:'Administrative session required.'}});return;}
+ const rows=await postgres.query<{id:string;ruleName:string;severity:string;createdAt:string;read:boolean}>(`SELECT e.id,coalesce(e.definition->>'ruleName','Alert') AS "ruleName",e.definition->>'severity' AS severity,e.created_at AS "createdAt",(r.event_id IS NOT NULL) AS read FROM observability_alert_events e LEFT JOIN cloud_console_alert_reads r ON r.event_id=e.id AND r.user_id=$4 WHERE e.organization_id=$1 AND e.project_id=$2 AND e.environment_id=$3 ORDER BY e.created_at DESC,e.id DESC LIMIT 100`,[current.organizationId,current.projectId,current.environmentId,actor.user.id]);
+ res.json({events:rows,unread:rows.filter(r=>!r.read).length,window:100});
+});
+realObservabilityRouter.post('/api/observability/notifications/read',async(req,res)=>{
+ const actor=req as AuthenticatedRequest;const current=scope(req);
+ if(actor.authKind!=='admin'||!actor.user){res.status(403).json({error:{code:'NOTIFICATION_FORBIDDEN',message:'Administrative session required.'}});return;}
+ const ids:unknown=req.body?.ids;
+ if(!Array.isArray(ids)||ids.length<1||ids.length>100||ids.some(id=>typeof id!=='string'||!/^alr_[a-f0-9]{20}$/.test(id))){res.status(400).json({error:{code:'NOTIFICATION_INVALID',message:'Invalid event identifiers.'}});return;}
+ await postgres.execute('INSERT INTO cloud_console_alert_reads(user_id,event_id) SELECT $4,e.id FROM observability_alert_events e WHERE e.organization_id=$1 AND e.project_id=$2 AND e.environment_id=$3 AND e.id=ANY($5::text[]) ON CONFLICT(user_id,event_id) DO NOTHING',[current.organizationId,current.projectId,current.environmentId,actor.user.id,ids]);
+ res.status(204).end();
 });
