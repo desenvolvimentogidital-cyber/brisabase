@@ -124,7 +124,8 @@ export class AdminAuthRepository {
   }
 
   public async setMfaSecret(userId: string, secret: string): Promise<void> {
-    await postgres.execute('UPDATE users SET mfa_secret_encrypted=$2 WHERE id=$1', [userId, encryptSecret(secret)]);
+    const rows=await postgres.query<{id:string}>("UPDATE users SET mfa_secret_encrypted=$2 WHERE id=$1 AND status='active' AND mfa_enabled=false RETURNING id",[userId,encryptSecret(secret)]);
+    if(rows.length!==1)throw new Error('MFA setup is unavailable.');
   }
 
   public async getMfaSecret(userId: string): Promise<string | null> {
@@ -133,19 +134,32 @@ export class AdminAuthRepository {
     return decryptSecret(user.mfa_secret_encrypted);
   }
 
-  public async enableMfa(userId: string): Promise<void> {
-    await postgres.execute('UPDATE users SET mfa_enabled=true WHERE id=$1', [userId]);
+  public async enableMfaWithRecoveryCodes(userId:string,verifiedSecret:string,hashedCodes:string[]):Promise<void>{
+    await postgres.transaction(async client=>{
+      const user=(await client.query<AdminUser>('SELECT * FROM users WHERE id=$1 FOR UPDATE',[userId])).rows[0];
+      if(!user||user.status!=='active'||user.mfa_enabled||!user.mfa_secret_encrypted||decryptSecret(user.mfa_secret_encrypted)!==verifiedSecret)throw new Error('MFA enrollment changed; retry setup.');
+      await client.query('UPDATE users SET mfa_enabled=true WHERE id=$1',[userId]);
+      await client.query('DELETE FROM admin_mfa_recovery_codes WHERE user_id=$1',[userId]);
+      for(const codeHash of hashedCodes)await client.query('INSERT INTO admin_mfa_recovery_codes(id,user_id,code_hash) VALUES($1,$2,$3)',[id('arc'),userId,codeHash]);
+    });
   }
 
-  public async disableMfa(userId: string): Promise<void> {
-    await postgres.execute('UPDATE users SET mfa_enabled=false,mfa_secret_encrypted=NULL WHERE id=$1', [userId]);
-    await postgres.execute('DELETE FROM admin_mfa_recovery_codes WHERE user_id=$1', [userId]);
+  public async disableMfa(userId: string,verifiedSecret:string): Promise<void> {
+    await postgres.transaction(async client=>{
+      const user=(await client.query<AdminUser>('SELECT * FROM users WHERE id=$1 FOR UPDATE',[userId])).rows[0];
+      if(!user||user.status!=='active'||!user.mfa_enabled||!user.mfa_secret_encrypted||decryptSecret(user.mfa_secret_encrypted)!==verifiedSecret)throw new Error('MFA factor changed; retry verification.');
+      await client.query('UPDATE users SET mfa_enabled=false,mfa_secret_encrypted=NULL WHERE id=$1',[userId]);
+      await client.query('DELETE FROM admin_mfa_recovery_codes WHERE user_id=$1',[userId]);
+    });
   }
 
-  public async createRecoveryCodes(userId: string, hashedCodes: string[]): Promise<void> {
-    for (const codeHash of hashedCodes) {
-      await postgres.execute('INSERT INTO admin_mfa_recovery_codes(id,user_id,code_hash) VALUES($1,$2,$3)', [id('arc'),userId,codeHash]);
-    }
+  public async createRecoveryCodes(userId:string,hashedCodes:string[],verifiedSecret:string):Promise<void>{
+    await postgres.transaction(async client=>{
+      const user=(await client.query<AdminUser>('SELECT * FROM users WHERE id=$1 FOR UPDATE',[userId])).rows[0];
+      if(!user||user.status!=='active'||!user.mfa_enabled||!user.mfa_secret_encrypted||decryptSecret(user.mfa_secret_encrypted)!==verifiedSecret)throw new Error('MFA factor changed; retry verification.');
+      await client.query('DELETE FROM admin_mfa_recovery_codes WHERE user_id=$1',[userId]);
+      for(const codeHash of hashedCodes)await client.query('INSERT INTO admin_mfa_recovery_codes(id,user_id,code_hash) VALUES($1,$2,$3)',[id('arc'),userId,codeHash]);
+    });
   }
 
   public async verifyAndConsumeRecoveryCode(userId: string, codeHash: string): Promise<boolean> {

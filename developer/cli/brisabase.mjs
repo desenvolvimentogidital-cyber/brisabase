@@ -217,6 +217,19 @@ async function functions(action, rest) {
   throw new Error('Unknown functions command. Run "brisabase help".');
 }
 
+async function readStorageUpload(source) {
+  const handle=await open(source,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+  try{
+    const info=await handle.stat(),limit=100*1024*1024;
+    if(!info.isFile()||info.size>limit)throw new Error('Storage upload requires a regular file of at most 100 MiB.');
+    const bytes=Buffer.alloc(info.size);let size=0;
+    while(size<bytes.length){const part=await handle.read(bytes,size,bytes.length-size,null);if(!part.bytesRead)break;size+=part.bytesRead;}
+    const extra=Buffer.alloc(1),last=await handle.read(extra,0,1,null);
+    if(size!==info.size||last.bytesRead!==0)throw new Error('Upload source changed during read.');
+    return bytes;
+  }finally{await handle.close();}
+}
+
 async function storage(args) {
   const [action, bucket, source, target] = args;
   if (!bucket || !source || !target) throw new Error(`Usage: brisabase storage ${action} <bucket> <source> <target>.`);
@@ -224,7 +237,7 @@ async function storage(args) {
   const origin=apiOrigin(cfg), token=sessionToken(auth,origin);
   const headers = { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'x-project-id': cfg.projectId, 'x-environment-id': envId };
   if (action === 'upload') {
-    const content = await readFile(source);
+    const content = await readStorageUpload(source);
     const response = await fetch(`${origin}/storage/v1/object/${encodeURIComponent(bucket)}/${target.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', redirect:'error', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: content });
     if (!response.ok) throw new Error(`Storage upload failed (${response.status}).`);
     return print(await response.json());

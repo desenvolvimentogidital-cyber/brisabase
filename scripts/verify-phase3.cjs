@@ -14,7 +14,15 @@ const webauthn=read('server/auth/webauthn.ts');for(const token of ['WebAuthn cha
 const repo=read('server/auth/realAuthRepository.ts');for(const token of ['findRefreshTokenAny','deleteOtherMfaFactors','findIdentityById','convertAnonymousUser','auth_custom_roles'])if(!repo.includes(token))failures.push(`Auth repository missing ${token}`);
 const jwt=read('server/auth/jwt.ts'),crypto=read('server/auth/cryptoUtils.ts');if(!jwt.includes('JWT_SECRET_PREVIOUS'))failures.push('JWT rotation keyring missing');if(!crypto.includes('AUTH_ENCRYPTION_KEY_PREVIOUS'))failures.push('auth encryption key rotation missing');
 const gateway=read('server/apiEngine/apiGateway.ts');if(!gateway.includes('securityRole')||!gateway.includes('payload.role'))failures.push('custom JWT role must reach the RLS security context');
-const middleware=read('server/middleware/auth.ts');if(!middleware.includes("mfa\\/(challenge|enroll|verify)")||!middleware.includes('realAuthRepository.touchSession'))failures.push('end-user auth middleware protections are incomplete');
+const middleware=read('server/middleware/auth.ts');
+const routeLine=middleware.split('\n').find(line=>line.includes('const isPublicAuthRoute = '));
+const routePattern=routeLine?.slice(routeLine.indexOf('= /')+3,routeLine.lastIndexOf('/i.test(req.path)'));
+if(!routePattern||!middleware.includes('realAuthRepository.touchSession')||!middleware.includes('hasMalformedCredentialHeaders(req.headers)'))failures.push('end-user auth middleware protections are incomplete');
+else{
+  const authPath=new RegExp(routePattern,'i');
+  for(const endpoint of ['/api/auth/mfa/challenge','/api/auth/mfa/enroll','/api/auth/mfa/verify','/api/auth/passkeys/register/options','/api/auth/oauth/google/callback'])if(!authPath.test(endpoint))failures.push('auth route exemption missing '+endpoint);
+  for(const endpoint of ['/api/auth/login-extra','/api/auth/mfa/verify-extra','/api/auth/oauth/google/callback/extra','/api/auth/passkeys/register/options/extra'])if(authPath.test(endpoint))failures.push('auth route exemption is too broad: '+endpoint);
+}
 const ui=read('src/brisabase/pages/AuthPage.tsx');for(const token of ['Roles & Claims','Sessões','Passkeys / WebAuthn','OTP por telefone','allowed_redirect_origins','revokeSession'])if(!ui.includes(token))failures.push(`Auth management UI missing ${token}`);
 for(const file of ['.env.example','.env.production.example','docker-compose.production.yml']){const text=read(file);for(const token of ['AUTH_WEBAUTHN_RP_ID','TWILIO_ACCOUNT_SID','JWT_SECRET_PREVIOUS','AUTH_ENCRYPTION_KEY_PREVIOUS'])if(!text.includes(token))failures.push(`${file} missing ${token}`);}
 const validator=read('scripts/validate-production-env.cjs');for(const token of ['JWT_SECRET_PREVIOUS','AUTH_ENCRYPTION_KEY_PREVIOUS','Twilio SMS','AUTH_WEBAUTHN_ORIGINS'])if(!validator.includes(token))failures.push(`production validator missing ${token}`);

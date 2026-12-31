@@ -81,6 +81,15 @@ function verifyControlPlaneJwt(token: string) {
   return payload;
 }
 
+async function activeMfaAdmin(req:Request):Promise<AdminUser|null>{
+  const token=bearer(req);
+  if(!token)return null;
+  const payload=verifyControlPlaneJwt(token);
+  const [session,user]=await Promise.all([adminAuthRepository.findSession(payload.session_id),adminAuthRepository.findUserById(payload.sub)]);
+  if(!session||session.user_id!==payload.sub||!user||user.status!=='active')return null;
+  return user;
+}
+
 function validBootstrapToken(req: Request): boolean {
   const expected = config.auth.bootstrapToken;
   const supplied = String(req.headers['x-admin-bootstrap-token'] || req.body?.bootstrap_token || '');
@@ -291,11 +300,10 @@ adminAuthRouter.post('/api/admin/auth/password-reset/confirm', async (req, res) 
 // POST /api/admin/auth/mfa/setup — generate TOTP secret
 adminAuthRouter.post('/api/admin/auth/mfa/setup', rateLimit(routeLimitOptions('adminAuth-287', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
+    if (user.mfa_enabled) return send(res, 409, 'MFA_ALREADY_ENABLED', 'Disable MFA with current proof before enrolling a replacement.');
     const { secret, otpauthUrl } = generateTotpSecret();
     await adminAuthRepository.setMfaSecret(user.id, secret);
     res.json({ secret, otpauth_url: otpauthUrl });
@@ -307,17 +315,15 @@ adminAuthRouter.post('/api/admin/auth/mfa/setup', rateLimit(routeLimitOptions('a
 // POST /api/admin/auth/mfa/enable — verify TOTP and enable MFA
 adminAuthRouter.post('/api/admin/auth/mfa/enable', rateLimit(routeLimitOptions('adminAuth-303', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
     const code = String(req.body?.totp_code || '');
     const secret = await adminAuthRepository.getMfaSecret(user.id);
     if (!secret || !verifyTotpCode(secret, code)) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid TOTP code.');
-    await adminAuthRepository.enableMfa(user.id);
+    if (user.mfa_enabled) return send(res, 409, 'MFA_ALREADY_ENABLED', 'MFA is already enabled.');
     const { rawCodes, hashedCodes } = generateMfaRecoveryCodes();
-    await adminAuthRepository.createRecoveryCodes(user.id, hashedCodes);
+    await adminAuthRepository.enableMfaWithRecoveryCodes(user.id, secret, hashedCodes);
     res.json({ message: 'MFA enabled.', recovery_codes: rawCodes });
   } catch {
     send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');
@@ -327,15 +333,13 @@ adminAuthRouter.post('/api/admin/auth/mfa/enable', rateLimit(routeLimitOptions('
 // POST /api/admin/auth/mfa/disable
 adminAuthRouter.post('/api/admin/auth/mfa/disable', rateLimit(routeLimitOptions('adminAuth-323', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
     const code = String(req.body?.totp_code || '');
     const secret = await adminAuthRepository.getMfaSecret(user.id);
     if (!secret || !verifyTotpCode(secret, code)) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid TOTP code.');
-    await adminAuthRepository.disableMfa(user.id);
+    await adminAuthRepository.disableMfa(user.id,secret);
     res.json({ message: 'MFA disabled.' });
   } catch {
     send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');
@@ -345,13 +349,14 @@ adminAuthRouter.post('/api/admin/auth/mfa/disable', rateLimit(routeLimitOptions(
 // POST /api/admin/auth/mfa/recovery-codes — regenerate recovery codes
 adminAuthRouter.post('/api/admin/auth/mfa/recovery-codes', rateLimit(routeLimitOptions('adminAuth-341', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
+    const code = String(req.body?.totp_code || '');
+    const secret = user.mfa_enabled ? await adminAuthRepository.getMfaSecret(user.id) : null;
+    if (!secret || !verifyTotpCode(secret, code)) return send(res, 401, 'INVALID_MFA_CODE', 'A current TOTP code is required.');
     const { rawCodes, hashedCodes } = generateMfaRecoveryCodes();
-    await adminAuthRepository.createRecoveryCodes(user.id, hashedCodes);
+    await adminAuthRepository.createRecoveryCodes(user.id, hashedCodes, secret);
     res.json({ recovery_codes: rawCodes });
   } catch {
     send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');

@@ -19,3 +19,13 @@ console.log('✓ OAuth callback rate limiting, one-time state, account scope and
 const oauth=read('server/auth/oauth.ts');for(const provider of ['google','github','microsoft','discord','apple'])assert.ok(oauth.includes(`case'${provider}'`));assert.match(oauth,/verifier\.verify/);console.log('✓ all five OAuth providers are implemented and Apple tokens are signature-checked');
 const migrationNames=fs.readdirSync(path.join(root,'server/db/migrations')).filter(f=>/^\d+_.*\.sql$/.test(f));const prefixes=migrationNames.map(f=>f.split('_')[0]);assert.equal(new Set(prefixes).size,prefixes.length,'migration prefixes must be unique');console.log('✓ migration sequence has unique numeric prefixes');
 console.log('AUTH PHASE 3 CONTRACT PASS');
+
+const adminRoute=read('server/routes/adminAuth.ts');
+const adminRepo=read('server/auth/adminAuthRepository.ts');
+assert.ok(adminRoute.includes('activeMfaAdmin(req)')&&adminRoute.includes('session.user_id!==payload.sub'));
+assert.ok(adminRoute.includes('MFA_ALREADY_ENABLED')&&adminRoute.includes('A current TOTP code is required.'));
+assert.ok(adminRepo.includes('SELECT * FROM users WHERE id=$1 FOR UPDATE'));
+assert.ok(adminRepo.includes('DELETE FROM admin_mfa_recovery_codes WHERE user_id=$1'));
+assert.ok(read('server/auth/realAuthRepository.ts').includes("status IN ('active','pending')"));
+assert.ok(read('server/auth/realAuthRepository.ts').includes('AND (($2=0 AND sign_count=0) OR $2>sign_count)'));
+console.log('✓ active admin MFA sessions, transactional recovery replacement and monotonic passkey counter contracts');
