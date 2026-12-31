@@ -3,6 +3,10 @@
 Atualização inicial: 2026-12-28. Base preservada: `da739c72c18c3a2e69b88c1672d08f93d3c2caad`.
 Objetivo: infraestrutura própria self-hosted em VPS, sem contratar serviços de banco/storage por aplicativo. Nenhum deploy, compra, exclusão ou migração de dados reais nesta rodada.
 
+## Novo ciclo de evolução — E01 a E11 (31/12/2026)
+
+[Plano mestre, dossiê técnico e matriz de 411 funcionalidades](BrisaBase_Cloud_Roadmap_GitHub.md). Documento de referência para o novo ciclo, baseado no SHA certificado `c36ca0c24c79d420c6beb09d5e3266fa366a662a`. A Fase 09 teve aceite técnico registrado no [PR #68](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68#issuecomment-8260844200); seis workflows verdes. O aceite é do SHA de referência, não deste novo commit documental. As fases operacionais 10 e 11 permanecem adiadas. E01 ainda exige auditoria individual e perfil independente; a publicação deste documento não conclui E01. Android primeiro, sem FCM/APNs/Supabase obrigatórios, sem novas contratações. O histórico abaixo é preservado; estados antigos devem ser reconciliados com as evidências de aceite por fase. Governança da main e operação real continuam pendentes.
+
 ## Regra de conclusão
 
 Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com SHA e links de evidência registrados. Código implementado, PR aberto ou testes antigos não significam conclusão. Não avançar com migração real antes das fases 1–10 aprovadas. Proteger main e manter rollback. Não ativar cobrança ou serviços externos sem aprovação expressa. Testes em dados sintéticos, com orçamento e cotas verificados.
@@ -17,7 +21,7 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 | 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
 | 07 Segurança e backup | HOMOLOGAÇÃO TÉCNICA APROVADA (598f372c; validação operacional pendente) | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
 | 08 Console | HOMOLOGAÇÃO TÉCNICA APROVADA (7713a3a2; limites documentados) | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
-| 09 Certificação integrada | CANDIDATO EM HOMOLOGAÇÃO | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
+| 09 Certificação integrada | HOMOLOGAÇÃO TÉCNICA APROVADA (c36ca0c2; operação e governança pendentes) | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
 | 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
 | 11 Migração de aplicativos | DEPENDE DA FASE 10 | Piloto de baixo risco, reconciliação, rollback, migração gradual e Diga Aí por último |
 
