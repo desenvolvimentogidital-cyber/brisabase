@@ -93,7 +93,7 @@ export function generateTotpCode(secret: string, timeStepWindow = 0): string {
  * Verify TOTP code allowing ±1 time window drift (30s before/after)
  */
 export function verifyTotpCode(secret: string, code: string): boolean {
-  if (!code || code.length !== 6) return false;
+  if (typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) return false;
 
   for (const window of [0, -1, 1]) {
     const validCode = generateTotpCode(secret, window);

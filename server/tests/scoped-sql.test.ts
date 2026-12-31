@@ -93,3 +93,18 @@ assert.throws(() => assertScopedSqlInput('a'.repeat(262145)), /input format/);
 assert.throws(() => assertScopedSqlInput(String.fromCharCode(0)), /input format/);
 assert.throws(() => assertScopedSqlInput(String.fromCharCode(92)), /input format/);
 assert.throws(() => validateScopedFunctionBody('BEGIN RETURN '+String.fromCharCode(92)+'; END;'), /input format/);
+
+// Quoted identifiers cannot bypass protected-name checks, but ordinary names keep their spelling.
+assert.equal(prepareScopedSql('SELECT "t"."title" FROM "notes" "t"').sql,'SELECT "t"."title" FROM "notes" "t"');
+assert.equal(prepareScopedSql("SELECT 'a \"quoted\" value'").kind,'read');
+expectReject('SELECT "pg_read_file"(\'/fixture\')', /not permitted|protected/i);
+expectReject('SELECT "set_config"(\'brisabase.project_schema\',\'other\',true)', /not permitted|protected/i);
+expectReject('SELECT * FROM "pg_catalog"."pg_roles"', /protected/i);
+expectReject('SELECT * FROM "pg_temp"."notes"', /protected/i);
+expectReject('SELECT \'public.notes\'::"regclass"', /registry casts/i);
+expectReject('SELECT * FROM "not a simple identifier"', /simple quoted identifiers/i);
+expectReject('SELECT $1', /bind placeholders/i);
+expectReject('CREATE TABLE copied AS VALUES (1)', /CREATE TABLE AS\/LIKE/i);
+expectReject('CREATE TABLE copied AS WITH q AS (SELECT 1) SELECT * FROM q', /CREATE TABLE AS\/LIKE/i);
+assert.throws(()=>validateScopedFunctionBody('BEGIN PERFORM "set_config"(\'x\',\'y\',true); RETURN NEW; END;'),/protected|not permitted/i);
+assert.throws(()=>validateScopedFunctionBody('BEGIN RETURN $$fixture$$; END;'),/Dollar-quoted/i);

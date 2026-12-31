@@ -1,3 +1,4 @@
+import { verifyTotpCode, generateTotpSecret, generateTotpCode } from '../auth/mfa';
 import { RealtimePermissionEngine } from '../realtime/authorization';
 import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
 import { assertAccessToken, signJwt, verifyJwt, type JwtPayload } from '../auth/jwt';
@@ -262,3 +263,8 @@ const sanitizedRealtime=RealtimePermissionEngine.sanitizeRecord(hostileRealtime)
 assert.deepEqual(JSON.parse(JSON.stringify(sanitizedRealtime)),{safe:'value',nested:{visible:1},items:[[{public:true}]]});
 assert.equal(Object.getPrototypeOf(sanitizedRealtime),null);
 assert.equal(({} as any).polluted,undefined);
+
+const totpFixture=generateTotpSecret().secret;
+assert.equal(verifyTotpCode(totpFixture,'éééééé'),false);
+assert.equal(verifyTotpCode(totpFixture,'１２３４５６'),false);
+assert.equal(verifyTotpCode(totpFixture,generateTotpCode(totpFixture)),true);

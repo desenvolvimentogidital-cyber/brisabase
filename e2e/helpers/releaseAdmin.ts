@@ -1,12 +1,17 @@
-import { mkdir, open, rm, writeFile, rename } from 'node:fs/promises';
+import { lstat, open, rm, writeFile, rename } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 
 const DEFAULT_API_URL = process.env.ADMIN_UI_URL || 'http://localhost:3000';
 const RUN_ID = String(process.env.GITHUB_RUN_ID || process.env.ADMIN_SMOKE_RUN_ID || 'local').replace(/[^a-zA-Z0-9_-]/g, '-');
-const SESSION_FILE = process.env.BRISABASE_E2E_SESSION_FILE || path.join(os.tmpdir(), `brisabase-release-session-${RUN_ID}.json`);
+async function sessionFile():Promise<string>{
+  const directory=process.env.BRISABASE_E2E_SESSION_DIR;
+  if(!directory||!path.isAbsolute(directory))throw new Error('Release test private directory must be initialized by global setup.');
+  const st=await lstat(directory);
+  if(!st.isDirectory()||st.isSymbolicLink()||(process.platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid?.())))throw new Error('Invalid release test private directory.');
+  return path.join(directory,'session.json');
+}
 
 export const RELEASE_ADMIN_EMAIL = process.env.ADMIN_SMOKE_EMAIL || `release-admin-${RUN_ID}@brisabase.local`;
 export const RELEASE_ADMIN_PASSWORD = process.env.ADMIN_SMOKE_PASSWORD || 'SuperSecretSmokePassword123!';
@@ -47,7 +52,7 @@ function validCache(cache:ReleaseCache,apiUrl:string):boolean{
   return Boolean(cache && cache.apiUrl===apiUrl && typeof cache.session?.access_token==='string' && cache.session.access_token.length<=32768 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cache.session.access_token) && cache.session.user && typeof cache.session.user==='object' && !Array.isArray(cache.session.user) && (!cache.scope || [cache.scope.organizationId,cache.scope.projectId,cache.scope.environmentId].every(v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(v))));
 }
 async function readPrivateCache():Promise<ReleaseCache>{
-  const fd=await open(SESSION_FILE,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+  const fd=await open(await sessionFile(),constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
   try{
     const st=await fd.stat();
     if(!st.isFile()||st.size>CACHE_LIMIT||(process.platform!=='win32'&&((st.mode&0o077)!==0||st.uid!==process.getuid?.())))throw new Error('Invalid private release session cache.');
@@ -90,16 +95,16 @@ async function writeCache(cache: ReleaseCache): Promise<void> {
   if(!validCache(cache,cache.apiUrl))throw new Error('Invalid release session or scope.');
   const data=JSON.stringify(cache)+'\n';
   if(Buffer.byteLength(data)>CACHE_LIMIT)throw new Error('Release session cache exceeds limit.');
-  await mkdir(path.dirname(SESSION_FILE), { recursive: true });
-  const temporary=SESSION_FILE+'.'+randomUUID()+'.tmp';
-  try { await writeFile(temporary,data,{encoding:'utf8',mode:0o600,flag:'wx'}); await rename(temporary,SESSION_FILE); }
+  const target=await sessionFile();
+  const temporary=target+'.'+randomUUID()+'.tmp';
+  try { await writeFile(temporary,data,{encoding:'utf8',mode:0o600,flag:'wx'}); await rename(temporary,target); }
   finally { await rm(temporary,{force:true}); }
   memoryCache = cache;
 }
 
 export async function resetReleaseAdminCache(): Promise<void> {
   memoryCache = null;
-  await rm(SESSION_FILE, { force: true });
+  if(process.env.BRISABASE_E2E_SESSION_DIR)await rm(await sessionFile(), { force: true });
 }
 
 export async function ensureReleaseAdmin(apiUrl = DEFAULT_API_URL): Promise<ReleaseAdminSession> {

@@ -30,7 +30,21 @@ async function config(required = true) {
   }
   return JSON.parse(await readFile(configPath, 'utf8'));
 }
-async function session() { return (await exists(sessionPath)) ? JSON.parse(await readFile(sessionPath, 'utf8')) : {}; }
+async function session() {
+  let handle;
+  try { handle=await open(sessionPath,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0)); }
+  catch(error){if(error.code==='ENOENT')return {};throw error;}
+  try {
+    const info=await handle.stat(),limit=65536;
+    if(!info.isFile()||info.size>limit||(process.platform!=='win32'&&((info.mode&0o077)!==0||info.uid!==process.getuid?.())))throw new Error('Session file must be private and bounded. Log in again to replace it.');
+    const bytes=Buffer.alloc(limit+1);let size=0;
+    while(size<bytes.length){const part=await handle.read(bytes,size,bytes.length-size,null);if(!part.bytesRead)break;size+=part.bytesRead;}
+    if(size!==info.size||size>limit)throw new Error('Session file changed during read.');
+    const value=JSON.parse(bytes.subarray(0,size).toString('utf8'));
+    if(!value||typeof value.token!=='string'||value.token.length>32768||typeof value.origin!=='string')throw new Error('Invalid saved session. Log in again.');
+    return value;
+  } finally {await handle.close();}
+}
 function apiOrigin(cfg) {
   const endpoint=new URL(process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000');
   const local=['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname);
@@ -294,7 +308,7 @@ async function command(args) {
   if (group === 'login') {
     const token = action === '--token' ? rest[0] : flag(args.slice(1), '--token');
     if (!token) throw new Error('Use "brisabase login --token <jwt>"; passwords are never accepted by the CLI.');
-    await mkdir(path.dirname(sessionPath), { recursive: true });
+    await mkdir(path.dirname(sessionPath), { recursive: true, mode:0o700 });
     const origin=apiOrigin(await config(false));
     const temporary=sessionPath+'.'+randomUUID()+'.tmp';
     try { await writeFile(temporary, JSON.stringify({ token, origin, updatedAt: new Date().toISOString() }), { mode: 0o600, flag:'wx' }); await rename(temporary,sessionPath); } finally { await rm(temporary,{force:true}); }
