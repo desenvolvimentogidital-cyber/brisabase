@@ -75,7 +75,14 @@ for (const spec of ['admin-ui-smoke.spec.ts', 'public-auth-smoke.spec.ts', 'user
 assert.match(playwright, /trace: 'retain-on-failure'/, 'Failed browser tests must retain a trace.');
 assert.match(playwright, /video: 'retain-on-failure'/, 'Failed browser tests must retain video evidence.');
 assert.match(read('e2e/global-setup.ts'), /resetReleaseAdminCache/, 'Each browser run must discard stale release credentials.');
-assert.match(read('e2e/helpers/releaseAdmin.ts'), /SESSION_FILE/, 'Browser workers must reuse the isolated release session without repeated logins.');
+const releaseHelper = read('e2e/helpers/releaseAdmin.ts');
+const releaseSetup = read('e2e/global-setup.ts');
+assert.ok(releaseSetup.includes("mkdtemp(join(tmpdir(),'brisabase-release-'))"), 'Each browser run must create a private temporary directory.');
+assert.ok(releaseSetup.includes('process.env.BRISABASE_E2E_SESSION_DIR=directory'), 'Browser workers must inherit the same per-run session directory.');
+assert.ok(releaseHelper.includes('process.env.BRISABASE_E2E_SESSION_DIR') && releaseHelper.includes("path.join(directory,'session.json')"), 'Workers must reuse one session file inside the isolated directory.');
+assert.ok(releaseHelper.includes('await readPrivateCache()') && releaseHelper.includes('await writeCache({ apiUrl, session, scope })'), 'Workers must read the shared session and scope.');
+assert.ok(releaseHelper.includes('constants.O_NOFOLLOW') && releaseHelper.includes("flag:'wx'"), 'Shared cache must refuse symlinks and create private files exclusively.');
+assert.ok(releaseSetup.includes('return cleanup;') && releaseSetup.includes('await rm(directory,{recursive:true,force:true})'), 'Private fixture directory must be cleaned after the run.');
 
 assert.match(read('SECURITY.md'), /security\/advisories\/new/);
 assert.match(read('public/.well-known/security.txt'), /^Contact: https:\/\//m);

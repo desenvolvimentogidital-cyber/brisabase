@@ -1,7 +1,7 @@
 import { postgres } from './postgres';
 import { realProjectDatabase } from './realProjectDatabase';
 import { ColumnDef, TableDef } from './projectDatabase';
-import { prepareScopedSql, assertScopedSqlInput } from './scopedSql';
+import { prepareScopedSql, scopedColumnDefault } from './scopedSql';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
 
@@ -31,11 +31,7 @@ function quote(name: string): string {
 }
 
 function safeDefault(value?: string | null): string | null {
-  if (value === undefined || value === null || value.trim() === '') return null;
-  assertScopedSqlInput(value);
-  const normalized = value.trim();
-  if (/^(?:now\(\)|current_timestamp|gen_random_uuid\(\)|true|false|null|-?\d+(?:\.\d+)?|'(?:''|[^'])*')$/i.test(normalized)) return normalized;
-  throw new Error('Unsupported column default expression. Use a literal, now(), current_timestamp, or gen_random_uuid().');
+  return scopedColumnDefault(value);
 }
 
 function assertColumnType(type: ColumnDef['type']): string {

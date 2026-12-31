@@ -102,6 +102,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     if (!project || !await validScope(project.organization_id, requestedProject, requestedEnvironment)) { res.status(400).json({ error: { code: 'INVALID_FUNCTION_SCOPE', message: 'Function scope is invalid.' } }); return; }
     organizationId = project.organization_id; projectId = requestedProject; environmentId = requestedEnvironment;
   }
+  if ((req.headers['x-project-id']!==undefined&&req.headers['x-project-id']!==projectId)||(req.headers['x-environment-id']!==undefined&&req.headers['x-environment-id']!==environmentId)||(req.headers['x-organization-id']!==undefined&&req.headers['x-organization-id']!==organizationId)) { res.status(401).json({error:{code:'INVALID_FUNCTION_SCOPE',message:'Requested function scope does not match the credential.'}}); return; }
   res.setHeader('X-Request-ID', requestId);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   req.functionContext = { organizationId, projectId, environmentId, userId, role, sessionId, claims, requestId, ip: req.ip, userAgent: req.headers['user-agent'] };

@@ -114,6 +114,52 @@ function assertCommonSafety(scrubbed: string): void {
   assertNoQualifiedExternalRelations(scrubbed);
 }
 
+// Only a top-level AS can introduce CREATE TABLE AS. Nested generated
+// column expressions may contain AS; LIKE remains forbidden in table DDL.
+// Token scanning is linear in the bounded input, including long whitespace.
+function hasTableCopyClause(statement:string):boolean {
+  let depth=0;
+  for(const match of statement.matchAll(/[A-Za-z_][A-Za-z0-9_]*|[()]/g)){
+    const token=match[0];
+    if(token==='('){depth++;continue;}
+    if(token===')'){depth=Math.max(0,depth-1);continue;}
+    const word=token.toUpperCase();
+    if(word==='LIKE'||(word==='AS'&&depth===0))return true;
+  }
+  return false;
+}
+
+/** Reconstruct allowed visual column defaults; never pass through arbitrary expressions. */
+export function scopedColumnDefault(value:unknown):string|null {
+  if(value===undefined||value===null)return null;
+  if(typeof value!=='string')throw new Error('Unsupported column default expression.');
+  assertScopedSqlInput(value);
+  const normalized=value.trim();
+  if(!normalized)return null;
+  switch(normalized.toLowerCase()){
+    case 'now()':return 'now()';
+    case 'current_timestamp':return 'CURRENT_TIMESTAMP';
+    case 'gen_random_uuid()':return 'gen_random_uuid()';
+    case 'true':return 'TRUE';
+    case 'false':return 'FALSE';
+    case 'null':return 'NULL';
+  }
+  if(/^-?[0-9]+(?:\.[0-9]+)?$/.test(normalized))return normalized;
+  if(normalized.startsWith("'")&&normalized.endsWith("'")&&normalized.length>=2){
+    let decoded='';
+    for(let i=1;i<normalized.length-1;i++){
+      const c=normalized[i];
+      if(c==="'"){
+        if(i+1>=normalized.length-1||normalized[i+1]!=="'")throw new Error('Unsupported column default expression.');
+        i++;
+      }
+      decoded+=c;
+    }
+    return "'"+decoded.replaceAll("'","''")+"'";
+  }
+  throw new Error('Unsupported column default expression. Use a literal, now(), current_timestamp, or gen_random_uuid().');
+}
+
 export function prepareScopedSql(sql: string): ScopedSqlStatement {
   const normalized = normalizeSingleStatement(sql);
   const statement = normalized.scrubbed.trim();
@@ -134,7 +180,7 @@ export function prepareScopedSql(sql: string): ScopedSqlStatement {
   if (/^(?:INSERT\s+INTO|UPDATE\b|DELETE\s+FROM)\b/i.test(statement)) {
     return { sql: normalized.sql, kind: 'write', readOnly: false };
   }
-  if (/^CREATE\s+TABLE\b/i.test(statement) && /\b(?:AS\s*\(?\s*(?:SELECT|VALUES|TABLE|WITH)|LIKE)\b/i.test(statement)) {
+  if (/^CREATE\s+TABLE\b/i.test(statement) && hasTableCopyClause(statement)) {
     throw new Error('CREATE TABLE AS/LIKE is not accepted in the scoped Database Editor. Create explicit columns instead.');
   }
   if (/^(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?|CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX)\b/i.test(statement)) {

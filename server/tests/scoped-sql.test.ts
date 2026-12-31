@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput } from '../db/scopedSql';
+import { prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput, scopedColumnDefault } from '../db/scopedSql';
 
 function expectReject(sql: string, pattern: RegExp): void {
   assert.throws(() => prepareScopedSql(sql), pattern);
@@ -108,3 +108,15 @@ expectReject('CREATE TABLE copied AS VALUES (1)', /CREATE TABLE AS\/LIKE/i);
 expectReject('CREATE TABLE copied AS WITH q AS (SELECT 1) SELECT * FROM q', /CREATE TABLE AS\/LIKE/i);
 assert.throws(()=>validateScopedFunctionBody('BEGIN PERFORM "set_config"(\'x\',\'y\',true); RETURN NEW; END;'),/protected|not permitted/i);
 assert.throws(()=>validateScopedFunctionBody('BEGIN RETURN $$fixture$$; END;'),/Dollar-quoted/i);
+
+expectReject('CREATE TABLE copied AS ((SELECT 1))',/CREATE TABLE AS\/LIKE/i);
+expectReject('CREATE TABLE copied AS'+' '.repeat(100000)+'(',/CREATE TABLE AS\/LIKE/i);
+assert.equal(prepareScopedSql('CREATE TABLE notes (id integer, doubled integer GENERATED ALWAYS AS (id * 2) STORED)').kind,'ddl');
+assert.equal(scopedColumnDefault("  'it''s safe' ")," 'it''s safe'".trim());
+assert.equal(scopedColumnDefault(' TrUe '),'TRUE');
+assert.equal(scopedColumnDefault(' -123.45 '),'-123.45');
+assert.equal(scopedColumnDefault('NOW()'),'now()');
+assert.equal(scopedColumnDefault(''),null);
+assert.throws(()=>scopedColumnDefault("'broken' extra 'value'"),/Unsupported column default/);
+assert.throws(()=>scopedColumnDefault({}),/Unsupported column default/);
+assert.throws(()=>scopedColumnDefault("nextval('x')"),/Unsupported column default/);
