@@ -36,10 +36,28 @@ async function run(): Promise<void> {
   await json('/api/storage/buckets', 201, 'POST', { name: bucket, versioningEnabled: false }, control);
   await expect(await fetch(`${base}/api/storage/buckets/${bucket}/upload`, { method: 'POST', headers: { ...control, 'content-type': 'text/plain', 'x-storage-path': objectPath }, body: expectedBytes }), 201, 'upload restore proof');
 
+  // Invalid requests must not silently expand into a full snapshot/restore.
+  const before=await json('/api/backups',200,'GET',undefined,control);
+  for(const input of [{type:'invalid'},{components:[]},{components:'database'},{components:['unknown']}])await json('/api/backups',400,'POST',input,control);
+  assert.deepEqual((await json('/api/backups',200,'GET',undefined,control)).map((x:any)=>x.id),before.map((x:any)=>x.id));
+  const retention=await json('/api/backups/retention',200,'GET',undefined,control);
+  for(const input of [{maxBackups:0},{maxAgeDays:1.5},{maxBackups:2147483648},{extra:true}])await json('/api/backups/retention',400,'PATCH',input,control);
+  assert.deepEqual(await json('/api/backups/retention',200,'GET',undefined,control),retention);
+  for(const input of [{type:'invalid',expression:'daily'},{expression:123},{expression:'daily',components:[]}])await json('/api/backups/schedules',400,'POST',input,control);
+  const schedule=await json('/api/backups/schedules',201,'POST',{expression:'daily',type:'full',components:['security']},control);
+  try {
+    await json('/api/backups/schedules/'+schedule.id,400,'PATCH',{enabled:'false'},control);
+    const paused=await json('/api/backups/schedules/'+schedule.id,200,'PATCH',{enabled:false},control);
+    assert.equal(paused.enabled,false);
+    const stored=(await json('/api/backups/schedules',200,'GET',undefined,control)).find((x:any)=>x.id===schedule.id);
+    assert.equal(stored.enabled,false);
+  }finally{await json('/api/backups/schedules/'+schedule.id,204,'DELETE',undefined,control);}
   const backup = await json('/api/backups', 201, 'POST', { type: 'full', components: ['database', 'storage', 'security'] }, control);
   assert.deepEqual(backup.components, ['database', 'storage', 'security']);
   const verified = await json(`/api/backups/${backup.id}/verify`, 200, 'GET', undefined, control);
   assert.equal(verified.valid, true);
+  await json('/api/backups/'+backup.id+'/preview?components=unknown',400,'GET',undefined,control);
+  console.log('Backup inputs: invalid types, components, retention and schedule rejected; valid schedule pause/delete and verification passed.');
 
   await json(`/api/database/tables/${table}?confirm=${encodeURIComponent(table)}`, 200, 'DELETE', undefined, control);
   await expect(await fetch(`${base}/api/storage/buckets/${bucket}/objects/${objectPath}?soft=false`, { method: 'DELETE', headers: control }), 200, 'purge restore proof');

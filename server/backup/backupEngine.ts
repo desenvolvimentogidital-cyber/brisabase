@@ -35,12 +35,27 @@ const REAL_COMPONENTS: BackupComponent[] = ['database', 'storage', 'security'];
 const DEFAULT_RETENTION: BackupRetentionPolicy = { maxBackups: 30, maxAgeDays: 30 };
 function scopeKey(ctx: Pick<BackupContext, 'organizationId' | 'projectId' | 'environmentId'>): string { return `${ctx.organizationId}:${ctx.projectId}:${ctx.environmentId}`; }
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)); }
+function checkedBackupType(value:unknown):BackupType {
+  if(value===undefined)return 'full';
+  if(value!=='full'&&value!=='incremental'&&value!=='differential')throw new Error('Invalid backup type.');
+  return value;
+}
+function checkedComponents(value:unknown,supported:BackupComponent[]):BackupComponent[]{
+  if(value===undefined)return [...supported];
+  if(!Array.isArray(value)||value.length===0||value.length>ALL_COMPONENTS.length||value.some(item=>!supported.includes(item)))throw new Error('Invalid or unsupported backup components.');
+  return Array.from(new Set(value));
+}
+function checkedScheduleExpression(value:unknown):string{
+  if(typeof value!=='string'||!value.trim()||value.length>128)throw new Error('Invalid backup schedule expression.');
+  return value.trim();
+}
 
 export class BackupEngine {
   private records = new Map<string, BackupRecord>();
   private retention = new Map<string, BackupRetentionPolicy>();
   private schedules = new Map<string, BackupSchedule>();
   private timer: NodeJS.Timeout | null = null;
+  private schedulerRunning = false;
   private readonly operationLock = new BackupOperationLock(config.testMode ? undefined : (sql, values) => postgres.query(sql, values));
   private root = process.env.BACKUP_LOCAL_DIR || path.join(process.cwd(), 'server', 'backup', 'data');
   private readonly artifactStore = new S3StorageAdapter({
@@ -358,12 +373,9 @@ export class BackupEngine {
 
   private async createBackupLocked(ctx: BackupContext, input: { type?: BackupType; components?: BackupComponent[] }): Promise<BackupRecord> {
     await this.hydrate();
-    const requestedType = input.type || 'full';
+    const requestedType = checkedBackupType(input.type);
     const supported = config.testMode ? ALL_COMPONENTS : REAL_COMPONENTS;
-    const requested = input.components?.length ? Array.from(new Set(input.components)) : supported;
-    const unsupported = requested.filter((component) => !supported.includes(component));
-    if (unsupported.length) throw new Error(`Unsupported backup components in the real runtime: ${unsupported.join(', ')}.`);
-    const components = requested;
+    const components = checkedComponents(input.components,supported);
     const current = await this.capture(ctx, components);
     const scoped = await this.listBackupsAsync(ctx);
     const eligible = scoped.filter(record => record.status === 'completed' && record.integrity !== 'failed' && record.components.length === components.length && components.every(component => record.components.includes(component)));
@@ -492,9 +504,7 @@ export class BackupEngine {
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
     const payload = await this.payload(id, ctx);
     const available = Object.keys(payload.components) as BackupComponent[];
-    const components = options.components?.length
-      ? options.components.filter((component) => available.includes(component))
-      : available;
+    const components = checkedComponents(options.components,available);
     const impact: Record<string, unknown> = {};
     if (components.includes('database')) {
       const db = payload.components.database as { schema: string } | undefined;
@@ -512,10 +522,11 @@ export class BackupEngine {
 
   public async restoreBackup(ctx: BackupContext, id: string, options: RestoreOptions = {}): Promise<RestorePreview> {
     this.assertManage(ctx);
-    if (options.dryRun) return this.previewRestore(ctx, id, options);
+    if (options.dryRun === true) return this.previewRestore(ctx, id, options);
+    if (options.dryRun !== undefined && typeof options.dryRun !== 'boolean') throw new Error('Invalid dryRun flag.');
     // Restore requires explicit confirmation to prevent accidental overwrites.
     // Test mode is exempt because tests explicitly exercise restore flows.
-    if (!config.testMode && !options.confirm) throw new Error('Restore requires explicit confirmation. Set confirm=true to proceed.');
+    if (!config.testMode && options.confirm !== true) throw new Error('Restore requires explicit confirmation. Set confirm=true to proceed.');
     return this.operationLock.run(ctx, 'restore', async () => {
       const preview = await this.previewRestore(ctx, id, options);
       const record = await this.getRecord(id);
@@ -588,10 +599,11 @@ export class BackupEngine {
   public getRetention(ctx: BackupContext): BackupRetentionPolicy { return { ...(this.retention.get(scopeKey(ctx)) || DEFAULT_RETENTION) }; }
   public async setRetention(ctx: BackupContext, policy: Partial<BackupRetentionPolicy>): Promise<BackupRetentionPolicy> {
     this.assertManage(ctx);
+    if(!policy||typeof policy!=='object'||Array.isArray(policy)||Object.keys(policy).some(key=>!['maxBackups','maxAgeDays'].includes(key)))throw new Error('Invalid backup retention policy.');
     const next = { ...this.getRetention(ctx), ...policy };
-    if (!Number.isInteger(next.maxBackups) || next.maxBackups < 1 || !Number.isInteger(next.maxAgeDays) || next.maxAgeDays < 1) throw new Error('Invalid backup retention policy.');
-    this.retention.set(scopeKey(ctx), next);
+    if (!Number.isSafeInteger(next.maxBackups) || next.maxBackups < 1 || next.maxBackups > 100000 || !Number.isSafeInteger(next.maxAgeDays) || next.maxAgeDays < 1 || next.maxAgeDays > 36500) throw new Error('Invalid backup retention policy.');
     if (!config.testMode) await postgres.execute('INSERT INTO backup_retention_policies(project_id,environment_id,max_backups,max_age_days,updated_at) VALUES($1,$2,$3,$4,now()) ON CONFLICT(project_id,environment_id) DO UPDATE SET max_backups=EXCLUDED.max_backups,max_age_days=EXCLUDED.max_age_days,updated_at=now()', [ctx.projectId,ctx.environmentId,next.maxBackups,next.maxAgeDays]);
+    this.retention.set(scopeKey(ctx), next);
     await this.enforceRetention(ctx);
     return next;
   }
@@ -614,46 +626,53 @@ export class BackupEngine {
   }
   public async createSchedule(ctx: BackupContext, input: { expression: string; type?: BackupType; components?: BackupComponent[] }): Promise<BackupSchedule> {
     this.assertManage(ctx);
-    if (!input.expression?.trim()) throw new Error('Backup schedule expression is required.');
-    this.validateScheduleExpression(String(input.expression).trim());
+    const expression=checkedScheduleExpression(input.expression);
+    this.validateScheduleExpression(expression);
     const schedule: BackupSchedule = {
       id: `bks_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
       organizationId: ctx.organizationId, projectId: ctx.projectId, environmentId: ctx.environmentId,
-      type: input.type || 'full', expression: input.expression.trim(), enabled: true,
-      components: input.components?.length ? input.components : (config.testMode ? ALL_COMPONENTS : REAL_COMPONENTS),
+      type: checkedBackupType(input.type), expression, enabled: true,
+      components: checkedComponents(input.components,config.testMode ? ALL_COMPONENTS : REAL_COMPONENTS),
       createdAt: new Date().toISOString(),
     };
-    const unsupported = schedule.components.filter((component) => !(config.testMode ? ALL_COMPONENTS : REAL_COMPONENTS).includes(component));
-    if (unsupported.length) throw new Error(`Unsupported scheduled backup components: ${unsupported.join(', ')}.`);
-    this.schedules.set(schedule.id, schedule);
+
     if (!config.testMode) await postgres.execute('INSERT INTO backup_schedules(id,organization_id,project_id,environment_id,type,expression,enabled,components,last_run_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULL,$9)', [schedule.id,schedule.organizationId,schedule.projectId,schedule.environmentId,schedule.type,schedule.expression,schedule.enabled,JSON.stringify(schedule.components),schedule.createdAt]);
+    this.schedules.set(schedule.id,schedule);
     return clone(schedule);
   }
   public listSchedules(ctx: BackupContext): BackupSchedule[] { return Array.from(this.schedules.values()).filter((item) => scopeKey(item) === scopeKey(ctx)).map(clone); }
   public async updateSchedule(ctx: BackupContext, id: string, patch: { enabled?: boolean; expression?: string }): Promise<BackupSchedule> {
     this.assertManage(ctx); await this.hydrate(); const current=this.schedules.get(id); if(!current||scopeKey(current)!==scopeKey(ctx)) throw new Error('Backup schedule not found.');
-    const next={...current,...(patch.expression!==undefined?{expression:String(patch.expression).trim()}:{}),...(patch.enabled!==undefined?{enabled:Boolean(patch.enabled)}:{})};
-    if(!next.expression) throw new Error('Backup schedule expression is required.'); this.validateScheduleExpression(next.expression); this.schedules.set(id,next);
-    if(!config.testMode) await postgres.execute('UPDATE backup_schedules SET expression=$2,enabled=$3 WHERE id=$1',[id,next.expression,next.enabled]); return clone(next);
+    if(!patch||typeof patch!=='object'||Array.isArray(patch)||Object.keys(patch).some(key=>!['expression','enabled'].includes(key))||(patch.enabled!==undefined&&typeof patch.enabled!=='boolean'))throw new Error('Invalid backup schedule patch.');
+    const next={...current,...(patch.expression!==undefined?{expression:checkedScheduleExpression(patch.expression)}:{}),...(patch.enabled!==undefined?{enabled:patch.enabled}:{})};
+    this.validateScheduleExpression(next.expression);
+    if(!config.testMode) await postgres.execute('UPDATE backup_schedules SET expression=$2,enabled=$3 WHERE id=$1 AND organization_id=$4 AND project_id=$5 AND environment_id=$6',[id,next.expression,next.enabled,ctx.organizationId,ctx.projectId,ctx.environmentId]);
+    this.schedules.set(id,next);return clone(next);
   }
   public async deleteSchedule(ctx: BackupContext, id: string): Promise<boolean> {
-    this.assertManage(ctx); await this.hydrate(); const current=this.schedules.get(id); if(!current||scopeKey(current)!==scopeKey(ctx)) return false; this.schedules.delete(id); if(!config.testMode) await postgres.execute('DELETE FROM backup_schedules WHERE id=$1',[id]); return true;
+    this.assertManage(ctx); await this.hydrate(); const current=this.schedules.get(id); if(!current||scopeKey(current)!==scopeKey(ctx)) return false; if(!config.testMode) await postgres.execute('DELETE FROM backup_schedules WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND environment_id=$4',[id,ctx.organizationId,ctx.projectId,ctx.environmentId]); this.schedules.delete(id); return true;
   }
   public async runDueSchedules(now = new Date()): Promise<number> {
+    if(this.schedulerRunning)return 0;
+    this.schedulerRunning=true;
+    try {
     let ran = 0;
-    for (const schedule of this.schedules.values()) {
+    for (const schedule of Array.from(this.schedules.values())) {
+      if(this.schedules.get(schedule.id)!==schedule)continue;
       if (!schedule.enabled || !this.scheduleMatches(schedule.expression, now) || schedule.lastRunAt?.slice(0, 16) === now.toISOString().slice(0, 16)) continue;
       try {
         await this.createBackup({ organizationId: schedule.organizationId, projectId: schedule.projectId, environmentId: schedule.environmentId, role: 'service', userId: 'backup-scheduler' }, { type: schedule.type, components: schedule.components });
-        schedule.lastRunAt = now.toISOString();
-        this.schedules.set(schedule.id, schedule);
-        if (!config.testMode) await postgres.execute('UPDATE backup_schedules SET last_run_at=$2 WHERE id=$1', [schedule.id,schedule.lastRunAt]);
+        const lastRunAt=now.toISOString();
+        if (!config.testMode) await postgres.execute('UPDATE backup_schedules SET last_run_at=$2 WHERE id=$1 AND organization_id=$3 AND project_id=$4 AND environment_id=$5', [schedule.id,lastRunAt,schedule.organizationId,schedule.projectId,schedule.environmentId]);
+        const current=this.schedules.get(schedule.id);
+        if(current)this.schedules.set(schedule.id,{...current,lastRunAt});
         ran += 1;
       } catch (error) {
         logger.error('Scheduled backup failed.', { scheduleId: schedule.id, projectId: schedule.projectId, environmentId: schedule.environmentId, reason: error instanceof Error ? error.message : String(error) });
       }
     }
     return ran;
+    } finally {this.schedulerRunning=false;}
   }
   private async ensureConfiguredSchedules(): Promise<void> {
     if (!config.backup.schedule) return;

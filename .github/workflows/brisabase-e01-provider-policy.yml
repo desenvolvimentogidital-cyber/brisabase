@@ -198,6 +198,10 @@ jobs:
       - run: npm run release:manifest:verify
       - name: Qualify real S3 operations and scoped IAM
         run: bash scripts/qualify-rustfs-s3.sh
+      - name: Qualify physical PostgreSQL recovery to a timestamp on separate disposable volumes
+        env:
+          BRISABASE_DISPOSABLE_PITR_TEST: 'true'
+        run: bash scripts/qualify-e02-local-pitr.sh
       - name: Recover encrypted backup from separate disposable storage and database
         env:
           BRISABASE_DISPOSABLE_BACKUP_DRILL: 'true'

@@ -86,7 +86,17 @@ backupRouter.post('/api/backups/schedules', async (req, res) => {
 backupRouter.patch('/api/backups/schedules/:id', async (req, res) => { try { return res.json(await backupEngine.updateSchedule(context(req), req.params.id, req.body || {})); } catch (error) { return fail(res, error); } });
 backupRouter.delete('/api/backups/schedules/:id', async (req, res) => { try { return await backupEngine.deleteSchedule(context(req), req.params.id) ? res.status(204).end() : res.status(404).json({ error: { code: 'BACKUP_NOT_FOUND', message: 'Backup schedule not found.' } }); } catch (error) { return fail(res, error); } });
 backupRouter.get('/api/backups/recovery/status', async (req, res) => {
-  try { const ctx = context(req); const pitr = await neonPitrProvider.status().catch(() => ({ provider: 'neon', configured: false })); const drill = config.testMode ? null : (await postgres.query<any>("SELECT id,provider,status,started_at,completed_at FROM backup_recovery_drills ORDER BY completed_at DESC NULLS LAST,started_at DESC LIMIT 1"))[0] || null; const certification=await recoveryCertificationStatus({kind:'snapshot',scope:ctx}); return res.json({ backupEnabled: config.backup.enabled, restoreCertified: certification.certified, restoreCertificationConfigured: certification.configured, pitr, latestRecoveryDrill: drill, latestPassedRecoveryDrill: certification.latestPassedDrill }); } catch (error) { return fail(res,error); }
+  try {
+    const ctx=context(req);
+    const certification=await recoveryCertificationStatus({kind:'snapshot',scope:ctx});
+    // Tenant status must never return another tenant's drill or the global
+    // platform provider project/branch/endpoint identifiers.
+    const drill=config.testMode?null:(await postgres.query<any>(`SELECT id,provider,status,started_at,completed_at FROM backup_recovery_drills
+      WHERE provider='snapshot' AND evidence->>'kind'='snapshot'
+      AND evidence->'scope'->>'organizationId'=$1 AND evidence->'scope'->>'projectId'=$2 AND evidence->'scope'->>'environmentId'=$3
+      ORDER BY started_at DESC,id DESC LIMIT 1`,[ctx.organizationId,ctx.projectId,ctx.environmentId]))[0]||null;
+    return res.json({backupEnabled:config.backup.enabled,restoreCertified:certification.certified,restoreCertificationConfigured:certification.configured,pitr:{provider:'neon',configured:neonPitrProvider.configured()},latestRecoveryDrill:drill,latestPassedRecoveryDrill:certification.latestPassedDrill});
+  }catch(error){return fail(res,error);}
 });
 backupRouter.post('/api/backups/pitr', async (req, res) => {
   try { if (!await requireRestoreCertification(res, context(req))) return; return res.json(await backupEngine.restorePointInTime(context(req), req.body?.timestamp, req.body?.options || {})); } catch (error) { return fail(res, error); }
