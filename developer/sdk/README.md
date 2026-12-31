@@ -29,3 +29,7 @@ await brisabase.from('tasks').insert({ title: 'Ship BrisaBase' });
 ```
 
 The client covers Auth/session refresh, PostgreSQL REST CRUD, Storage, Functions, Realtime and the GraphQL transport. It deliberately never sends a public API key together with an authenticated user JWT so RLS and Storage ownership continue to evaluate the user principal.
+
+### Segurança do cache opcional (DeveloperSdkCore)
+
+A partir da evolução E02, trocar token (inclusive logout/refresh) invalida cache; resposta ou refresh de sessão anterior em andamento é rejeitado com SDK_SESSION_CHANGED. O cache é volátil, limitado a 256 entradas, destinado apenas a GET sem opções adicionais e sem interceptores ativos. Escritas invalidam cache; operações com headers próprios, interceptores, signals ou outras opções não usam respostas compartilhadas. Remover interceptor permite cache novamente. O TTL não substitui revogação no servidor; para endpoints sensíveis use cache desativado. Não é sincronização offline. Não repetir automaticamente uma mutação só porque a resposta foi rejeitada após troca de sessão; a operação pode ter sido confirmada no servidor.

@@ -27,10 +27,15 @@ export async function runPhase12Tests() {
   globalThis.fetch = (async (_input: any, init?: RequestInit) => { requests += 1; interceptorSeen ||= Boolean((init?.headers as Record<string, string>)?.['x-client']); if (requests === 1) return new Response(JSON.stringify({ error: { message: 'expired' } }), { status: 401, headers: { 'Content-Type': 'application/json' } }); return new Response(JSON.stringify({ ok: true, call: requests }), { headers: { 'Content-Type': 'application/json' } }); }) as typeof fetch;
   try {
     const sdk = new DeveloperSdkCore({ url: 'https://sdk.test', accessToken: 'old', cache: true, refreshToken: async () => 'fresh' });
-    sdk.addInterceptor(({ init }) => ({ ...init, headers: { ...(init.headers || {}), 'x-client': 'phase12' } }));
-    const first = await sdk.request<{ ok: boolean }>('/health', { method: 'GET' }, 10_000);
-    const cached = await sdk.request<{ ok: boolean }>('/health', { method: 'GET' }, 10_000);
-    expect(first.ok && cached.ok && requests === 2 && interceptorSeen, 'SDK core must refresh tokens, support interceptors, retry safely, and cache GET responses');
+    const removeInterceptor = sdk.addInterceptor(({ init }) => ({ ...init, headers: { ...(init.headers || {}), 'x-client': 'phase12' } }));
+    const read = () => sdk.request<{ ok: boolean; call: number }>('/health', { method: 'GET' }, 10_000);
+    const first = await read();
+    const uncached = await read();
+    expect(first.ok && first.call === 2 && uncached.ok && uncached.call === 3 && Number(requests) === 3 && interceptorSeen, 'SDK refresh and interceptors must work without sharing cached interceptor responses');
+    removeInterceptor();
+    const fresh = await read();
+    const cached = await read();
+    expect(fresh.ok && fresh.call === 4 && cached.call === 4 && Number(requests) === 4, 'SDK must cache ordinary GET responses after removing interceptors');
   } finally { globalThis.fetch = originalFetch; }
   const generator = new SdkGenerator();
   const generatedSdks = generator.generateAll(); expect(generatedSdks.length === 19 && generatedSdks.filter((item) => item.maturity === 'official').length === 2 && generator.official().length === 2 && generatedSdks.every((item) => item.source.length > 0), 'SDK generator must distinguish the official @brisabase/js targets from preview language generators');

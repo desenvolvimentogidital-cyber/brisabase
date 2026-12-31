@@ -115,6 +115,29 @@ export class RealAuthRepository {
     const session = { ...input, id: id('sess') };
     return (await postgres.query<RealAuthSession>('INSERT INTO auth_sessions(id,user_id,project_id,environment_id,expires_at,ip_address,user_agent,device_name,auth_method,mfa_verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [session.id,session.user_id,session.project_id,session.environment_id,session.expires_at,session.ip_address || null,session.user_agent || null,session.device_name || null,session.auth_method || 'password',session.mfa_verified_at || null]))[0];
   }
+  /** Serialize ordinary session issuance with MFA issuance using the same user row.
+   * Trimming and both credential records are atomic; failed inserts roll back.
+   * This does not replace proof verification or change refresh reuse semantics.
+   */
+  public async createBoundedSession(input:{userId:string;projectId:string;environmentId:string;expiresAt:string;refreshExpiresAt:string;refreshHash:string;keepSessions:number;ip?:string;userAgent?:string;deviceName:string;method:string;mfaVerifiedAt?:string}):Promise<{user:RealAuthUser;session:RealAuthSession}|null>{
+    return postgres.transaction(async client=>{
+      const {userId,projectId,environmentId}=input;
+      if(!await this.lockMfaActor(client,userId,projectId,environmentId))return null;
+      const user=(await client.query<RealAuthUser>("SELECT * FROM auth_users WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active'",[userId,projectId,environmentId])).rows[0];
+      if(!user)return null;
+      await this.trimSessionsForIssue(client,userId,projectId,environmentId,input.keepSessions);
+      const session=(await client.query<RealAuthSession>('INSERT INTO auth_sessions(id,user_id,project_id,environment_id,expires_at,ip_address,user_agent,device_name,auth_method,mfa_verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',[id('sess'),userId,projectId,environmentId,input.expiresAt,input.ip||null,input.userAgent||null,input.deviceName,input.method,input.mfaVerifiedAt||null])).rows[0];
+      await client.query('INSERT INTO auth_refresh_tokens(id,session_id,user_id,project_id,environment_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id('rt'),session.id,userId,projectId,environmentId,input.refreshHash,'fam_'+crypto.randomUUID(),input.refreshExpiresAt]);
+      return {user,session};
+    });
+  }
+  private async trimSessionsForIssue(client:PoolClient,userId:string,projectId:string,environmentId:string,keep:number):Promise<void>{
+    const current=(await client.query<{maximum_sessions:number}>('SELECT maximum_sessions FROM auth_settings WHERE project_id=$1 AND environment_id=$2 FOR SHARE',[projectId,environmentId])).rows[0];
+    if(!current||!Number.isSafeInteger(current.maximum_sessions)||current.maximum_sessions<1||current.maximum_sessions>100)throw new Error('Invalid session limit.');
+    if(!Number.isSafeInteger(keep))throw new Error('Invalid session limit.');
+    const allowed=Math.max(0,Math.min(keep,current.maximum_sessions-1));
+    await client.query(`WITH victims AS (SELECT id FROM auth_sessions WHERE user_id=$1 AND project_id=$2 AND environment_id=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp() ORDER BY created_at DESC,id DESC OFFSET $4) UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE id IN (SELECT id FROM victims) RETURNING id`,[userId,projectId,environmentId,allowed]);
+  }
   public async findSession(sessionId: string): Promise<RealAuthSession | null> { return (await postgres.query<RealAuthSession>('SELECT * FROM auth_sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at > now()', [sessionId]))[0] || null; }
   public async touchSession(sessionId: string): Promise<void> { await postgres.execute('UPDATE auth_sessions SET last_seen_at=now(),updated_at=now() WHERE id=$1 AND revoked_at IS NULL', [sessionId]); }
   public async revokeSession(sessionId: string): Promise<boolean> { return (await postgres.query<{ id: string }>('UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING id', [sessionId])).length > 0; }
@@ -216,7 +239,7 @@ export class RealAuthRepository {
       const user=(await client.query<RealAuthUser>("UPDATE auth_users SET last_sign_in_at=now(),updated_at=now() WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active' RETURNING id,project_id,environment_id,email,email_verified,display_name,avatar_url,phone,phone_verified,role,status,provider,is_anonymous,user_metadata,app_metadata,custom_claims,created_at,updated_at,last_sign_in_at",[userId,projectId,environmentId])).rows[0];
       if(!user)throw new Error('MFA identity changed.');
       await client.query('UPDATE auth_mfa_factors SET last_used_at=now() WHERE id=$1',[factorId]);
-      await client.query(`WITH victims AS (SELECT id FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC OFFSET $2) UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE id IN (SELECT id FROM victims) RETURNING id`,[userId,Math.max(0,input.keepSessions)]);
+      await this.trimSessionsForIssue(client,userId,projectId,environmentId,input.keepSessions);
       const session=(await client.query<RealAuthSession>("INSERT INTO auth_sessions(id,user_id,project_id,environment_id,expires_at,ip_address,user_agent,device_name,auth_method,mfa_verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'password',now()) RETURNING *",[id('sess'),userId,projectId,environmentId,input.expiresAt,input.ip||null,input.userAgent||null,input.deviceName])).rows[0];
       await client.query('INSERT INTO auth_refresh_tokens(id,session_id,user_id,project_id,environment_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id('rt'),session.id,userId,projectId,environmentId,input.refreshHash,'fam_'+crypto.randomUUID(),input.refreshExpiresAt]);
       return {user,session};

@@ -22,3 +22,9 @@ Risco registrado na E01-M: DeveloperSdkCore indexava cache por método/path sem 
 ## Condições não negociáveis
 
 Nenhuma promoção de main, F09, implantação, serviço pago, migração de dados ou publicação. Gates E01 completos, incluindo Redis e Valkey, browser, CodeQL zero achados, RustFS/executor, permanecem no workflow da E02. Pendências de licença e de isolamento de host são bloqueios de distribuição/produção; não certificadas pela E02-A.
+
+## E02-A — resultado e E02-B — correção consolidada
+
+[Run 53046684723](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53046684723), SHA `fe770821375feddeaad6aa27c043941c71bfe50a`: policy falhou em regressão legada após os oito cenários focais SDK aprovados. Phase12 esperava duas chamadas com interceptor ativo, incompatível com a nova proteção. Jobs dependentes não executados. E02-B mantém refresh e interceptor reais e cache GET, testa separadamente bypass com interceptor (3 chamadas) e cache GET após remoção (4 chamadas totais), não restaura compartilhamento inseguro. Atualiza documentação pública do SDK.
+
+E02-B também substitui revogação/INSERT de sessão/INSERT de refresh em três operações independentes por transação única com lock no usuário ativo e escopo. A emissão comum e MFA compartilham limite de sessões, considerando o limite atual do banco e o snapshot (mais restritivo), com ordem determinística e rollback se inserção falhar. Teste real no fluxo de recuperação existente ajusta limite descartável a 2, faz 6 logins concorrentes e exige exatamente 2 sessões válidas e 4 revogadas; restaura configuração em finally. Executa no Redis e Valkey e nos gates legados que já chamam recuperação. Não resolve todos os fluxos de verificação de credenciais concorrentes, logout/refresh ou limite em outros emissores ainda não auditados. Não é aceite integral de 03-14/27-01, que continuam parciais. Nenhum requisito integralmente homologado ainda (0/102). E02-B aguardando execução.

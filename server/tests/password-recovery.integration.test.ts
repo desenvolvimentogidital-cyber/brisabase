@@ -247,6 +247,25 @@ async function main(): Promise<void> {
     }), 400, 'reject reset-token replay');
     assert.equal(replay.error?.code, 'INVALID_OR_EXPIRED_TOKEN');
 
+    // Use the isolated test project's real settings; restore the original
+    // value even if the assertion fails. Never run this against production.
+    const settingsPath=`/api/projects/${projectId}/environments/${environmentId}/auth/settings`;
+    const settingsBefore=await expectStatus(await request(settingsPath,{headers:controlHeaders}),200,'read session limit');
+    const originalLimit=settingsBefore.maximum_sessions;
+    assert.ok(Number.isSafeInteger(originalLimit)&&originalLimit>=1&&originalLimit<=100);
+    const patchLimit=(maximum_sessions:number)=>request(settingsPath,{method:'PATCH',headers:controlHeaders,body:JSON.stringify({maximum_sessions})});
+    try {
+      await expectStatus(await patchLimit(2),200,'set disposable session limit');
+      const logins=await Promise.all(Array.from({length:6},()=>request('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:recoveryEmail,password:newPassword,project_id:projectId,environment_id:environmentId})})));
+      const sessions=await Promise.all(logins.map(r=>expectStatus(r,200,'concurrent login under limit')));
+      const checks=await Promise.all(sessions.map(s=>request('/api/auth/user',{headers:{authorization:`Bearer ${s.session.access_token}`}})));
+      assert.equal(checks.filter(r=>r.status===200).length,2,'exactly two of six concurrently issued sessions remain active');
+      assert.equal(checks.filter(r=>r.status===401).length,4,'four sessions must be revoked');
+      for(const r of checks)await payload(r);
+      console.log('Concurrent session limit: six logins, exactly two active and four revoked: PASS');
+    } finally {
+      await expectStatus(await patchLimit(originalLimit),200,'restore disposable session limit');
+    }
     console.log('✅ Password recovery E2E passed: SMTP delivery, privacy response, password policy, one-time token, session revocation, and new-password login.');
   } finally {
     if (recoveryUserId) {
