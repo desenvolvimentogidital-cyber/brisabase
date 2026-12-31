@@ -22,6 +22,7 @@ import { copyRawUploadBody } from '../storage/rawUploadBody';
 import { assertBackupArtifactScope } from '../backup/artifactScope';
 import type { BackupArtifact, BackupPayload, BackupRecord } from '../backup/types';
 import { PolicyCompiler } from '../security/policyCompiler';
+import { summarizeSecurityInsights, INSIGHT_SAMPLE_LIMIT } from '../security/securityInsights';
 import { SecurityEngine } from '../security/securityEngine';
 import type { SecurityContext, SecurityPolicy } from '../security/types';
 
@@ -86,6 +87,15 @@ async function main(): Promise<void> {
     assert.equal(decision.matchedPolicyIds.includes(glob.id),expected);
   }
   console.log('E02 policy boundaries: immutable identity, bounded syntax, own claims and literal wildcard: PASS');
+  const quiet=summarizeSecurityInsights([{action:'auth.login_failed'},{action:'unknown'}]);
+  assert.equal(quiet.signals.length,0);
+  const busy=summarizeSecurityInsights([...Array.from({length:3},()=>({action:'auth.login_failed',secret:'never-return'})),...Array.from({length:20},()=>({action:'access.denied'}))]);
+  assert.deepEqual(busy.counts,{failedLogins:3,accessDenied:20});
+  assert.deepEqual(busy.signals.map(signal=>signal.code),['LOGIN_FAILURE_BURST','ACCESS_DENIAL_BURST']);
+  assert.ok(!JSON.stringify(busy).includes('never-return'));
+  const capped=summarizeSecurityInsights(Array.from({length:INSIGHT_SAMPLE_LIMIT+1},()=>({action:'access.denied'})));
+  assert.equal(capped.sampledEvents,INSIGHT_SAMPLE_LIMIT);assert.equal(capped.truncated,true);
+  console.log('E02 security insights: thresholds, bounded sample, privacy and quiet case: PASS');
   // Cloud phase 07: raw upload type boundary and executor callback confinement.
   const raw = Buffer.from([0, 127, 255]);
   const copied = copyRawUploadBody(raw);

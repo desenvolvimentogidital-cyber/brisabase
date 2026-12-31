@@ -1,0 +1,114 @@
+# E02 — registro individual de evidências e lacunas (102 IDs)
+
+Base exata `82e385f44ef8dbf6a5dc90c17f34860fa25734e7`, [run 53055845470](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470), todos os seis jobs verdes; [run E02-E 53055045659](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055045659) também verde. Aceite técnico somente desenvolvimento descartável: 17/102; evidência parcial ou candidato implementado: 62/102; sem prova específica suficiente: 23/102. Evidência parcial não é aprovação; itens H não estão testados. Não mudar status original do dossiê. A matriz tem todos os IDs, não equivale a 102 implementações novas. Gate H exige revalidação cumulativa.
+
+Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164288851963), [Redis 164289307449](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307449), [Valkey 164289307506](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307506), [Docker/browser 164289307478](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307478), [CodeQL 164289307475](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307475), [RustFS/executor/PITR 164289307522](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307522).
+
+| ID | Estado E02 | Evidência ou condição de aceite restante |
+|---|---|---|
+| 27-01 | Parcial | Isolamento ambiente e produção descartável bidirecional, backup preserva projeto estrangeiro; cobertura completa multi-organização pendente. |
+| 27-02 | Parcial | RLS real, nativa, política imutável, negativo cross-scope e restore; consistência multi-instância pendente. |
+| 27-03 | Parcial | Roles/claims/membros e viewer negativos; matriz custom roles completa pendente. |
+| 27-04 | Parcial | Custódia de identidade criptografada, chaves e backup; inventário de todos segredos pendente. |
+| 27-05 | Parcial | Rotação backup/mTLS testada; cobertura de API keys, JWT e demais segredos pendente. |
+| 27-06 | Parcial | OTP concorrente, limites login existentes e testes focais; brute force distribuído completo pendente. |
+| 27-07 | Parcial | Fetch metadata e middleware contratos aprovados; matriz CORS/CSRF por rota pendente. |
+| 27-08 | Parcial | Contratos SSRF, DNS/topologia e egress descartável; redirecionamento/DNS rebinding em todos provedores pendentes. |
+| 27-09 | Parcial | Auditoria de cotas e escopo, logs persistidos; cobertura e retenção de todos eventos pendentes. |
+| 27-10 | Aceite técnico | npm audit cumulativo zero vulnerabilidades reportadas; não garantia de ausência universal. |
+| 27-11 | Aceite técnico | CodeQL security-extended: 0 resultados, 551 artifacts, job 164289307475. |
+| 27-12 | Aceite técnico | CycloneDX SBOM 315 componentes no gate Docker; não inventário integral de imagens/OS. |
+| 27-13 | Pendente | Provar IP allowlist em todas rotas e proxies confiáveis. |
+| 27-15 | Pendente | WAF local: política, falsos positivos, limites e testes de bypass; rate limiting não equivale a WAF. |
+| 27-17 | Pendente | Atestação Android real sem Firebase: dependências E04/E10; não declarar prova por passkey. |
+| 27-18 | Parcial | Alertas por limiar existentes; novos insights H em validação, não detecção adaptativa. |
+| 27-19 | Parcial | Simulação de políticas existente; recomendações locais H em validação. |
+| 28-01 | Parcial | Snapshot real e scheduler existente; execução automática/retomada multi-instância pendente. |
+| 28-02 | Parcial | Criação/pausa/exclusão e negativos de agendamento reais; tick real e concorrência entre processos pendentes. |
+| 28-03 | Aceite técnico | AES-256-GCM, rotação chave, tamper e chave revogada; artefato criptografado real verificado. |
+| 28-04 | Aceite técnico | Checksum real, stream limitado, réplica verificada, SHA-256 preservado após restart. |
+| 28-05 | Parcial | Retenção inválida negada; expiração real, preservação de cadeias e execução concorrente pendentes. |
+| 28-06 | Aceite técnico | Catálogo e artefato persistidos após restart; listagem, verificação e recuperação. |
+| 28-07 | Aceite técnico | Preview e restore real de banco/Storage/segurança em três stacks; gate de certificação negativo. |
+| 28-08 | Parcial | Restauração real de banco e tabelas, preservação de projeto estrangeiro; produção e granularidade pendentes. |
+| 28-09 | Parcial | PITR físico timestamp real aprovado job 164289307522; API, cópia WAL criptografada e perda de host pendentes. |
+| 28-10 | Parcial | Extração seletiva H implementada em fixture, resultado pendente; API granular continua desabilitada. |
+| 28-11 | Parcial | Restauração de componente Storage real; granularidade de arquivo isolado pendente. |
+| 28-13 | Parcial | Banco, Storage, segurança restaurados; Auth/config/functions reais e coordenação transacional pendentes. |
+| 29-01 | Aceite técnico | Stacks self-hosted descartáveis Redis/Valkey, sem credenciais externas no perfil independente. |
+| 29-02 | Aceite técnico | Docker real local com serviços separados, regressão e restart. |
+| 29-03 | Parcial | Contratos de configuração enterprise e SSO obrigatório fail-closed; IdP/infra multi-host pendentes. |
+| 29-04 | Parcial | PostgreSQL real isolado, papéis separados; topologia externa operacional pendente. |
+| 29-05 | Parcial | Redis/Valkey reais aprovados; instância externa/HA operacional pendente. |
+| 29-06 | Parcial | RustFS S3 real e réplica separada testada; provedor externo operacional não autorizado. |
+| 29-07 | Parcial | Health, métricas/traces persistidos e console real; alarmes operacionais multi-host pendentes. |
+| 29-08 | Aceite técnico | Health checks reais e falha fechada, recuperação API após restart de cache. |
+| 29-09 | Parcial | Logs estruturados e sanitização em suíte, métricas/traces persistidos; retenção operacional pendente. |
+| 29-10 | Parcial | Status e health existentes, teste de UI; prova pública de incidentes sem dados de tenant pendente. |
+| 29-11 | Pendente | Provar ciclo de incidentes, permissão do operador e filtragem por escopo. |
+| 29-12 | Pendente | Provar export/diff/aplicação IaC segura e idempotente; sem deploy. |
+| 29-13 | Pendente | Provar Terraform local/dry-run, estado e escopo; nenhuma infraestrutura externa autorizada. |
+| 29-15 | Parcial | Criação projeto/ambientes em suíte e Docker, worker real; provisionamento completo externo pendente. |
+| 29-19 | Parcial | cgroup CPU/RAM/swap/PID, admissão e reserva de host reais; otimização automática completa pendente. |
+| 29-20 | Pendente | Provar estimativa e recomendação de custos com medição real, sem preços inventados. |
+| 30-01 | Parcial | Free local, billing desabilitado testado no navegador; limites integrais e contrato por plano pendentes. |
+| 30-02 | Parcial | Catálogo planos existente, billing desabilitado; entitlements de todos planos pendentes. |
+| 30-03 | Parcial | Consumo API/Storage e contabilização exata concorrente; métricas restantes pendentes. |
+| 30-04 | Parcial | REST 4/2 e Storage 4/2, bytes exatos; quotas de funções/banco/banda completas pendentes. |
+| 30-05 | Parcial | Ledger existente, cotas persistidas; conciliação idempotente de todas métricas pendente. |
+| 30-06 | Parcial | Membros/roles em suíte, escopo real; organizações independentes completas pendentes. |
+| 30-07 | Parcial | Viewer/credenciais data plane negados e roles testados; matriz administrativa completa pendente. |
+| 30-08 | Pendente | DNS de domínio empresarial: fluxo local controlado e prova de posse, sem ativar domínio real. |
+| 30-09 | Parcial | Roles e custom claims existentes; matriz custom roles em todos recursos pendente. |
+| 30-10 | Pendente | Compliance Center: provas de controles, export e escopo; não alegar certificação legal. |
+| 30-11 | Pendente | OIDC IdP local, assinatura/state/nonce e revogação; sem provedor externo. |
+| 30-12 | Pendente | SAML IdP local, assinatura, audience e replay; sem provedor externo. |
+| 30-13 | Pendente | SCIM local, escopo, tokens, idempotência e desprovisionamento; sem ativar externo. |
+| 30-18 | Pendente | Simulador com tarifa configurável e métricas reais, não cotação ou cobrança. |
+| 30-19 | Pendente | Orçamento por projeto e concorrência; distinguir limite de uso e custo monetário. |
+| 30-20 | Pendente | Relatórios financeiros locais, privacidade e reconciliação; cobrança desativada. |
+| 03-01 | Parcial | Signup/login reais; falta prova negativa completa de cadastro/concorrência e política de verificação em todos modos. |
+| 03-02 | Aceite técnico | SMTP local, privacidade, token único, reset concorrente, revogação e login com nova senha (jobs Redis/Valkey/Docker). |
+| 03-03 | Parcial | AUTH SIGNUP VERIFICATION CONSISTENCY aprovado; falta entrega/consumo de token de verificação real. |
+| 03-04 | Pendente | Provar login anônimo desativado por padrão, habilitação e conversão sem vazamento. |
+| 03-10 | Pendente | Provar magic link real SMTP, expiração, consumo único e escopo. |
+| 03-11 | Parcial | OTP e-mail concorrente e exaustão comprovados; falta ciclo completo de entrega e expiração em todos modos. |
+| 03-12 | Parcial | MFA browser TOTP válido/inválido, recovery/disable; falta passagens completas de tickets e Android. |
+| 03-13 | Pendente | Provar WebAuthn real e Android; não confundir browser responsivo com dispositivo. |
+| 03-14 | Parcial | SDK, seis logins/duas sessões, troca de senha e claims; falta concorrência logout-all/refresh em todas modalidades. |
+| 03-15 | Pendente | Provar vinculação/desvinculação sem provedor pago, conflito de identidades e revogação. |
+| 03-16 | Parcial | Claims alteradas e sessão revogada, leitura atual; falta aplicação em todos consumidores. |
+| 03-18 | Pendente | SSO independente requer IdP local e prova de integração; não ativar provedor externo. |
+| 03-20 | Parcial | Eventos auth.login_failed existentes; insights H implementado, ainda não homologado. |
+| 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. |
+| 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
+| 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
+| 04-04 | Aceite técnico | Gate Docker: SDK retomou 112 MiB após recriação do runtime, SHA-256 e limites físicos. |
+| 04-05 | Parcial | URL válida, assinatura, segmento, path/operação adulterados negados; expiração e upload assinado completos pendentes. |
+| 04-06 | Parcial | Versões reais listadas e testes de rollback em suíte; falta prova integral de restauração/versionamento sob concorrência. |
+| 04-07 | Parcial | Storage RLS, credencial e escopo negativos; falta matriz completa de operações. |
+| 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. |
+| 04-09 | Parcial | CORS/gateway existente, testes fetch metadata; política específica de Storage por bucket pendente. |
+| 04-10 | Parcial | Lifecycle literal prefix e cleanup no gate 112 MiB; agendamento e retenção real completos pendentes. |
+| 04-11 | Parcial | Transformações em suíte de Storage; prova real de limites e tamanho pendente. |
+| 04-12 | Parcial | Transformação existente, falta prova real de todos quatro formatos. |
+| 04-13 | Parcial | Multipart real concorrente, streaming assembly, checksum, replay e resume 112 MiB; memória por transferência e limites globais pendentes. |
+| 04-15 | Pendente | Scanner local/quarentena, negativos e limites de recurso; hashes não são antivírus. |
+| 04-16 | Pendente | Deduplicação tenant-scoped, referência, concorrência, cobrança e exclusão; não deduplicar entre tenants. |
+| 05-01 | Aceite técnico | WebSocket real Docker, autenticação serializada, escopo e revogação de chave ao vivo. |
+| 05-02 | Aceite técnico | Docker WebSocket CDC INSERT/UPDATE/DELETE e isolamento; teste V2 real local. |
+| 05-03 | Aceite técnico | Subscription lifecycle e conexão real; produção descartável provou join pipeline e rebind negado. |
+| 05-04 | Parcial | Broadcast Manager testado em suíte; falta distribuição real multi-instância e negativos completos. |
+| 05-05 | Parcial | Presence track/untrack/sync testados; falta prova real multi-instância e reconexão. |
+| 05-06 | Parcial | Negativos de ambiente e canal protegido browser; granularidade de políticas de canais pendente. |
+| 05-07 | Parcial | Filtro coluna/operação testado em suíte; falta matriz real de autorização e filtros. |
+| 05-08 | Parcial | Replay/restart aprovado; falta prova de reconexão automática SDK em perda de rede Android. |
+| 05-09 | Parcial | Redis/Valkey e replay sem Redis comprovados; multi-instância Pub/Sub pendente. |
+| 05-10 | Parcial | 12 conexões/revogação ao vivo; limites concorrentes e multi-instância pendentes. |
+| 05-11 | Parcial | Rate limiting em suíte e Redis real; prova distribuída sob concorrência e degradação pendente. |
+| 05-12 | Aceite técnico | Replay durável 12 conexões após restart, repetição antes do ACK e ausência após ACK em dois cenários. |
+| 05-13 | Pendente | Outbox, cache offline, tombstones/conflito e Android: dependência E05. |
+
+## Bloqueios de encerramento
+
+Não encerrar E02 nem iniciar E03 como etapa homologada antes de resolver ou formalizar explicitamente as dependências, sem reclassificação silenciosa. 05-13 e 27-17 dependem de E05/E04/E10, mas permanecem contabilizados na E02. SSO/OIDC/SAML/SCIM e domínio exigem ambiente controlado local, sem contratação. PITR/extração não liberam API ou produção. Licenciamento de redistribuição e egress de host continuam bloqueados. H é lote consolidado, não aceite final integral.

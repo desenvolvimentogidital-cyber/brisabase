@@ -602,6 +602,26 @@ async function run(): Promise<void> {
   const signupA = await signUp(userAEmail, password);
   const signupB = await signUp(userBEmail, password);
   assert.ok(signupA.session?.access_token && signupB.session?.access_token, 'development seed must allow verified local signup');
+  const insightsPath='/api/security/insights';
+  const insightsBefore=await expectStatus(await request(insightsPath,{headers:controlHeaders}),200,'security insights before fixture');
+  const otherHeaders=isolationEnvironmentId?{...controlHeaders,'x-environment-id':isolationEnvironmentId}:undefined;
+  const otherBefore=otherHeaders?await expectStatus(await request(insightsPath,{headers:otherHeaders}),200,'foreign insights before fixture'):undefined;
+  for(let n=0;n<3;n++){
+    await jsonRequest('/api/auth/login','POST',{email:`e02-missing-${runId}-${n}@brisabase.local`,password,project_id:projectId,environment_id:environmentId},{'content-type':'application/json'},401);
+  }
+  const insightsAfter=await expectStatus(await request(insightsPath,{headers:controlHeaders}),200,'security insights after fixture');
+  assert.equal(insightsAfter.mode,'local-threshold-advisory');
+  assert.ok(insightsAfter.signals.some((signal:any)=>signal.code==='LOGIN_FAILURE_BURST'));
+  assert.ok(insightsAfter.counts.failedLogins>=insightsBefore.counts.failedLogins+3);
+  assert.deepEqual(Object.keys(insightsAfter).sort(),['counts','mode','sampleLimit','sampledEvents','signals','truncated','windowMinutes']);
+  assert.ok(!JSON.stringify(insightsAfter).includes('@brisabase.local'));
+  if(otherHeaders){
+    const otherAfter=await expectStatus(await request(insightsPath,{headers:otherHeaders}),200,'foreign insights after fixture');
+    assert.equal(otherAfter.counts.failedLogins,otherBefore.counts.failedLogins);
+  }
+  const deniedInsights=await request(insightsPath,{headers:serviceHeaders});
+  assert.ok([401,403].includes(deniedInsights.status),'data-plane service credential cannot see security insights');
+  console.log('Security insights: real failed-login advisory, aggregate privacy and environment isolation: PASS');
   const loginA = await login(userAEmail, password);
   const loginB = await login(userBEmail, password);
   let accessA = loginA.session.access_token as string;

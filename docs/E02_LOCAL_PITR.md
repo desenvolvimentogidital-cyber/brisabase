@@ -9,3 +9,7 @@ PITR de PostgreSQL é do cluster inteiro, não um restore isolado por projeto. N
 ## Próximas evidências
 
 Inventário e retenção de base/WAL, cópia independente criptografada e verificada, alertas sobre atraso do arquivamento, lacuna de segmentos, restauração em host separado, extração granular, protocolo de aprovação e rollback, coordenação de Storage e metadados, medição de RPO/RTO. Sem custos adicionais de serviço na CI pública; infraestrutura operacional depende de autorização e capacidade.
+
+## E02-F/G confirmado e extensão E02-H
+
+[Run 53055845470](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470), job 164289307522: pg_verifybackup, WAL e PITR físico aprovado no timestamp 2026-12-31 23:33:12.962001+00, exatamente dois registros, terceiro ausente. E02-H adiciona extração pg_dump de tabela fixture selecionada para um quarto volume novo, transação psql e prova de preservação de tabela não selecionada; proíbe sobrescrita de segmento WAL existente divergente no teste. Este gate é prova de procedimento operador, não API granular, não restauração de dados reais. Resultado H pendente.
