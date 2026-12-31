@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { logger } from '../logger';
 import { observability } from '../observability';
+import type {AuthenticatedRequest} from './auth';
+import type {ApiGatewayRequest} from '../apiEngine/apiGateway';
 
 // Never put preview bearer URLs in metrics, trace names or application logs.
 export function safeRequestPath(value:string):string{
@@ -17,7 +19,11 @@ export function requestLogger(req: Request, res: Response, next: NextFunction) {
 
   observability.run(request.context, () => {
     res.on('finish', () => {
-      observability.run(request.context, () => {
+      // Tenant labels come only from completed server-side authorization, never raw headers.
+      const admin=(req as AuthenticatedRequest).validatedTelemetryScope;
+      const api=(req as ApiGatewayRequest).apiContext;
+      const scope=admin??(api?{organizationId:api.organizationId,projectId:api.projectId,environmentId:api.environmentId,userId:api.userId}:{});
+      observability.run({...request.context,...scope}, () => {
         observability.endRequest(request.span, res.statusCode);
         const duration = request.span.durationMs || 0;
         const status = res.statusCode;

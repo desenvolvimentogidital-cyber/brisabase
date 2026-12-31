@@ -29,6 +29,7 @@ export interface AuthenticatedRequest extends Request {
   authKind?: AuthenticationKind;
   adminSessionId?: string;
   adminSession?: AdminSession;
+  validatedTelemetryScope?: {organizationId:string;projectId:string;environmentId:string;userId:string};
 }
 
 const rolePermissions: Record<string, ControlPlanePermission[]> = {
@@ -276,6 +277,7 @@ export async function controlPlaneAuthorizationMiddleware(req: AuthenticatedRequ
     }
     if (projectId) req.projectId = projectId;
     if (environmentId) req.environmentId = environmentId;
+    if(organizationId&&projectId&&environmentId)req.validatedTelemetryScope={organizationId,projectId,environmentId,userId:req.user.id};
     next();
   } catch {
     deny(res, 403, 'CONTROL_PLANE_FORBIDDEN', 'The requested control-plane scope could not be authorized.');

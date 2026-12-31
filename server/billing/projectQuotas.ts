@@ -55,7 +55,7 @@ export async function saveProjectQuotas(scope:ProjectQuotaScope,userId:string,li
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1),4)",['brisabase-storage:'+scope.organizationId]);
   await lockApi(client,scope.organizationId);
   await client.query('INSERT INTO cloud_project_quotas(organization_id,project_id,storage_bytes,api_requests,database_warning_bytes) VALUES($1,$2,$3,$4,$5) ON CONFLICT(project_id) DO UPDATE SET storage_bytes=EXCLUDED.storage_bytes,api_requests=EXCLUDED.api_requests,database_warning_bytes=EXCLUDED.database_warning_bytes,updated_at=now()',[scope.organizationId,scope.projectId,limits.storageBytes,limits.apiRequests,limits.databaseWarningBytes]);
-  await client.query("INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id,metadata) VALUES($1,$2,$3,$4,$5,'project.quota.updated','project',$3,$6)",['audit_'+randomUUID(),scope.organizationId,scope.projectId,scope.environmentId,userId,JSON.stringify(limits)]);
+  await client.query("INSERT INTO audit_logs(id,organization_id,project_id,environment_id,user_id,action,resource_type,resource_id,metadata) VALUES($1,$2,$3,$4,$5,'project.quota.updated','project',$6,$7)",['audit_'+randomUUID(),scope.organizationId,scope.projectId,scope.environmentId,userId,scope.projectId,JSON.stringify(limits)]);
  });
  return projectQuotaSnapshot(scope);
 }

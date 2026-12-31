@@ -851,23 +851,50 @@ async function run(): Promise<void> {
   const quotaPath='/api/observability/project-quotas';
   const priorQuotas=await expectStatus(await request(quotaPath,{headers:controlHeaders}),200,'project quotas');
   try{
-    await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:0},controlHeaders);
+    const savedQuota=await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:0},controlHeaders);
+    assert.equal(savedQuota.limits.apiRequests,0,'Project quota update and audit transaction committed');
+    const quotaAudit=await expectStatus(await request('/api/observability/audit?action=project.quota.updated&limit=1',{headers:controlHeaders}),200,'quota audit persisted');
+    assert.equal(quotaAudit.items[0]?.resource_id,projectId);
     await expectStatus(await request(`/rest/v1/${table}?select=id&limit=1`,{headers:serviceHeaders}),429,'project REST quota denies traffic');
+    const usageBefore=await expectStatus(await request(quotaPath,{headers:controlHeaders}),200,'quota usage before concurrent requests');
+    await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:usageBefore.usage.apiRequests+2},controlHeaders);
+    const concurrent=await Promise.all(Array.from({length:4},()=>request(`/rest/v1/${table}?select=id&limit=1`,{headers:{...serviceHeaders,'x-request-id':'quota-concurrent-'+runId}})));
+    assert.equal(concurrent.filter(r=>r.status===200).length,2,'Two available REST requests under concurrency');
+    assert.equal(concurrent.filter(r=>r.status===429).length,2,'No over-admission under concurrency');
+    const afterConcurrent=await expectStatus(await request(quotaPath,{headers:controlHeaders}),200,'quota usage after concurrent requests');
+    assert.equal(afterConcurrent.usage.apiRequests,usageBefore.usage.apiRequests+2,'Repeated client request IDs must not bypass quota');
     await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:null,storageBytes:0},controlHeaders);
     const denied=await request(`/storage/v1/object/${bucket}/quota-proof.txt`,{method:'POST',headers:{...serviceHeaders,'content-type':'text/plain'},body:'quota proof'});
-    assert.ok([400,403,413,429].includes(denied.status),'Project storage quota must deny upload: '+denied.status);
+    const storageDenial=await expectStatus(denied,429,'Project storage quota must deny upload');
+    assert.equal(storageDenial.error?.code,'PLAN_LIMIT_EXCEEDED');
     await jsonRequest(quotaPath,'PUT',{...priorQuotas.limits,apiRequests:-1},controlHeaders,400);
   }finally{await jsonRequest(quotaPath,'PUT',priorQuotas.limits,controlHeaders);}
-  const inbox=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'persistent scoped inbox');
-  assert.equal(inbox.unread,inbox.events.filter((e:any)=>!e.read).length);
-  await jsonRequest('/api/observability/notifications/read','POST',{ids:[]},controlHeaders,400);
-  await jsonRequest('/api/observability/notifications/read','POST',{ids:['alr_'+'f'.repeat(20)]},controlHeaders,204);
-  if(inbox.events.length){
-    const selected=inbox.events[0].id;
-    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected]},controlHeaders,204);
-    const readBack=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'read acknowledgement persists');
-    assert.equal(readBack.events.find((e:any)=>e.id===selected)?.read,true);
-  }
+  const rule=await jsonRequest('/api/observability/alerts','POST',{name:'Console notification '+runId,metric:'api.requests',operator:'>',threshold:0,severity:'warning',channels:['webhook'],enabled:true},controlHeaders,201);
+  try{
+    // A real authorized request publishes the metric; poll the durable event, not a mock buffer.
+    await expectStatus(await request(`/rest/v1/${table}?select=id&limit=1`,{headers:serviceHeaders}),200,'request triggers console notification');
+    let inbox:any,selected:any;
+    for(let attempt=0;attempt<30;attempt++){
+      inbox=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'persistent scoped inbox');
+      selected=inbox.events.find((e:any)=>e.ruleName===rule.name);
+      if(selected)break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.ok(selected,'Real alert event must persist in inbox');
+    assert.equal(selected.read,false);
+    assert.equal(inbox.unread,inbox.events.filter((e:any)=>!e.read).length);
+    await jsonRequest('/api/observability/notifications/read','POST',{ids:[]},controlHeaders,400);
+    await jsonRequest('/api/observability/notifications/read','POST',{ids:['alr_'+'f'.repeat(20)]},controlHeaders,204);
+    const foreign=await jsonRequest('/api/projects/'+projectId+'/environments','POST',{name:'Notification isolation '+runId,type:'staging'},controlHeaders,201);
+    const foreignHeaders={...controlHeaders,'x-environment-id':foreign.id};
+    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},foreignHeaders,204);
+    const stillUnread=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'foreign environment cannot acknowledge');
+    assert.equal(stillUnread.events.find((e:any)=>e.id===selected.id)?.read,false);
+    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},controlHeaders,204);
+    await jsonRequest('/api/observability/notifications/read','POST',{ids:[selected.id]},controlHeaders,204);
+    const readBack=await expectStatus(await request('/api/observability/notifications',{headers:controlHeaders}),200,'read acknowledgement persists and is idempotent');
+    assert.equal(readBack.events.find((e:any)=>e.id===selected.id)?.read,true);
+  }finally{await expectStatus(await request('/api/observability/alerts/'+rule.id,{method:'DELETE',headers:controlHeaders}),204,'remove test alert rule');}
   // Logout revokes the backing PostgreSQL session and closes the access path.
   await expectStatus(await request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessA}` } }), 200, 'logout');
   await expectStatus(await request('/api/auth/user', { headers: { authorization: `Bearer ${accessA}` } }), 401, 'revoked session must reject get user');

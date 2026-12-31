@@ -41,6 +41,11 @@ export async function runPhase9Tests() {
   observability.metric(isolatedRule.metric,4,'gauge',{},context);
   expect(observability.alerts.listEvents().filter(e=>e.ruleId===isolatedRule.id).length===1,'Scoped alert deduplication');
   observability.alerts.remove(isolatedRule.id);
+  const requestRule=observability.createAlert({name:'Request '+suffix,metric:'api.requests',operator:'>',threshold:0,severity:'warning',channels:['webhook'],enabled:true,...context});
+  const scopedRequest=observability.beginRequest({method:'GET',path:'/api/database/tables',context});
+  observability.run(scopedRequest.context,()=>observability.endRequest(scopedRequest.span,200));
+  expect(observability.alerts.listEvents(100,context).some(e=>e.ruleId===requestRule.id),'Real request metrics must reach the scoped alert engine');
+  observability.alerts.remove(requestRule.id);
   expect(received === 1 && observability.alerts.listEvents().some((event) => event.ruleId === rule.id), 'Event Bus deve acionar métricas e alertas');
   observability.alerts.remove(rule.id);
   console.log('✅ Teste 3: métricas, Event Bus e Alert Engine.');
