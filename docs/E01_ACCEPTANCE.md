@@ -27,3 +27,7 @@ Depois do resultado, revisar evidências por SHA, classificação dos itens de l
 ## Resultado E01-O e nova tentativa E01-P
 
 [Run 53034674808](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53034674808) falhou apesar de policy verde e todas as provas funcionais independentes verdes (600/600 REST, p95 706,6 ms). Inventário de imagens falhou por label ausente; três jobs adicionais não iniciaram por resolução de checkout. Inventário npm localizou um arquivo adicional; 21 pacotes sem arquivo localizado, revisão permanece aberta. E01-P corrige coleta e usa Git público com SHA verificado e Node 22 já instalado nos três jobs, mantendo todos os gates. Aceite pendente.
+
+## Resultado E01-P e diagnóstico E01-Q
+
+[Run 53035987825](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53035987825): quatro jobs verdes, incluindo 91 browser tests, 72 operações mixed, RustFS/replica/executor, carga independente 600/600 p95 688,9 ms e inventário das seis imagens. CodeQL produziu quatro resultados, cujo assert zero falhou. Não é falha de preparação; os resultados exigem triagem. E01-Q registra regras e localizações seguras no log e conserva a condição de zero resultados. Revisão de licenças e limites de egress continua aberta; aceite integral não concedido.

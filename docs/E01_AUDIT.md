@@ -458,3 +458,11 @@ SHA `2a300ac53ac0d75fb9cf7db8c50aa721edb76dde`, [run 53034674808](https://github
 ## E01-P — correção de gates sem reduzir escopo
 
 Inventário Docker lê JSON com python3, valida identidade e representa labels ausentes explicitamente sem imprimir ambiente. Três jobs adicionais usam Git público sem credenciais, checkout detached exato de GITHUB_SHA, HEAD verificado, árvore limpa e Node 22 do tool cache do runner padrão, com falha explícita se indisponível. CodeQL mantém pin, queries e exigência de SARIF sem achados. Todos os scripts anteriores permanecem; checagem de pacotes valida o manifesto real RELEASE_SHA256SUMS.txt com sha256sum --check. Nenhuma modificação runtime, contratação, publicação ou deploy. Nova execução deve demonstrar resolução. Revisão de licenças e limites de egress pendentes.
+
+## E01-P — resultado confirmado
+
+SHA `a5aa44de61858395f9abfb571dbd1e739f2ab8dd`, [run 53035987825](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53035987825): 4/5 jobs aprovados. Policy 164223641927, independent-compose 164224139115, rustfs-and-executor 164224139116 e cumulative-docker-browser 164224139147 success. Regressão completa inclui 91 testes browser, carga legacy 600/600 p95 1030,3 ms, mixed 72 operações/6 lanes reconciliadas sem falhas, auditoria npm zero vulnerabilidades reportadas, pacote CLI/SDK e checksum. Independent load 600/600, p95 688,9 ms, p50 413,4 ms, 34 req/s, zero falhas; memória inicial 212,192 MiB e pós-carga 385,637 MiB, snapshots. Inventário Docker 6/6, apenas Mailpit declara licença em label; demais não declaradas no label, não equivale a falta de licença. CodeQL 164224139102 analisou 436 TS, 75 JS e 7 workflows, SARIF 1 run, 550 artifacts, 4 resultados; assert zero falhou corretamente. Sem IDs/locais no log original, sem SARIF publicado. Não diagnosticar nem declarar corrigidos sem evidência.
+
+## E01-Q — diagnóstico de segurança
+
+Mesmo gate zero achados, mesmas queries e pin CodeQL, sem exclusão ou suppressão. Relatório acrescenta regra, nível e arquivo/linha/coluna relativos ao repositório, sem mensagens brutas/snippets/URLs. Reexecuta todos os gates no SHA novo. As quatro ocorrências ainda não foram classificadas nem corrigidas; aguardar dados concretos para correção cirúrgica. E02 não liberada. Main/F09 sem mudança, sem deploy ou publicação.
