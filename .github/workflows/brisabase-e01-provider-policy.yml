@@ -20,6 +20,9 @@ on:
       - 'docker-compose.local.yml'
       - 'docker-compose.e01-isolated.yml'
       - 'scripts/qualify-e01-isolated-network.sh'
+      - 'scripts/qualify-e01-recovery.sh'
+      - 'server/tests/e01-backup-persistence.test.cjs'
+      - 'server/tests/docker.restore-drill.test.ts'
       - 'server/tests/password-recovery.integration.test.ts'
       - 'docker-compose.production.yml'
       - 'package.json'
@@ -59,6 +62,7 @@ jobs:
       FCM_SERVICE_ACCOUNT_JSON: ''
       FCM_SERVICE_ACCOUNT_BASE64: ''
       BACKUP_REPLICA_ENABLED: 'false'
+      BRISABASE_BACKUP_RESTORE_CERTIFIED: 'true'
       BRISABASE_PUBLIC_URL: http://127.0.0.1:3000
       BRISABASE_CORS_ALLOWED_ORIGIN: http://127.0.0.1:3000
       BRISABASE_REALTIME_PUBLIC_URL: ws://127.0.0.1:3000/realtime/v1/websocket
@@ -89,6 +93,8 @@ jobs:
         run: |
           docker compose exec -T brisabase sh -c 'cat > /tmp/e01-password-recovery.ts' < server/tests/password-recovery.integration.test.ts
           docker compose exec -T -e BRISABASE_REAL_E2E=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_MAILPIT_URL=http://mailpit:8025 brisabase node --experimental-strip-types /tmp/e01-password-recovery.ts
+      - name: Verify encrypted backup persistence, actual restore and mandatory SSO transition
+        run: bash scripts/qualify-e01-recovery.sh
       - name: Print diagnostics on failure
         if: failure()
         run: docker compose ps -a && docker compose logs --no-color --tail 100

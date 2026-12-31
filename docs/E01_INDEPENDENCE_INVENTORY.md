@@ -113,3 +113,7 @@ Restrição inicial aos nomes/portas do Compose conhecido; nenhum endpoint de in
 ## E01-K — qualificação de rede (pendente)
 
 E01-J passou os dois jobs reais/focais. Nova sobreposição CI internal=true sem portas publicadas; os testes internos conservam local Postgres, Redis, RustFS, Mailpit e executor. Prova controlada de separação IPv4 para sentinela em outra bridge e teste SMTP/recovery real. Não afirmar isolamento global, DNS ou produção com base nesta prova. Nenhuma mudança em topologia legado, nem ativação em produção.
+
+## E01-L — backup local e transição (pendente)
+
+E01-K aprovado. Novo gate testa persistência criptografada após restart e restore real banco/storage/security no Compose interno. Usa somente a precondição de integração descartável existente para autorizar exercício destrutivo; fixture não é certificação de produção. Teste de política SSO obrigatória persistida exige recusa antes de ouvir HTTP. Não qualifica réplica externa, WAL/PITR local, recuperação de host, DNS/IPv6 ou produção. Nenhuma alteração de código legado nem promoção.
