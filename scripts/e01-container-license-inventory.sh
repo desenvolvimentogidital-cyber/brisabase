@@ -7,7 +7,16 @@ for service in postgres redis minio mailpit functions-executor brisabase; do
   test -n "$cid"
   image="$(docker inspect --format '{{.Image}}' "$cid")"
   echo "E01 image inventory: $service"
-  docker image inspect --format 'id={{.Id}} digests={{json .RepoDigests}} licenseLabel={{json (index .Config.Labels "org.opencontainers.image.licenses")}}' "$image"
+  # Only selected metadata is printed, never the full environment.
+  docker image inspect "$image" | python3 -c '
+import json, sys
+items=json.load(sys.stdin)
+assert len(items)==1, "expected exactly one image"
+item=items[0]
+assert item.get("Id"), "missing image identity"
+labels=(item.get("Config") or {}).get("Labels") or {}
+print(json.dumps({"id":item["Id"],"digests":item.get("RepoDigests") or [],"licenseLabel":labels.get("org.opencontainers.image.licenses"),"licenseMetadataStatus":"present" if labels.get("org.opencontainers.image.licenses") else "not-declared-in-image-label"}))
+'
   if ! docker compose exec -T "$service" sh -c '
     if test -f /etc/os-release; then grep -E "^(ID|VERSION_ID)=" /etc/os-release; fi
     if command -v apk >/dev/null 2>&1; then

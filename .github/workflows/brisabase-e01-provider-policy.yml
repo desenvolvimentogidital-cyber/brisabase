@@ -134,13 +134,33 @@ jobs:
       BRISABASE_EXTERNAL_PROVIDER_PROFILE: legacy
       BILLING_PROVIDER: disabled
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22
+      - name: Fetch exact public candidate without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'desenvolvimentogidital-cyber/brisabase'
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test ! -e .git
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags origin "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Select installed Node.js 22 from hosted runner tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidates=("$RUNNER_TOOL_CACHE"/node/22.*/x64/bin/node)
+          test "${#candidates[@]}" -gt 0
+          nodebin="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+          test -x "$nodebin"
+          "$nodebin" -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)'
+          dirname "$nodebin" >> "$GITHUB_PATH"
+          "$nodebin" --version
+      - name: Confirm Node.js and npm
+        run: node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)' && npm --version
       - run: npm ci
       - run: npm run release:manifest:verify
       - name: Re-run complete historical release qualification on disposable stacks
@@ -149,8 +169,9 @@ jobs:
         run: npm run build:sdk && npm run release:package
       - name: Record candidate checksums in job log
         run: |
-          test -f artifacts/BRISABASE_ARTIFACT_SHA256SUMS.txt || find artifacts -maxdepth 1 -type f -name '*SHA256*'
-          find artifacts -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum
+          test -s artifacts/RELEASE_SHA256SUMS.txt
+          (cd artifacts && sha256sum --check RELEASE_SHA256SUMS.txt)
+          cat artifacts/RELEASE_SHA256SUMS.txt
       - name: Verify hobby and enterprise configurations without starting them
         run: |
           docker compose --env-file .env.hobby.example -f docker-compose.local.yml -f docker-compose.hobby.yml config --quiet
@@ -161,12 +182,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22
+      - name: Fetch exact public candidate without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'desenvolvimentogidital-cyber/brisabase'
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test ! -e .git
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags origin "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Select installed Node.js 22 from hosted runner tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidates=("$RUNNER_TOOL_CACHE"/node/22.*/x64/bin/node)
+          test "${#candidates[@]}" -gt 0
+          nodebin="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+          test -x "$nodebin"
+          "$nodebin" -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)'
+          dirname "$nodebin" >> "$GITHUB_PATH"
+          "$nodebin" --version
+      - name: Confirm Node.js and npm
+        run: node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)' && npm --version
       - run: npm ci
       - run: npm run release:manifest:verify
       - name: Qualify real S3 operations and scoped IAM
@@ -205,9 +247,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
-        with:
-          persist-credentials: false
+      - name: Fetch exact public candidate without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'desenvolvimentogidital-cyber/brisabase'
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test ! -e .git
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch --no-tags origin "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Select installed Node.js 22 from hosted runner tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidates=("$RUNNER_TOOL_CACHE"/node/22.*/x64/bin/node)
+          test "${#candidates[@]}" -gt 0
+          nodebin="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+          test -x "$nodebin"
+          "$nodebin" -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)'
+          dirname "$nodebin" >> "$GITHUB_PATH"
+          "$nodebin" --version
+      - name: Confirm Node.js and npm
+        run: node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)' && npm --version
+      - name: Verify candidate source manifest
+        run: node scripts/release-source-manifest.cjs verify
       - name: Initialize CodeQL
         uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
         with:

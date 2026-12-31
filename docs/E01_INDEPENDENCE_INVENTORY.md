@@ -129,3 +129,7 @@ Todas as 411 linhas receberam referência estática; 83 novas avaliações não 
 ## E01-O — revisão de evidências de licença
 
 E01-N aprovado: 315 instalados/428 no lockfile; 113 não instalados, 22 sem arquivo top-level. Não são automaticamente pacotes sem licença. Busca delimitada de arquivos aninhados, hashes e indicação de truncamento; sem equivalência automática de licença de pacote pai. Inventário de seis imagens executadas, IDs/digests/label OCI e metadados de pacotes OS disponíveis; indisponibilidades explícitas. Ver [critério de aceite](E01_ACCEPTANCE.md). Revisar textos e obrigações antes de redistribuir, em especial libvips, lightningcss, caniuse-lite, Redis e componentes de imagem. Nenhum serviço novo ou troca de tecnologia autorizados neste lote.
+
+## E01-P — evidência e ajuste de coleta
+
+E01-O: 315 instalados, 22 sem arquivo top-level e 21 sem arquivo localizado pela busca delimitada. Falha de coleta Docker na primeira imagem por campo opcional Labels ausente, não conclusão sobre sua licença. Correção representa ausência explicitamente e valida identidade, sem suprimir falha de inspect. Revisão manual de notices e distribuição continua necessária. Nenhuma nova dependência.
