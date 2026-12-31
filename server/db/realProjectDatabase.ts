@@ -72,7 +72,8 @@ export class RealProjectDatabase {
   }
 
   private nativeScope():boolean{return process.env.BRISABASE_PROJECT_NATIVE_RLS==='true';}
-  private async bindScope(client:PoolClient,schema:string):Promise<void>{
+  /** Bind the transaction to the resolved tenant schema before scoped reads, including views. */
+  public async bindScope(client:PoolClient,schema:string):Promise<void>{
     if(!this.nativeScope())return;
     if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid guarded project schema.');
     await client.query("SELECT set_config('brisabase.project_schema',$1,true)",[schema]);

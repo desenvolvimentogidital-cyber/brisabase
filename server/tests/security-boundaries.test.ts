@@ -1,3 +1,4 @@
+import { RealtimePermissionEngine } from '../realtime/authorization';
 import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
 import { assertAccessToken, signJwt, verifyJwt, type JwtPayload } from '../auth/jwt';
 import { routeLimitOptions } from '../security/httpRateLimit';
@@ -255,3 +256,9 @@ assert.equal(verifyJwt(signedAccess).sub,'usr_fixture');
 assert.throws(()=>verifyJwt(signedAccess+'='));
 assert.throws(()=>verifyJwt('x'.repeat(65537)));
 assert.throws(()=>verifyJwt(signJwt({sub:42,project_id:'proj_fixture',environment_id:'env_fixture',session_id:'ses_fixture',role:'user',email:'fixture@example.test'} as any)), /Claims JWT/);
+
+const hostileRealtime=JSON.parse('{"safe":"value","__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"nested":{"password":"hidden","visible":1},"items":[[{"token":"hidden","public":true}]]}');
+const sanitizedRealtime=RealtimePermissionEngine.sanitizeRecord(hostileRealtime);
+assert.deepEqual(JSON.parse(JSON.stringify(sanitizedRealtime)),{safe:'value',nested:{visible:1},items:[[{public:true}]]});
+assert.equal(Object.getPrototypeOf(sanitizedRealtime),null);
+assert.equal(({} as any).polluted,undefined);

@@ -248,6 +248,7 @@ export class DatabasePhase2Engine {
     const schema = await realProjectDatabase.getSchemaName(scope);
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
+      await realProjectDatabase.bindScope(client,schema);
       await client.query(`CREATE ${replace ? 'OR REPLACE ' : ''}VIEW ${quote(schema)}.${quote(name)} AS ${prepared.sql}`);
     });
     return (await this.listViews(scope)).find((view) => view.name === name)!;
@@ -276,6 +277,7 @@ export class DatabasePhase2Engine {
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
       await client.query("SET LOCAL statement_timeout = '30000ms'");
+      await realProjectDatabase.bindScope(client,schema);
       await client.query(`CREATE MATERIALIZED VIEW ${quote(schema)}.${quote(name)} AS ${prepared.sql} ${withData ? 'WITH DATA' : 'WITH NO DATA'}`);
     });
     return (await this.listMaterializedViews(scope)).find((view) => view.name === name)!;
@@ -287,6 +289,7 @@ export class DatabasePhase2Engine {
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
       await client.query("SET LOCAL statement_timeout = '30000ms'");
+      await realProjectDatabase.bindScope(client,schema);
       await client.query(`REFRESH MATERIALIZED VIEW ${quote(schema)}.${quote(name)}`);
     });
     return (await this.listMaterializedViews(scope)).find((view) => view.name === name)!;

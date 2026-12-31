@@ -263,15 +263,17 @@ export class RealtimePermissionEngine {
 
   public static sanitizeRecord(record: Record<string, any> | null): Record<string, any> | null {
     if (!record) return null;
-    const sanitized: Record<string, any> = Object.create(null);
+    const entries: [string, any][] = [];
+    const cleanValue = (value:any):any => Array.isArray(value)
+      ? value.map(cleanValue)
+      : value && typeof value === 'object' ? this.sanitizeRecord(value) : value;
     for (const [key, value] of Object.entries(record)) {
       const normalized = key.toLowerCase();
       if (['__proto__','constructor','prototype'].includes(normalized) || this.PROTECTED_FIELDS.has(normalized) || /(?:^|_)(?:password|secret|token|recovery_code)(?:_|$)/.test(normalized)) continue;
-      Object.defineProperty(sanitized, key, { enumerable:true, configurable:true, writable:true, value: Array.isArray(value)
-        ? value.map((item) => item && typeof item === 'object' ? this.sanitizeRecord(item) : item)
-        : value && typeof value === 'object' ? this.sanitizeRecord(value) : value });
+      entries.push([key,cleanValue(value)]);
     }
-    return sanitized;
+    // fromEntries creates own data properties, never invokes a prototype setter.
+    return Object.setPrototypeOf(Object.fromEntries(entries),null);
   }
 
   private static hasActiveProjectEnvironment(projectId: string, environmentId: string): boolean {

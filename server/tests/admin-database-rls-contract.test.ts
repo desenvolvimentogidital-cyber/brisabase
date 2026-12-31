@@ -90,3 +90,10 @@ console.log('  ✅ PASS: Database Editor bypass is scoped to authorized admin se
 console.log('  ✅ PASS: Database write tools remain restricted to owner/admin.');
 console.log('  ✅ PASS: Public REST data plane remains protected by RLS.');
 console.log('  ✅ PASS: Database management remains behind control-plane authorization.');
+const viewSource=readFileSync(path.join(root,'server/db/databasePhase2.ts'),'utf8');
+for(const name of ['createView','createMaterializedView','refreshMaterializedView']){
+  const start=viewSource.indexOf('public async '+name+'(');
+  const end=viewSource.indexOf('\n  public async ',start+1);
+  const method=viewSource.slice(start,end<0?undefined:end);
+  assert.ok(start>=0&&method.includes('await realProjectDatabase.bindScope(client,schema);'),name+' must bind tenant scope before executing the view statement.');
+}
