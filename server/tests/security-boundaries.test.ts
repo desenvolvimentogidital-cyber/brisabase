@@ -1,3 +1,4 @@
+import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
 import { assertAccessToken, signJwt, verifyJwt, type JwtPayload } from '../auth/jwt';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import { trimHyphens, isSimpleEmail } from '../security/linearInput';
@@ -101,6 +102,22 @@ async function main(): Promise<void> {
   const consumed = await Promise.all([redisClient.consume<{ marker: string }>(consumeFixture), redisClient.consume<{ marker: string }>(consumeFixture)]);
   assert.equal(consumed.filter(value => value?.marker === 'single-use').length, 1, 'OAuth state must be consumed exactly once');
   assert.equal(await redisClient.consume(consumeFixture), null, 'Consumed OAuth state must not be reusable');
+  const mfaIdentity={userId:'mfa-user',projectId:'mfa-project',environmentId:'mfa-environment'};
+  const ticket=await issueMfaTicket(mfaIdentity,'mfa_challenge');
+  assert.match(ticket,/^[a-f0-9]{64}$/);
+  assert.equal(await readMfaTicket(ticket,'mfa_enroll'),null);
+  assert.equal(await readMfaTicket('not-a-ticket','mfa_challenge'),null);
+  const actor=await readMfaTicket(ticket,'mfa_challenge');
+  assert.ok(actor);
+  assert.deepEqual(actor.record,{...mfaIdentity,use:'mfa_challenge'});
+  const completed=await Promise.all([consumeMfaTicket(actor.key,mfaIdentity,'mfa_challenge'),consumeMfaTicket(actor.key,mfaIdentity,'mfa_challenge')]);
+  assert.equal(completed.filter(Boolean).length,1,'Only one MFA completion may consume a ticket.');
+  assert.equal(await readMfaTicket(ticket,'mfa_challenge'),null);
+  const mismatch=await issueMfaTicket(mfaIdentity,'mfa_enroll');
+  const enrollment=await readMfaTicket(mismatch,'mfa_enroll');
+  assert.ok(enrollment);
+  assert.equal(await consumeMfaTicket(enrollment.key,{...mfaIdentity,projectId:'other-project'},'mfa_enroll'),false);
+  assert.equal(await readMfaTicket(mismatch,'mfa_enroll'),null);
   const different = (state[0] === 'a' ? 'b' : 'a') + state.slice(1);
   assert.equal(matchesOAuthState(state, different), false);
   for (const invalid of ['', state.slice(1), state + 'a', [state], { state }, null, undefined, 42, 'g'.repeat(64)]) {
