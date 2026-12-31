@@ -16,8 +16,8 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 | 05 Realtime | EM IMPLEMENTAÇÃO | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
 | 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
 | 07 Segurança e backup | HOMOLOGAÇÃO TÉCNICA APROVADA (598f372c; validação operacional pendente) | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
-| 08 Console | CANDIDATO INTEGRADO | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
-| 09 Certificação integrada | PENDENTE | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
+| 08 Console | HOMOLOGAÇÃO TÉCNICA APROVADA (7713a3a2; limites documentados) | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
+| 09 Certificação integrada | CANDIDATO EM HOMOLOGAÇÃO | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
 | 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
 | 11 Migração de aplicativos | DEPENDE DA FASE 10 | Piloto de baixo risco, reconciliação, rollback, migração gradual e Diga Aí por último |
 
@@ -434,3 +434,19 @@ Cinco gates verdes; Production Gate 52993695714 job 164082389637 falhou em PUT /
 ### Fase 08 — correção de fixture de ambiente e leitores independentes
 
 92773f15: cinco gates verdes, Production Gate 52997247394 job 164094301759 falhou em POST /api/projects/proj_local_1/environments, PostgreSQL 23505, constraint project_environments_project_id_slug_key. O fluxo ultrapassou os testes anteriores de atualização/auditoria de cotas, concorrência REST, limite Storage e criação de evento real; o teste de notificação tentava recriar staging já criado pelo fixture de workers. O slug deriva do tipo, não do nome. Reutilizar ambiente distinto existente, preferindo staging, com criação apenas na ausência de alternativa; afirmar que inbox estrangeiro não contém o evento. Não alterar constraint ou afrouxar isolamento. Acrescentado segundo usuário real com signup/login, acesso negado antes da associação, membro viewer sem permissão de editar cotas, leitura independente, confirmação persistida por usuário e acesso revogado após remoção da associação. Ambos SARIF do candidato anterior baixados e hashes recalculados: PR 52997255286 artefato 18342752443 2b8103dee351568ad58c3d2a4cb697b27a33ddbbd00fb86470d7fb9099c8605c; push 52997247384 artefato 18342849154 702404faf482bdc29a2dfee9e7c60f6af09e847202903f4878e81552ce60930b; ambos zero resultados, 540 artefatos e executionSuccessful=true. Novo candidato altera testes e registro, não runtime nem migrações. Exige nova homologação integral, ambos SARIF e auditoria. Sem merge/deploy.
+
+## Fase 09 — Certificação integrada (candidato)
+
+Base 7713a3a2d7dc956930106d4e17894a2f54fb1e54. [Aceite Fase 08](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/67#issuecomment-8259892393): seis gates, ambos SARIF zero, 638 arquivos, 315 componentes SBOM, 91 browser, 600 REST sem falha (p95 581,5ms). Provas de auditoria de cotas, concorrência REST e Storage, dois leitores independentes e revogação de membro aprovadas. Entradas históricas desmarcadas permanecem registros do momento em que foram escritas; não são revogação automática dos aceites posteriores, nem autorização operacional.
+
+| Item | Critério do candidato 09 |
+|---|---|
+| 09.1 | Preservar base e reconciliar evidências e limites cumulativos das fases 01–08 |
+| 09.2 | Carga mista: 12 rodadas, 6 lanes concorrentes Auth, REST/Realtime, Storage, Functions, Hosting e console, 72 operações lógicas, zero falhas, p95 por lane <=5000ms (orçamento adicional; REST anterior 2000ms mantido); reconciliação de dados |
+| 09.3 | Gate anterior de recuperação PostgreSQL/RustFS, Redis indisponível/replay, API restart, restore e perímetro permanece obrigatório |
+| 09.4 | Aplicar migrações reais da base 07 congelada em banco descartável separado, dados sintéticos, comparar checksums e dados, aplicar candidato e repetir idempotentemente; restaurar dump pré-upgrade em outro banco vazio e comparar o estado; não reverter source |
+| 09.5 | CI, Production Gate, CodeQL PR e push, S3 e executor; ambos SARIF integrais, hashes e auditorias npm/SBOM; inventário de segurança GitHub e proteção main ainda precisam de confirmação administrativa |
+| 09.6 | Artefatos JSON de carga e upgrade no pacote de evidência e checksums existentes; manter release imutável por SHA, sem publicar tag/release na main nesta rodada |
+| 09.7 | Runbook operacional, matriz de pendências e auditoria no mesmo SHA; nenhuma promoção automática |
+
+Limites: dados sintéticos, single-host de CI, carga limitada, sem SLA/HA ou capacidade física. Upgrade prova migrações e recuperação lógica do banco anterior, não upgrade/downgrade de binário completo ou migração de aplicativos reais. Teste de recuperação existente não representa failover online de todos os serviços simultaneamente. Segurança: não é auditoria exaustiva de segredos nem inexistência de vulnerabilidades; proteção da main e inventário de alertas dependem de permissão administrativa. Fase 10: VPS, DNS/TLS/WSS, firewall, segredos/roles, disco/capacidade, backup fora do host, restore físico/PITR quando habilitado, smoke público/rollback e requisitos legais/operacionais. Fase 11: migração piloto, reconciliação, rollback e Diga Aí por último. Cobrança e provedores pagos desabilitados; nenhuma contratação, merge, deploy ou migração real. Não declarar Fase 09 encerrada até provas do novo SHA.
