@@ -79,7 +79,7 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | 04-09 | Configuração CORS | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 04-10 | Expiração automática de arquivos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:161 e server/storage/realStorageEngine.ts:412: execução de lifecycle; agendamento, persistência e expiração real pendentes. |
 | 04-11 | Redimensionamento de imagens | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:162 e server/storage/realStorageEngine.ts:410: endpoint e transformImage; confirmar opções de tamanho, formatos e teste. |
-| 04-12 | Conversão WebP, AVIF, JPEG e PNG | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 04-12 | Conversão WebP, AVIF, JPEG e PNG | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/storage/realStorageEngine.ts:9,410: Sharp e transformação; comprovação individual dos quatro formatos e teste ainda pendentes. |
 | 04-13 | Multipart nativo com streaming | Parcial | E02 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:129–155 e server/storage/realStorageEngine.ts:293,353: upload de partes e conclusão; streaming nativo end-to-end e memória pendentes. |
 | 04-14 | CDN global integrada | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 04-15 | Verificação de arquivos maliciosos | Não identificado | E02 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -185,16 +185,16 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 11-01 | Hospedagem de sites estáticos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-02 | Deploy de aplicações | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-03 | Domínios personalizados | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-04 | Certificados TLS/SSL | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-05 | Histórico de versões | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-06 | Rollback | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-07 | URLs de preview | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-08 | Redirects e rewrites | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 11-01 | Hospedagem de sites estáticos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/hosting.ts:94–113 e server/platform/hostingEngine.ts:536: resolução pública de arquivos; montagem server.ts:132. Validar conteúdo, cache, escopo e regressão. |
+| 11-02 | Deploy de aplicações | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/hosting.ts:166–191 e server/platform/hostingEngine.ts:270,360–391: início, upload e finalização de artefato. Build de aplicação não demonstrado; não executar deploy. |
+| 11-03 | Domínios personalizados | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/hosting.ts:206–209 e server/platform/hostingEngine.ts:463–500: cadastro/verificação/autorização de domínio; migration 021:6–25. DNS real adiado. |
+| 11-04 | Certificados TLS/SSL | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | deploy/Caddyfile:3–4,26–36 e server/routes/hosting.ts:153: TLS sob demanda com autorização; certificado público e operação pendentes Fase 10. |
+| 11-05 | Histórico de versões | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/hosting.ts:165 e server/platform/hostingEngine.ts:267–281: consulta e incremento de versões persistidas; UI e retenção a validar. |
+| 11-06 | Rollback | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/hosting.ts:192 e server/platform/hostingEngine.ts:422–450: ativação de versão e supersedência; testar reativação anterior e recuperação. |
+| 11-07 | URLs de preview | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/hosting.ts:101,193 e server/platform/hostingEngine.ts:541–555: emissão e resolução de preview com ticket; validar validade/isolamento. |
+| 11-08 | Redirects e rewrites | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/hostingEngine.ts:85–116,521–522 e server/routes/hosting.ts:164: validação e resolução de redirects/rewrites; testes de comportamento e escopo pendentes. |
 | 11-09 | Integração automática com GitHub | Parcial | FUTURO | Opcional, não obrigatório; Conta externa / limites | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 11-10 | CDN global | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 11-10 | CDN global | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente — futuro | deploy/Caddyfile:11,20,36: proxy local localizado; CDN global não comprovada nesta inspeção; FUTURO, sem contratar. |
 | 11-11 | Server-Side Rendering (SSR) | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 11-12 | Builds gerenciados por framework | Não identificado | E09 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 11-13 | Templates de sites e aplicativos | Proposto | E09 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -202,9 +202,9 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 12-01 | Redimensionamento de imagens | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 12-01 | Redimensionamento de imagens | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/storage/realStorageEngine.ts:9,410 e server/routes/realStorage.ts:162: Sharp e endpoint de transformação; confirmar parâmetros e limites com teste. |
 | 12-02 | Corte e rotação | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 12-03 | Conversão de formatos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 12-03 | Conversão de formatos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/storage/realStorageEngine.ts:9,410: motor de transformação localizado; validar formatos de saída e integridade. |
 | 12-04 | Compressão de imagens | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 12-05 | Geração automática de thumbnails | Parcial | E09 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 12-06 | Geração de avatares | Não identificado | E09 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -217,15 +217,15 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 13-01 | Segmentação de usuários | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 13-01 | Segmentação de usuários | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:161–168,244 e server/platform/messagingEngine.ts:209–215: segmentos e seleção de audiência; entrega própria/escopo pendentes. |
 | 13-02 | Agendamento | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:179–192,262: registro e seleção por scheduled_at; entrega e persistência após restart não reexecutadas. |
-| 13-03 | Templates | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 13-03 | Templates | Existente | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:227–230 e server/db/migrations/022_advanced_platform_phase7.sql:203–218: templates por canal e campanhas; integrar transporte próprio. |
 | 13-04 | Integração FCM | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/platform/messagingEngine.ts:50–51,206: depende de credencial FCM; não ativar, provar bloqueio no perfil independente. |
 | 13-05 | Registro de dispositivos | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:137: INSERT de dispositivo com escopo; contrato/rota/revogação e teste real pendentes. |
-| 13-06 | Notificações individuais | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 13-07 | Notificações em massa | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 13-06 | Notificações individuais | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:209–215: seleção por userId/deviceIds; entrega independente, ACK e revogação pendentes. |
+| 13-07 | Notificações em massa | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:213–215: seleção por lista de usuários/plataforma/dispositivos; transporte próprio e carga pendentes. |
 | 13-08 | Web Push independente | Parcial | FUTURO | Adiar / avaliar dependência; Serviço do navegador | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 13-09 | Histórico e métricas de entrega | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 13-09 | Histórico e métricas de entrega | Parcial | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Parcial — estático | server/platform/messagingEngine.ts:88–93,241–242: contadores persistidos de tentativa/entrega/falha; comprovar sem FCM e distinguir ACK. |
 | 13-10 | Integração direta com Apple APNs | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 13-11 | Provedores alternativos de envio | Proposto | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 13-12 | Seleção automática de canais | Proposto | E06 | Adaptar para transporte próprio; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -233,14 +233,14 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 14-01 | Templates personalizados | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 14-02 | Campanhas | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 14-03 | Agendamento de envios | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 14-04 | Verificação de contatos | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 14-01 | Templates personalizados | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/platform/advancedPlatformEngine.ts:227–228 e server/db/migrations/022_advanced_platform_phase7.sql:203–218: templates email com assunto/corpo; server/routes/advancedPlatform.ts:82–83; renderização e SMTP local pendentes. |
+| 14-02 | Campanhas | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/platform/advancedPlatformEngine.ts:229–230,244 e server/routes/advancedPlatform.ts:84–87: CRUD/envio de campanhas; SMTP local e idempotência pendentes. |
+| 14-03 | Agendamento de envios | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/platform/advancedPlatformEngine.ts:230 e server/db/migrations/022_advanced_platform_phase7.sql:241: scheduled_at e índice de fila; execução/restart pendentes. |
+| 14-04 | Verificação de contatos | Existente | E06 | Verificar / preservar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/platform/advancedPlatformEngine.ts:244 e server/routes/advancedPlatform.ts:86: seleção exige email_verified; confirmar fluxo de verificação e entrega em caixa local. |
 | 14-05 | Integração SMTP | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/auth/emailService.ts:1,26–27: Nodemailer e SMTP_HOST requerido; MTA local e testes de entrega pendentes. |
-| 14-06 | E-mails de autenticação | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 14-07 | Recuperação de senha | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 14-08 | E-mails transacionais | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 14-06 | E-mails de autenticação | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/auth/emailService.ts:41,51 e server/routes/realAuth.ts:110–111: verificação e boas-vindas; SMTP local e teste pendentes. |
+| 14-07 | Recuperação de senha | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/auth/emailService.ts:46 e server/routes/realAuth.ts:112–113: reset; teste local e consumo único pendentes. |
+| 14-08 | E-mails transacionais | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Parcial — estático | server/auth/emailService.ts:36–37,55: envio genérico e alerta; entrega local, limites e bounce pendentes. |
 | 14-09 | Gerenciamento de descadastros | Parcial | E06 | Completar / validar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 14-10 | Editor visual de e-mails | Não identificado | E06 | Investigar / implementar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 14-11 | Métricas de abertura e cliques | Não identificado | E06 | Investigar / implementar; SMTP próprio; domínio e rede na implantação | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -249,22 +249,22 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 15-01 | Campanhas e segmentação | Existente | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-02 | Agendamento | Existente | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-03 | Templates | Existente | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-04 | Integração Twilio | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-05 | SMS de autenticação | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-06 | Códigos OTP | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-07 | Mensagens transacionais | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 15-08 | Relatórios avançados de entrega | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 15-01 | Campanhas e segmentação | Existente | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:230,244: canal sms e seleção de audiência; sem executar; custo de operadora adiado. |
+| 15-02 | Agendamento | Existente | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:230 e server/db/migrations/022_advanced_platform_phase7.sql:241: agendamento por campanha inclui sms; transporte desativado no plano. |
+| 15-03 | Templates | Existente | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:228: templates aceitam sms; não ativar envio. |
+| 15-04 | Integração Twilio | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/auth/smsService.ts:11–19: Twilio exige configuração externa; não contratar nem enviar. |
+| 15-05 | SMS de autenticação | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/routes/realAuth.ts:122–123 e server/auth/smsService.ts:19: OTP por telefone; não chamar provedor. |
+| 15-06 | Códigos OTP | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/auth/smsService.ts:19: método sendOtp; validar bloqueio no perfil independente. |
+| 15-07 | Mensagens transacionais | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:244 e server/auth/smsService.ts:12–16: envio genérico sms; operação externa adiada. |
+| 15-08 | Relatórios avançados de entrega | Parcial | FUTURO | Adiar / desativar; Operadora / custo por uso | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:244: contadores agregado de campanha; relatórios avançados por entrega não demonstrados; FUTURO. |
 | 15-09 | Provedores alternativos | Não identificado | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 15-10 | Roteamento por custo e disponibilidade | Proposto | FUTURO | Adiar / desativar; Operadora / custo por uso | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 16. In-App Messaging — dossiê p. 30
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 16-01 | Segmentação de usuários | Existente | E06 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 16-02 | Campanhas integradas ao Analytics | Parcial | E06 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 16-01 | Segmentação de usuários | Existente | E06 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:161–168,179–183: segmentos e regras; integração ao canal in-app e teste Android pendentes. |
+| 16-02 | Campanhas integradas ao Analytics | Parcial | E06 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:230,244 e server/routes/advancedPlatform.ts:84–86: campanhas e audiência; ligação com eventos Analytics/in-app não comprovada. |
 | 16-03 | Mensagens exibidas dentro do aplicativo | Não identificado | E06 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 16-04 | Pop-ups personalizados | Não identificado | E06 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 16-05 | Banners e cards | Não identificado | E06 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -277,15 +277,15 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 17-01 | Registro de eventos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-02 | Usuários e sessões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 17-01 | Registro de eventos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:34 e server/platform/advancedPlatformEngine.ts:197, server/db/migrations/022_advanced_platform_phase7.sql:86–101: ingestão em lote e SQL; testar captura Android, privacidade e persistência. |
+| 17-02 | Usuários e sessões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:197–198: subject_id/session_id, contagens distintas; validar semântica e SDK. |
 | 17-03 | Funis de conversão | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:199: cálculo de funil a partir de analytics_events; captura móvel, rota/UI e teste de métricas pendentes. |
 | 17-04 | Retenção D1, D7 e D30 | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:201: cálculo de coortes D1/D7/D30; captura móvel, contrato e teste pendentes. |
-| 17-05 | Análise por coortes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-06 | Métricas diárias | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-07 | Segmentação | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-08 | Analytics em tempo real | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 17-09 | Eventos móveis automáticos | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 17-05 | Análise por coortes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:201 e server/routes/advancedPlatform.ts:59: coortes D1/D7/D30; reproduzir cálculo e janela temporal. |
+| 17-06 | Métricas diárias | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:198 e src/brisabase/services/advancedPlatformService.ts:9: agrupamento diário e cliente console; testar dados reais. |
+| 17-07 | Segmentação | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:161–168,197: segmentos e propriedades de usuário; integração de filtro Analytics e teste pendentes. |
+| 17-08 | Analytics em tempo real | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:34,57 e server/platform/advancedPlatformEngine.ts:197–198: ingestão e consultas; streaming instantâneo não demonstrado. |
+| 17-09 | Eventos móveis automáticos | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:34 e server/platform/advancedPlatformEngine.ts:197: endpoint genérico de eventos; captura automática Android não demonstrada. |
 | 17-10 | Atribuição de campanhas | Não identificado | E07 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 17-11 | Análise de receita dos aplicativos | Não identificado | E07 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 17-12 | Dashboards personalizáveis | Proposto | E07 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -293,16 +293,16 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 18-01 | Registro de crashes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-02 | Registro de erros | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-03 | Registro de ANRs | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-04 | Stack traces | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-05 | Usuários afetados | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-06 | Monitoramento de latência | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-07 | Indicadores P95 | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-08 | Saúde das versões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-09 | Captura automática por SDK móvel | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 18-10 | Agrupamento inteligente de falhas | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 18-01 | Registro de crashes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:204 e server/routes/advancedPlatform.ts:35, server/db/migrations/022_advanced_platform_phase7.sql:103–122: ingestão do tipo crash e persistência; captura real Android e testes pendentes. |
+| 18-02 | Registro de erros | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:204 e server/routes/advancedPlatform.ts:35, server/db/migrations/022_advanced_platform_phase7.sql:103–122: ingestão do tipo error e persistência; captura real Android e testes pendentes. |
+| 18-03 | Registro de ANRs | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:204 e server/routes/advancedPlatform.ts:35, server/db/migrations/022_advanced_platform_phase7.sql:103–122: ingestão do tipo anr e persistência; captura real Android e testes pendentes. |
+| 18-04 | Stack traces | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:204 e server/db/migrations/022_advanced_platform_phase7.sql:114: stack persistida; recuperação no console, simbolicação e privacidade pendentes. |
+| 18-05 | Usuários afetados | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:205: usuários distintos por tipo e release; validar cardinalidade e privacidade. |
+| 18-06 | Monitoramento de latência | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:204–205 e server/db/migrations/022_advanced_platform_phase7.sql:115: duration_ms e agregação de desempenho; captura real e teste pendentes. |
+| 18-07 | Indicadores P95 | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:205: percentile_cont(0.95) sobre durações; validar amostra e unidade. |
+| 18-08 | Saúde das versões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:205 e src/brisabase/services/advancedPlatformService.ts:10: saúde agregada por release; integração ao artefato e teste pendentes. |
+| 18-09 | Captura automática por SDK móvel | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:35 e server/platform/advancedPlatformEngine.ts:204: ingestão aceita telemetria, não comprova SDK móvel automático. |
+| 18-10 | Agrupamento inteligente de falhas | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:205: agrupamento por tipo, release e nome de desempenho; agrupamento inteligente por causa não demonstrado. |
 | 18-11 | Simbolicação de falhas nativas | Não identificado | E07 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 18-12 | Rastreamento automático de inicialização | Não identificado | E07 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 18-13 | Diagnóstico de erros com IA | Proposto | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -310,41 +310,41 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 19-01 | Configuração sem atualizar o aplicativo | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-02 | Parâmetros versionados | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-03 | Condições de configuração | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-04 | Segmentação | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-05 | Feature Flags | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-06 | Rollout gradual | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-07 | Configuração por usuário | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-08 | Ambientes separados | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-09 | Cache local e fallback no SDK | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 19-10 | Atualização instantânea por Realtime | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 19-01 | Configuração sem atualizar o aplicativo | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:32 e server/platform/advancedPlatformEngine.ts:179–186: avaliação remota por API; consumo Android sem atualização pendente. |
+| 19-02 | Parâmetros versionados | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:171 e server/db/migrations/022_advanced_platform_phase7.sql:28: versão incrementada em alteração; histórico/rollback e teste pendentes. |
+| 19-03 | Condições de configuração | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:171,181–183: condições persistidas e avaliação de regras; validar precedência. |
+| 19-04 | Segmentação | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:161–168,181–185: segmentos usados em avaliação; isolamento e testes pendentes. |
+| 19-05 | Feature Flags | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:174–185 e server/routes/advancedPlatform.ts:48–50: CRUD/eval de feature flags; teste real pendente. |
+| 19-06 | Rollout gradual | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:175,185 e server/db/migrations/022_advanced_platform_phase7.sql:43: rollout por basis points e bucket; estabilidade e amostragem pendentes. |
+| 19-07 | Configuração por usuário | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:179–185: avaliação por subjectId/atributos; validar identidade e contrato Android. |
+| 19-08 | Ambientes separados | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:180 e server/db/migrations/022_advanced_platform_phase7.sql:34,52: consultas por project_id/environment_id; negativos entre ambientes pendentes. |
+| 19-09 | Cache local e fallback no SDK | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:32: avaliação disponível online; cache e fallback Android não demonstrados. |
+| 19-10 | Atualização instantânea por Realtime | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:32,45–50: endpoints HTTP; atualização instantânea por Realtime não demonstrada. |
 | 19-11 | Desativação automática de recursos instáveis | Proposto | E07 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 20. Experiments — dossiê p. 34
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 20-01 | Criação de experimentos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-02 | Múltiplas variantes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-03 | Distribuição percentual | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-04 | Atribuição persistente de participantes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-05 | Métricas de conversão | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-06 | Seleção da variante vencedora | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-07 | Pausa e encerramento | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 20-08 | Significância estatística avançada | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 20-01 | Criação de experimentos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/advancedPlatform.ts:53–54 e server/platform/advancedPlatformEngine.ts:190–191: cadastro/lista e tabela server/db/migrations/022_advanced_platform_phase7.sql:54; teste pendente. |
+| 20-02 | Múltiplas variantes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:191: duas a vinte variantes; teste de validação e UI pendentes. |
+| 20-03 | Distribuição percentual | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:191,193: pesos totalizando 10000 basis points e seleção por bucket; teste de distribuição pendente. |
+| 20-04 | Atribuição persistente de participantes | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:193 e server/db/migrations/022_advanced_platform_phase7.sql:75–84: consulta/insert com conflito por sujeito; concorrência e estabilidade a testar. |
+| 20-05 | Métricas de conversão | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:194 e server/routes/advancedPlatform.ts:56: métricas de conversão por variante; teste com dados e atribuição pendentes. |
+| 20-06 | Seleção da variante vencedora | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:192: aceita winnerVariant dentre variantes; seleção estatística automática não comprovada. |
+| 20-07 | Pausa e encerramento | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:192 e server/routes/advancedPlatform.ts:55: status paused/completed/cancelled; validar transições e UI. |
+| 20-08 | Significância estatística avançada | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:194: métricas de conversão; significância estatística avançada não demonstrada. |
 | 20-09 | Experimentos multivariados | Não identificado | E07 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 20-10 | Otimização automática de variantes | Proposto | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 21. App Distribution — dossiê p. 35
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 21-01 | Cadastro de versões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 21-02 | Armazenamento dos artefatos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 21-03 | Histórico de releases | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 21-04 | Saúde das versões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 21-05 | Distribuição completa de APK/AAB | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 21-06 | Distribuição de versões iOS | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 21-01 | Cadastro de versões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:208 e server/routes/advancedPlatform.ts:65, server/db/migrations/022_advanced_platform_phase7.sql:124–137: cadastro persistente de release; teste de escopo pendente. |
+| 21-02 | Armazenamento dos artefatos | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:208: valida referência existente no Storage; upload/hash/assinatura do APK ainda não comprovados. |
+| 21-03 | Histórico de releases | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:207–208 e server/routes/advancedPlatform.ts:64–65: listagem/criação de releases; retenção e histórico UI pendentes. |
+| 21-04 | Saúde das versões | Existente | E07 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:205: métricas por release; correlação com distribuição e teste pendentes. |
+| 21-05 | Distribuição completa de APK/AAB | Parcial | E07 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:208: cadastro de platform e referência de artefato; instalação APK/AAB, assinatura e distribuição real pendentes. |
+| 21-06 | Distribuição de versões iOS | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente — futuro | server/platform/advancedPlatformEngine.ts:208: platform genérico; distribuição iOS não demonstrada e adiada. |
 | 21-07 | Grupos de testadores | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 21-08 | Convites por e-mail | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 21-09 | Notificação de nova versão | Parcial | E07 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -375,14 +375,14 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
 | 23-01 | Busca textual Full-text Search | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:215: to_tsvector/plainto_tsquery/ts_rank; índices, rota/UI e testes de relevância pendentes. |
-| 23-02 | Índices GIN | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 23-03 | Armazenamento de embeddings | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 23-02 | Índices GIN | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/db/migrations/022_advanced_platform_phase7.sql:169: índice GIN de texto; execução e plano de consulta pendentes. |
+| 23-03 | Armazenamento de embeddings | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/db/migrations/022_advanced_platform_phase7.sql:163 e server/platform/advancedPlatformEngine.ts:213: array DOUBLE PRECISION e upsert de embedding; dimensão/isolamento/relevância pendentes. |
 | 23-04 | Similaridade por cosseno | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:99,215: cosine e seleção limitada por MAX_VECTOR_SCAN_DOCUMENTS; teste de relevância e escala pendentes. |
 | 23-05 | Busca híbrida | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:215: combina FTS/cosseno em modo hybrid; contrato e relevância pendentes. |
-| 23-06 | Metadados de documentos | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 23-07 | RAG integrado | Existente | FUTURO | Adiar geração por IA; Modelos / capacidade | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 23-06 | Metadados de documentos | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/db/migrations/022_advanced_platform_phase7.sql:162 e server/platform/advancedPlatformEngine.ts:213: metadata JSONB em documentos; filtros e teste pendentes. |
+| 23-07 | RAG integrado | Existente | FUTURO | Adiar geração por IA; Modelos / capacidade | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:223 e server/routes/advancedPlatform.ts:39,79: RAG usa embedding e chat de provedores; manter geração desativada. |
 | 23-08 | Motor vetorial dedicado com pgvector | Parcial | E03 | Implementar extensão nativa; Próprio; medir recursos | Pendente — implementação não comprovada | server/platform/advancedPlatformEngine.ts:215: varredura limitada e cosseno em código; pgvector nativo não demonstrado por este motor; revisar schema, índices e testes. |
-| 23-09 | Busca semântica em grande escala | Parcial | E03 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 23-09 | Busca semântica em grande escala | Parcial | E03 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/platform/advancedPlatformEngine.ts:215 e server/tests/advanced-platform-phase7-contract.test.cjs:26: varredura de até 500 documentos; busca em escala não comprovada. |
 | 23-10 | Índices vetoriais HNSW e IVFFlat | Não identificado | E03 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 23-11 | Indexação automática de documentos | Proposto | E03 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 23-12 | Pesquisa unificada em SQL, NoSQL e arquivos | Proposto | E03 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -390,14 +390,14 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 24-01 | Gateway compatível com OpenAI | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-02 | Configuração de provedores | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-03 | Chaves de API criptografadas | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-04 | Geração de texto | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-05 | Geração de embeddings | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-06 | Integração RAG | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-07 | Controle de tokens e custos | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 24-08 | Monitoramento de latência | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 24-01 | Gateway compatível com OpenAI | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:221: chamada chat/completions compatível; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-02 | Configuração de provedores | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:218–220: CRUD de provedores com configuração; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-03 | Chaves de API criptografadas | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:219: encryptSecret para chave de provedor; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-04 | Geração de texto | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:221: geração via HTTP; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-05 | Geração de embeddings | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:222: geração de embeddings via HTTP; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-06 | Integração RAG | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:223: RAG combina busca e geração; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-07 | Controle de tokens e custos | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:221–224: tokens, pricing e cost_usd registrados; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
+| 24-08 | Monitoramento de latência | Existente | FUTURO | Adiar / desativar; Externo ou capacidade extra | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:221–224: latency_ms persistida e agregada; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
 | 24-09 | Geração de imagens | Parcial | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 24-10 | Modelos multimodais | Parcial | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 24-11 | Modelos locais de IA | Não identificado | FUTURO | Adiar / desativar; Externo ou capacidade extra | Pendente | Não comprovado individualmente; auditar no SHA base. |
