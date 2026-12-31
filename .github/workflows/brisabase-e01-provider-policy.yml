@@ -25,6 +25,7 @@ on:
       - 'server/tests/docker.restore-drill.test.ts'
       - 'server/tests/password-recovery.integration.test.ts'
       - 'docker-compose.production.yml'
+      - 'docs/FEATURE_MATRIX.md'
       - 'package.json'
       - '.github/workflows/brisabase-e01-provider-policy.yml'
 permissions:
@@ -101,3 +102,22 @@ jobs:
       - name: Remove only this disposable stack
         if: always()
         run: docker compose down --volumes --remove-orphans
+
+  legacy-regression:
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      BRISABASE_EXTERNAL_PROVIDER_PROFILE: legacy
+      BILLING_PROVIDER: disabled
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run release:manifest:verify
+      - name: Run legacy unit, security and build regression
+        run: npm run test:ci
