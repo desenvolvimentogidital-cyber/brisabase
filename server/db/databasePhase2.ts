@@ -1,4 +1,5 @@
 import { escapeIdentifier, escapeLiteral } from 'pg';
+import type { QueryConfig } from 'pg';
 import { postgres } from './postgres';
 import { realProjectDatabase } from './realProjectDatabase';
 import { ColumnDef, TableDef } from './projectDatabase';
@@ -319,7 +320,8 @@ export class DatabasePhase2Engine {
     await postgres.transaction(async client=>{
       await client.query("SET LOCAL statement_timeout = '10000ms'");
       await client.query("SET LOCAL lock_timeout = '3000ms'");
-      await client.query({text:`CREATE TYPE ${quote(schema)}.${quote(name)} AS ENUM (${escaped})`,queryMode:'extended',values:[]});
+      const statement:QueryConfig & {queryMode:'extended'}={text:`CREATE TYPE ${quote(schema)}.${quote(name)} AS ENUM (${escaped})`,queryMode:'extended',values:[]};
+      await client.query(statement);
     });
     return { name, values: cleaned };
   }

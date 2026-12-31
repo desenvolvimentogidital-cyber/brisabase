@@ -398,3 +398,7 @@ Candidato 32e71591: 6/6 workflows verdes, SARIF PR 0, SARIF push 4 (SQL em funç
 ### Auditoria final — ENUM residual
 
 e1547949: SARIF PR zero e push um novo alerta de SQL em CREATE TYPE ENUM; os quatro alertas de função/view/view materializada/migração anteriores não constam nos relatórios. Novo candidato substitui escape manual pelo escapeLiteral do driver e valida labels por tipo, tamanho UTF-8 e unicidade, com regressão Docker. Fechamento 07.1/07.5 ainda condicionado a PR e push zerados, seis gates verdes no mesmo SHA e revisão de evidências. Não iniciar fase 08 automaticamente.
+
+### Auditoria final — correção de tipagem ENUM
+
+837178a2: ambos os relatórios SARIF completos (PR e push) com zero resultados e 535 artefatos cada, hashes conferidos. CI falhou TS2769 em databasePhase2.ts; candidato seguinte usa QueryConfig & {queryMode:'extended'}, sem retirar as proteções ENUM. Homologação integral do novo SHA e auditoria de encerramento pendentes. Não transferir status verde entre commits.
