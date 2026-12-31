@@ -9,6 +9,8 @@ on:
       - 'server/enterprise/enterpriseEngine.ts'
       - 'server/observability/alertWebhook.ts'
       - 'server/auth/smsService.ts'
+      - 'server/auth/emailService.ts'
+      - 'server/webhooks/webhookEngine.ts'
       - 'server/auth/oauth.ts'
       - 'server/platform/messagingEngine.ts'
       - 'server/platform/advancedPlatformEngine.ts'
@@ -35,4 +37,4 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:e01:providers
       - name: Legacy static contracts
-        run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs && node server/tests/billing-enterprise-iac-phase8-contract.test.cjs
+        run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs && node server/tests/billing-enterprise-iac-phase8-contract.test.cjs && node server/tests/storage-realtime-webhooks-phase4-contract.test.cjs

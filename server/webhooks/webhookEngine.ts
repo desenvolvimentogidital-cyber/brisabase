@@ -3,6 +3,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { postgres } from '../db/postgres';
 import { config } from '../config';
+import { assertExternalProviderAllowed, externalProviderAllowed } from '../security/externalProviderPolicy';
 import { decryptSecret, encryptSecret } from '../auth/cryptoUtils';
 import { logger } from '../logger';
 import { WebhookContext, WebhookDefinition, WebhookDelivery } from './types';
@@ -77,6 +78,7 @@ function privateAddress(address: string): boolean {
 }
 
 async function validateTarget(raw: string): Promise<URL> {
+  assertExternalProviderAllowed(config.externalProviderProfile, 'application-webhook');
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error('Webhook target URL is invalid.'); }
   const allowHttp = config.testMode && ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
@@ -95,6 +97,7 @@ export class WebhookEngine {
   private processing = false;
 
   public start(): void {
+    if (!externalProviderAllowed(config.externalProviderProfile, 'application-webhook')) return;
     if (this.timer) return;
     this.timer = setInterval(() => void this.processQueue(), 1000);
     this.timer.unref?.();
@@ -112,6 +115,7 @@ export class WebhookEngine {
   }
 
   public async create(ctx: WebhookContext, input: { name: string; targetUrl: string; events: string[]; customHeaders?: Record<string,string>; maxAttempts?: number; timeoutMs?: number }): Promise<WebhookDefinition> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'application-webhook');
     const name = String(input.name || '').trim(); if (!name || name.length > 120) throw new Error('Webhook name is required and must be at most 120 characters.');
     await validateTarget(input.targetUrl);
     const events = normalizeEvents(input.events);
@@ -122,6 +126,7 @@ export class WebhookEngine {
   }
 
   public async update(ctx: WebhookContext, webhookId: string, input: Partial<{ name: string; targetUrl: string; events: string[]; customHeaders: Record<string,string>; active: boolean; maxAttempts: number; timeoutMs: number }>): Promise<WebhookDefinition | null> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'application-webhook');
     const current = await this.get(ctx, webhookId); if (!current) return null;
     const targetUrl = input.targetUrl ?? current.targetUrl; await validateTarget(targetUrl);
     const name = input.name === undefined ? current.name : String(input.name).trim(); if(!name||name.length>120) throw new Error('Webhook name is required and must be at most 120 characters.');
@@ -148,6 +153,7 @@ export class WebhookEngine {
   }
 
   public async emit(ctx: WebhookContext, eventType: string, payload: Record<string, unknown>, eventId = `evt_${randomUUID()}`): Promise<number> {
+    if (!externalProviderAllowed(config.externalProviderProfile, 'application-webhook')) return 0;
     const hooks = await postgres.query<any>('SELECT * FROM webhooks WHERE project_id=$1 AND environment_id=$2 AND active=TRUE', [ctx.projectId,ctx.environmentId]);
     let queued = 0;
     for (const hook of hooks) {
@@ -161,6 +167,7 @@ export class WebhookEngine {
   }
 
   public async test(ctx: WebhookContext, webhookId: string): Promise<WebhookDelivery> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'application-webhook');
     const hook = await this.get(ctx, webhookId); if (!hook) throw new Error('Webhook not found.');
     const eventId = `test_${randomUUID()}`;
     await postgres.execute('INSERT INTO webhook_deliveries(id,webhook_id,organization_id,project_id,environment_id,event_id,event_type,payload,status,next_attempt_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,\'pending\',now())', [id('whd'),hook.id,ctx.organizationId,ctx.projectId,ctx.environmentId,eventId,'webhook.test',JSON.stringify({ test: true, timestamp: new Date().toISOString() })]);
@@ -171,6 +178,7 @@ export class WebhookEngine {
   }
 
   public async replay(ctx: WebhookContext, deliveryId: string): Promise<WebhookDelivery> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'application-webhook');
     const source = (await postgres.query<any>('SELECT d.* FROM webhook_deliveries d JOIN webhooks w ON w.id=d.webhook_id WHERE d.id=$1 AND d.project_id=$2 AND d.environment_id=$3', [deliveryId,ctx.projectId,ctx.environmentId]))[0];
     if (!source) throw new Error('Webhook delivery not found.');
     const newId = id('whd');
@@ -180,6 +188,7 @@ export class WebhookEngine {
   }
 
   public async processQueue(): Promise<void> {
+    if (!externalProviderAllowed(config.externalProviderProfile, 'application-webhook')) return;
     if (this.processing) return; this.processing = true;
     try {
       await postgres.execute(`UPDATE webhook_deliveries SET status='failed', next_attempt_at=now(), last_error=COALESCE(last_error,'Recovered after an interrupted worker execution.'), updated_at=now() WHERE status='processing' AND updated_at < now() - interval '2 minutes'`);
@@ -201,6 +210,7 @@ export class WebhookEngine {
   }
 
   private async deliver(row: any, alreadyClaimed = false): Promise<void> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'application-webhook');
     const attempt = alreadyClaimed ? Number(row.attempt_count || 1) : Number(row.attempt_count || 0) + 1;
     if (!alreadyClaimed) await postgres.execute('UPDATE webhook_deliveries SET status=\'processing\',attempt_count=$2,updated_at=now() WHERE id=$1', [row.id,attempt]);
     const body = JSON.stringify({ id: row.event_id, type: row.event_type, created_at: row.created_at, data: row.payload });

@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-import { parseExternalProviderProfile, assertIndependentBilling, assertIndependentTelemetry } from './security/externalProviderPolicy';
+import { parseExternalProviderProfile, assertIndependentBilling, assertIndependentTelemetry, assertIndependentSmtp } from './security/externalProviderPolicy';
 dotenv.config();
 
 type DeploymentMode = 'managed' | 'self-hosted';
@@ -362,3 +362,5 @@ assertIndependentTelemetry(config.externalProviderProfile, {
   alertToken: config.observability.alertWebhookToken,
   otlpEndpoint: config.observability.otlpEndpoint,
 });
+
+assertIndependentSmtp(config.externalProviderProfile, config.smtp);

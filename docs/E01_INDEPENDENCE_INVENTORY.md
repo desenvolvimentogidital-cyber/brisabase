@@ -101,3 +101,7 @@ BRISABASE_EXTERNAL_PROVIDER_PROFILE aceita somente legacy (default quando ausent
 ## E01-H — expansão da política opt-in
 
 E01-G focal aprovado no run 53023780272 para o SHA anterior. E01-H acrescenta SSO enterprise, SCIM, SIEM, DNS enterprise, webhook de alertas e OTLP à política de adiamento. Bloqueios preservam administração local e não removem configuração histórica. Não iniciar o perfil independente sobre instalação com enforce_sso ativo: nenhuma política de acesso anterior foi afrouxada e o preflight de transição deve comprovar acesso administrativo local antes de ativação. Webhooks de aplicação, SMTP, egress para endpoints de serviços, cliente web, validação de recursos/licenças e testes reais continuam pendentes. Ainda não há homologação integral nem aprovação para implantação.
+
+## E01-I — limite de SMTP e pausa temporária de webhooks
+
+E01-H focal aprovado. O SMTP independente habilitado fica restrito à configuração mailpit:1025 sem autenticação/TLS para testes; não autoriza envio público. Webhooks de aplicação suspensos por padrão no perfil independente, preservando fila já existente, mas não gerando novas entregas durante a suspensão. O perfil legacy mantém entregas anteriores. A futura política de destinos locais deve preservar validação SSRF, autenticação e escopo; não confundir a restrição de configuração com firewall ou prova de egress. Testes reais Mailpit e boot sem credenciais externas continuam pendentes.

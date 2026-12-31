@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { parseExternalProviderProfile, externalProviderAllowed, assertExternalProviderAllowed, assertIndependentBilling, assertIndependentTelemetry, type DeferredProvider } from '../security/externalProviderPolicy';
+import { parseExternalProviderProfile, externalProviderAllowed, assertExternalProviderAllowed, assertIndependentBilling, assertIndependentTelemetry, assertIndependentSmtp, type DeferredProvider } from '../security/externalProviderPolicy';
 
 async function main(): Promise<void> {
-  const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle','enterprise-sso','enterprise-scim','enterprise-siem','enterprise-dns','alert-webhook','otlp'];
+  const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle','enterprise-sso','enterprise-scim','enterprise-siem','enterprise-dns','alert-webhook','otlp','application-webhook','external-smtp'];
   assert.equal(parseExternalProviderProfile(undefined), 'legacy');
   assert.equal(parseExternalProviderProfile('legacy'), 'legacy');
   assert.equal(parseExternalProviderProfile('independent'), 'independent');
@@ -22,6 +22,19 @@ async function main(): Promise<void> {
     assert.throws(()=>assertIndependentTelemetry('independent',{...noTelemetry,...settings}),{code:'EXTERNAL_PROVIDER_DISABLED'});
     assert.doesNotThrow(()=>assertIndependentTelemetry('legacy',{...noTelemetry,...settings}));
   }
+  const localSmtp = {enabled:true,host:'mailpit',port:1025,secure:false,user:'',password:''};
+  assert.doesNotThrow(()=>assertIndependentSmtp('independent',localSmtp));
+  assert.doesNotThrow(()=>assertIndependentSmtp('independent',{...localSmtp,enabled:false,host:'smtp.example.invalid'}));
+  for (const override of [{host:'smtp.example.invalid'},{host:'mailpit.example.invalid'},{host:'127.0.0.1'},{port:587},{secure:true},{user:'synthetic'},{password:'synthetic'}]) {
+    assert.throws(()=>assertIndependentSmtp('independent',{...localSmtp,...override}),{code:'EXTERNAL_PROVIDER_DISABLED'});
+    assert.doesNotThrow(()=>assertIndependentSmtp('legacy',{...localSmtp,...override}));
+  }
+  process.env.SMTP_ENABLED = 'true';
+  process.env.SMTP_HOST = 'mailpit';
+  process.env.SMTP_PORT = '1025';
+  process.env.SMTP_SECURE = 'false';
+  process.env.SMTP_USER = '';
+  process.env.SMTP_PASSWORD = '';
   process.env.ALERT_WEBHOOK_ENABLED = 'false';
   process.env.ALERT_WEBHOOK_URL = '';
   process.env.ALERT_WEBHOOK_TOKEN = '';
@@ -84,6 +97,20 @@ async function main(): Promise<void> {
       assert.equal(dispatcher.status().queued,0);
       assert.equal(dispatcher.status().delivered,0);
     } finally { dispatcher.stop(); }
+    const { webhookEngine } = await import('../webhooks/webhookEngine');
+    await assert.rejects(webhookEngine.create(ctx,{name:'test',targetUrl:'https://example.invalid',events:['*']}),blocked);
+    await assert.rejects(webhookEngine.update(ctx,'synthetic',{active:true}),blocked);
+    await assert.rejects(webhookEngine.test(ctx,'synthetic'),blocked);
+    await assert.rejects(webhookEngine.replay(ctx,'synthetic'),blocked);
+    assert.equal(await webhookEngine.emit(ctx,'database.insert',{}),0);
+    await webhookEngine.processQueue();
+    const { emailService } = await import('../auth/emailService');
+    const originalSmtp = {...config.smtp};
+    try {
+      config.smtp.host = 'smtp.example.invalid';
+      await assert.rejects(emailService.sendEmail({to:'synthetic@example.invalid',subject:'test',body:'test'}),blocked);
+      assert.equal((await emailService.healthCheck()).status,'degraded');
+    } finally { Object.assign(config.smtp,originalSmtp); }
     assert.equal(calls,0,'No fetch call may be attempted');
     console.log('E01 provider policy: legacy compatibility checks and direct denial checks passed; 0 fetch calls.');
   } finally { globalThis.fetch = originalFetch; }

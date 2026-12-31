@@ -1,5 +1,6 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import { config } from '../config';
+import { assertIndependentSmtp } from '../security/externalProviderPolicy';
 
 export interface EmailMessage {
   to: string;
@@ -21,6 +22,7 @@ export class SmtpEmailService implements EmailService {
   private transporter: Transporter | null = null;
 
   private getTransporter(): Transporter {
+    assertIndependentSmtp(config.externalProviderProfile, config.smtp);
     if (this.transporter) return this.transporter;
     if (!config.smtp.enabled) throw new Error('[BRISABASE MAIL ERROR] SMTP is disabled by SMTP_ENABLED=false.');
     if (!config.smtp.host) throw new Error('[BRISABASE MAIL ERROR] SMTP_HOST is required.');
