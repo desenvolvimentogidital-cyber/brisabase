@@ -1,4 +1,4 @@
-import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
+import { hasMalformedCredentialHeaders, selectRequestCredential } from '../auth/credentialHeaders';
 import { rateLimit as httpRateLimit } from 'express-rate-limit';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
@@ -23,14 +23,6 @@ const activeEngine = (): any => config.testMode ? functionEngine : persistentFun
 
 const invocationLimits = new Map<string, { count: number; resetAt: number }>();
 
-function rawApiKey(req: Request): string | undefined {
-  const apiKey = (req.headers.apikey as string) || (req.headers['x-apikey'] as string);
-  if (apiKey) return apiKey;
-  const bearer = req.headers.authorization;
-  const token = bearer?.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
-  return /^(bb_pub_|bb_sec_|bb_srv_)/.test(token) ? token : undefined;
-}
-
 async function validScope(organizationId: string, projectId: string, environmentId: string): Promise<boolean> {
   if (config.testMode) {
     const project = db.getProjectById(projectId);
@@ -54,15 +46,15 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
   let sessionId: string | undefined;
   let claims: Record<string, unknown> | undefined;
   if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'INVALID_CREDENTIAL_HEADERS',message:'Malformed credential headers.'}}); return; }
-  const apiKey = rawApiKey(req);
-  const authorization = req.headers.authorization;
+  const credential=selectRequestCredential(req.headers);
+  if(credential.kind==='invalid'){res.status(401).json({error:{code:'INVALID_CREDENTIAL_HEADERS',message:'Malformed credential headers.'}});return;}
   const routePlane = classifyFunctionRoute(req.originalUrl);
   try {
   if (routePlane === 'management') {
-    if (apiKey) { res.status(403).json({ error: { code: 'FUNCTION_MANAGEMENT_FORBIDDEN', message: 'Data-plane API keys cannot manage Functions.' } }); return; }
-    if (!authorization?.startsWith('Bearer ')) { res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'An administrative session is required for Function management.' } }); return; }
+    if (credential.kind==='api_key') { res.status(403).json({ error: { code: 'FUNCTION_MANAGEMENT_FORBIDDEN', message: 'Data-plane API keys cannot manage Functions.' } }); return; }
+    if (credential.kind!=='bearer') { res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'An administrative session is required for Function management.' } }); return; }
     const admin = await resolveControlPlaneCredential(
-      authorization.slice(7).trim(),
+      credential.value,
       req.headers['x-project-id'] as string | undefined,
       req.headers['x-environment-id'] as string | undefined,
     );
@@ -76,16 +68,16 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     next();
     return;
   }
-  if (apiKey) {
-    const key = config.testMode ? db.resolveProjectPrincipal(apiKey) : await controlRepository.resolveProjectPrincipal(apiKey);
+  if (credential.kind==='api_key') {
+    const key = config.testMode ? db.resolveProjectPrincipal(credential.value) : await controlRepository.resolveProjectPrincipal(credential.value);
     if (!key) { res.status(401).json({ error: { code: 'INVALID_API_KEY', message: 'Invalid or revoked API key.' } }); return; }
     const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
     if (!project || !key.environment_id || !await validScope(project.organization_id, key.project_id, key.environment_id)) { res.status(401).json({ error: { code: 'INVALID_API_KEY', message: 'API key has no valid function scope.' } }); return; }
     organizationId = project.organization_id; projectId = key.project_id; environmentId = key.environment_id;
     role = key.type === 'service' ? 'service' : key.type === 'secret' ? 'authenticated' : 'anonymous';
-  } else if (authorization?.startsWith('Bearer ')) {
+  } else if (credential.kind==='bearer') {
     try {
-      const token = verifyJwt(authorization.slice(7).trim()); assertAccessToken(token);
+      const token = verifyJwt(credential.value); assertAccessToken(token);
       const project = config.testMode ? db.getProjectById(token.project_id) : await controlRepository.getProject(token.project_id);
       if (!project || !await validScope(project.organization_id, token.project_id, token.environment_id)) throw new Error('JWT function scope is invalid.');
       const [session, user] = config.testMode ? [undefined, undefined] : await Promise.all([realAuthRepository.findSession(token.session_id), realAuthRepository.findUserById(token.sub)]);

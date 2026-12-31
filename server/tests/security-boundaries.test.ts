@@ -1,4 +1,4 @@
-import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
+import { hasMalformedCredentialHeaders, selectRequestCredential } from '../auth/credentialHeaders';
 import { generateMfaRecoveryCodes, claimTotpLogin, parseMfaProof, selectMfaEnrollmentCredential } from '../auth/mfa';
 import { verifyTotpCode, generateTotpSecret, generateTotpCode } from '../auth/mfa';
 import { RealtimePermissionEngine } from '../realtime/authorization';
@@ -206,6 +206,13 @@ async function main(): Promise<void> {
   assert.equal(apiKeyScopeMismatch.statusCode, 401, 'A data-plane API key must not be reusable with another project or environment header.');
   assert.equal(apiKeyScopeMismatch.nextCalled, false);
 
+  const validScopeHeaders={'x-project-id':sourceProjectId,'x-environment-id':sourceEnvironment.id,'x-organization-id':project.organization_id};
+  for(const invalid of [{apikey:'bb_srv_invalid_fixture'},{authorization:'Bearer invalid.jwt.signature'},{apikey:serviceKey.fullSecretKey,authorization:'Bearer invalid.jwt.signature'},{authorization:'Bearer bb_srv_invalid_fixture'}]){
+    const denied=await invokeDataPlane({...validScopeHeaders,...invalid} as Record<string,string>);
+    assert.equal(denied.statusCode,401,'Invalid explicit credentials must not become anonymous.');assert.equal(denied.nextCalled,false);
+  }
+  const orgMismatch=await invokeDataPlane({...validScopeHeaders,'x-organization-id':'other-organization'});
+  assert.equal(orgMismatch.statusCode,401);assert.equal(orgMismatch.nextCalled,false);
   const originalIncrement = redisClient.increment;
   const observedRateKeys: string[] = [];
   (redisClient as any).increment = async (key: string) => { observedRateKeys.push(key); return 1; };
@@ -297,3 +304,11 @@ for(const [code,recovery] of [[undefined,undefined],[123456,undefined],[['123456
 assert.equal(selectMfaEnrollmentCredential('Bearer abc.def.xyz',undefined),'access');
 assert.equal(selectMfaEnrollmentCredential(undefined,'fixture-ticket'),'ticket');
 for(const [authorization,ticket] of [['Bearer abc.def.xyz','fixture-ticket'],['Bearer ','fixture-ticket'],['',undefined],['Basic fixture',undefined],[undefined,{}],[undefined,undefined]])assert.equal(selectMfaEnrollmentCredential(authorization,ticket),null);
+
+assert.deepEqual(selectRequestCredential({}),{kind:'none'});
+assert.deepEqual(selectRequestCredential({authorization:'Bearer abc.def.xyz'}),{kind:'bearer',value:'abc.def.xyz'});
+for(const prefix of ['bb_pub_','bb_sec_','bb_srv_']){
+  const value=prefix+'fixture';
+  for(const headers of [{apikey:value},{'x-apikey':value},{authorization:'Bearer '+value},{apikey:value,authorization:'Bearer '+value}])assert.deepEqual(selectRequestCredential(headers),{kind:'api_key',value});
+}
+for(const headers of [{authorization:''},{apikey:''},{apikey:'bb_pub_one','x-apikey':'bb_pub_two'},{apikey:'bb_pub_one',authorization:'Bearer abc.def.xyz'},{authorization:['Bearer a','Bearer b']}])assert.deepEqual(selectRequestCredential(headers),{kind:'invalid'});

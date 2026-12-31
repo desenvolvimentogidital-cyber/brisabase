@@ -33,3 +33,9 @@ console.log('✓ active admin MFA sessions, transactional recovery replacement a
 assert.ok(route.includes('selectMfaEnrollmentCredential(req.headers.authorization,req.body?.mfa_ticket)'));
 const verifyEnrollment=route.split('\n').find(line=>line.startsWith("realAuthRouter.post('/api/auth/mfa/verify'"));
 assert.ok(verifyEnrollment&&verifyEnrollment.includes('parseMfaProof(req.body?.code,req.body?.recovery_code)')&&verifyEnrollment.includes("proof?.kind!=='totp'"));
+
+// Password login must create both session records only after a locked recheck of the verified MFA/password state.
+assert.ok(adminRoute.includes("issue(user,req,'password',undefined,user)")&&adminRoute.includes('parseMfaProof(supplied,undefined)'));
+const createAdminSession=adminRepo.slice(adminRepo.indexOf('public async createSession('),adminRepo.indexOf('public async findSession('));
+for(const token of ['postgres.transaction(', 'SELECT * FROM users WHERE id=$1 FOR UPDATE','current.password_hash!==verifiedPasswordState.password_hash','current.mfa_enabled!==verifiedPasswordState.mfa_enabled','current.mfa_secret_encrypted??null','INSERT INTO admin_sessions','INSERT INTO admin_refresh_tokens','UPDATE users SET last_login_at=now()'])assert.ok(createAdminSession.includes(token),'Missing admin session consistency control: '+token);
+assert.ok(!adminRoute.includes("updateUser(user.id, { last_login_at: new Date().toISOString() });")||adminRoute.includes('sso/exchange'));

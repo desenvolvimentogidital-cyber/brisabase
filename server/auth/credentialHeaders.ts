@@ -12,3 +12,15 @@ export function hasMalformedCredentialHeaders(headers:Record<string,unknown>):bo
   if(key!==undefined&&typeof authorization==='string'&&authorization.slice(7)!==key)return true;
   return false;
 }
+
+/** One credential selection contract for gateways. Classification never grants authority. */
+export type RequestCredential = {kind:'none'}|{kind:'invalid'}|{kind:'api_key';value:string}|{kind:'bearer';value:string};
+export function selectRequestCredential(headers:Record<string,unknown>):RequestCredential {
+  if(hasMalformedCredentialHeaders(headers))return {kind:'invalid'};
+  const key=headers.apikey??headers['x-apikey'];
+  if(typeof key==='string')return {kind:'api_key',value:key};
+  if(typeof headers.authorization!=='string')return {kind:'none'};
+  const value=headers.authorization.slice(7);
+  if(/^(bb_pub_|bb_sec_|bb_srv_)/.test(value))return {kind:'api_key',value};
+  return {kind:'bearer',value};
+}

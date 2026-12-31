@@ -1,4 +1,4 @@
-import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
+import { hasMalformedCredentialHeaders, selectRequestCredential } from '../auth/credentialHeaders';
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { db, ProjectPrincipal } from '../db/database';
@@ -92,7 +92,6 @@ export class ApiGateway {
    */
   public static async gatewayMiddleware(req: ApiGatewayRequest, res: Response, next: NextFunction): Promise<void> {
     const requestId = (req.headers['x-request-id'] as string) || `req_${crypto.randomBytes(8).toString('hex')}`;
-    const authHeader = req.headers['authorization'];
     res.setHeader('X-Request-ID', requestId);
 
     // Layer 1: pre-authentication abuse protection is keyed only by the trusted
@@ -111,15 +110,8 @@ export class ApiGateway {
     }
 
     if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'INVALID_CREDENTIAL_HEADERS',message:'Malformed credential headers.'}}); return; }
-    // Extract API Key from headers (apikey, x-apikey or Bearer token)
-    let rawApiKey = (req.headers['apikey'] as string) || (req.headers['x-apikey'] as string);
-
-    if (!rawApiKey && authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.substring(7).trim();
-      if (token.startsWith('bb_pub_') || token.startsWith('bb_sec_') || token.startsWith('bb_srv_')) {
-        rawApiKey = token;
-      }
-    }
+    const credential=selectRequestCredential(req.headers);
+    if(credential.kind==='invalid'){res.status(401).json({error:{code:'INVALID_CREDENTIAL_HEADERS',message:'Malformed credential headers.'}});return;}
 
     let callerRole: CallerRole = 'anonymous';
     let securityRole: string = 'anonymous';
@@ -136,8 +128,8 @@ export class ApiGateway {
     let orgId = '';
 
     // 1. Validate API Key if provided
-    if (rawApiKey) {
-      const foundKey = config.testMode ? db.resolveProjectPrincipal(rawApiKey) : await controlRepository.resolveProjectPrincipal(rawApiKey);
+    if (credential.kind==='api_key') {
+      const foundKey = config.testMode ? db.resolveProjectPrincipal(credential.value) : await controlRepository.resolveProjectPrincipal(credential.value);
       if (!foundKey) {
         res.status(401).json({
           error: {
@@ -182,8 +174,8 @@ export class ApiGateway {
     }
 
     // 2. Validate JWT if provided in Bearer header (and not raw API Key)
-    if (authHeader && authHeader.startsWith('Bearer ') && !rawApiKey) {
-      const jwtToken = authHeader.substring(7).trim();
+    else if (credential.kind==='bearer') {
+      const jwtToken = credential.value;
       try {
         const payload = verifyJwt(jwtToken); assertAccessToken(payload);
         if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== payload.project_id) || (req.headers['x-environment-id'] && req.headers['x-environment-id'] !== payload.environment_id)) throw new Error('JWT scope does not match the requested project or environment.');
@@ -231,6 +223,7 @@ export class ApiGateway {
         res.status(400).json({ error: { code: 'INVALID_PROJECT_SCOPE', message: 'Project or environment scope is invalid.' } });
         return;
       }
+      if(requestedOrganizationId!==undefined&&requestedOrganizationId!==project.organization_id){res.status(401).json({error:{code:'INVALID_PROJECT_SCOPE',message:'Requested organization does not match the project.'}});return;}
       orgId = project.organization_id;
     }
 

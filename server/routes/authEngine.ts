@@ -391,19 +391,14 @@ authEngineRouter.post('/api/auth/login', rateLimit(routeLimitOptions('authEngine
 
 // POST /api/auth/logout
 authEngineRouter.post('/api/auth/logout', rateLimit(routeLimitOptions('authEngine-391', 600)), async (req: Request, res: Response): Promise<void> => {
-  const token = getBearerToken(req);
-  if (token) {
-    try {
-      const payload = verifyJwt(token);
-      assertAccessToken(payload);
-      const session = authDatabase.findSessionById(payload.session_id);
-      if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id) throw new Error('Invalid session.');
-      authDatabase.revokeSession(session.id);
-      recordAudit('auth.logout', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id });
-    } catch {
-      // Ignored
-    }
-  }
+  try {
+    const payload = verifyJwt(getBearerToken(req)??'');
+    assertAccessToken(payload);
+    const session = authDatabase.findSessionById(payload.session_id);
+    if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id) throw new Error('Invalid session.');
+    authDatabase.revokeSession(session.id);
+    recordAudit('auth.logout', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id });
+  } catch { /* idempotent; invalid credentials cannot revoke a session */ }
   res.json({ message: 'Sessão encerrada com sucesso.' });
 });
 

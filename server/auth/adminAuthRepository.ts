@@ -76,7 +76,7 @@ export class AdminAuthRepository {
     return (await postgres.query<AdminUser>('UPDATE users SET password_hash=$2,status=$3,role=$4,mfa_secret_encrypted=$5,mfa_enabled=$6,last_login_at=$7,name=$8,updated_at=$9 WHERE id=$1 RETURNING *', [userId,next.password_hash || null,next.status,next.role,next.mfa_secret_encrypted || null,next.mfa_enabled,next.last_login_at || null,next.name,next.updated_at]))[0] || null;
   }
 
-  public async createSession(input: { user_id: string; expires_at: string; ip_address?: string; user_agent?: string; auth_method?: string; organization_id?: string }): Promise<{ session: AdminSession; refreshToken: string }> {
+  public async createSession(input: { user_id: string; expires_at: string; ip_address?: string; user_agent?: string; auth_method?: string; organization_id?: string }, verifiedPasswordState?:AdminUser): Promise<{ session: AdminSession; refreshToken: string }> {
     const refreshToken = generateRandomToken(32);
     const session: AdminSession = {
       id: id('asess'),
@@ -90,8 +90,15 @@ export class AdminAuthRepository {
       auth_method: input.auth_method || 'password',
       organization_id: input.organization_id,
     };
-    await postgres.execute('INSERT INTO admin_sessions(id,user_id,refresh_token_hash,expires_at,ip_address,user_agent,auth_method,organization_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [session.id,session.user_id,session.refresh_token_hash,session.expires_at,session.ip_address || null,session.user_agent || null,session.auth_method || 'password',session.organization_id || null]);
-    await postgres.execute('INSERT INTO admin_refresh_tokens(id,session_id,user_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6)', [id('art'),session.id,session.user_id,hashToken(refreshToken),`fam_${crypto.randomUUID()}`,input.expires_at]);
+    await postgres.transaction(async client=>{
+      if(verifiedPasswordState){
+        const current=(await client.query<AdminUser>('SELECT * FROM users WHERE id=$1 FOR UPDATE',[input.user_id])).rows[0];
+        if(!current||current.id!==verifiedPasswordState.id||current.status!=='active'||!current.password_hash||current.password_hash!==verifiedPasswordState.password_hash||current.mfa_enabled!==verifiedPasswordState.mfa_enabled||(current.mfa_secret_encrypted??null)!==(verifiedPasswordState.mfa_secret_encrypted??null)||current.role!==verifiedPasswordState.role||current.email!==verifiedPasswordState.email)throw Object.assign(new Error('Authentication state changed.'),{code:'AUTH_STATE_CHANGED'});
+        await client.query('UPDATE users SET last_login_at=now(),updated_at=now() WHERE id=$1',[input.user_id]);
+      }
+      await client.query('INSERT INTO admin_sessions(id,user_id,refresh_token_hash,expires_at,ip_address,user_agent,auth_method,organization_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [session.id,session.user_id,session.refresh_token_hash,session.expires_at,session.ip_address || null,session.user_agent || null,session.auth_method || 'password',session.organization_id || null]);
+      await client.query('INSERT INTO admin_refresh_tokens(id,session_id,user_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6)', [id('art'),session.id,session.user_id,hashToken(refreshToken),`fam_${crypto.randomUUID()}`,input.expires_at]);
+    });
     return { session, refreshToken };
   }
 

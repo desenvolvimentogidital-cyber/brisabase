@@ -1,4 +1,4 @@
-import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
+import { hasMalformedCredentialHeaders, selectRequestCredential } from '../auth/credentialHeaders';
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../db/database';
 import { verifyJwt, assertAccessToken } from '../auth/jwt';
@@ -85,11 +85,11 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
   const isPublicAdminAuthRoute = /^\/api\/admin\/auth\/(?:signup|login|refresh|logout|logout-all|password-reset\/(?:request|confirm)|mfa\/(?:setup|enable|verify|disable|recovery-codes))\/?$/i.test(req.path);
   if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'UNAUTHORIZED',message:'Malformed credential headers.'}}); return; }
   if (isPublicAuthRoute || isPublicAdminAuthRoute) { next(); return; }
-  const authorization = req.headers.authorization;
-  const apiKey = (req.headers.apikey as string) || (req.headers['x-apikey'] as string);
+  const credential=selectRequestCredential(req.headers);
+  if(credential.kind==='invalid'){res.status(401).json({error:{code:'UNAUTHORIZED',message:'Malformed credential headers.'}});return;}
   try {
-    if (apiKey) {
-      const key = config.testMode ? db.resolveProjectPrincipal(apiKey) : await controlRepository.resolveProjectPrincipal(apiKey);
+    if (credential.kind==='api_key') {
+      const key = config.testMode ? db.resolveProjectPrincipal(credential.value) : await controlRepository.resolveProjectPrincipal(credential.value);
       if (!key) throw new Error('Invalid API key.');
       const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
       if (!project) throw new Error('API key project was not found.');
@@ -110,8 +110,8 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
       next();
       return;
     }
-    if (authorization?.startsWith('Bearer ')) {
-      const rawToken = authorization.slice(7).trim();
+    if (credential.kind==='bearer') {
+      const rawToken = credential.value;
       const admin = await authenticateAdminToken(rawToken);
       if (admin) {
         req.user = { id: admin.user.id, email: admin.user.email, name: admin.user.name, role: admin.user.role };
@@ -148,7 +148,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
   }
   // The fixture is reserved for the explicit test/mock path. A running API must
   // never manufacture an owner when its identity provider is unavailable.
-  if (process.env.NODE_ENV === 'production' || (!config.testMode && process.env.VITE_DATA_SOURCE !== 'mock')) {
+  if (credential.kind!=='none' || process.env.NODE_ENV === 'production' || (!config.testMode && process.env.VITE_DATA_SOURCE !== 'mock')) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Authentication is required.' } });
     return;
   }
