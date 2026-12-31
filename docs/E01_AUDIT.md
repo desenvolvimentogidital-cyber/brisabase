@@ -378,3 +378,7 @@ Próximo lote: completar lacunas específicas, inventário de licenças, recurso
 | 30-19 | Parcial — estático | server/routes/realObservability.ts:59 e server/billing/projectQuotas.ts:5–20: cotas API/Storage e aviso DB; orçamento global monetário não comprovado. |
 
 E01 permanece aberta. Ainda faltam inspeção individual dos IDs sem referência, definição/implementação do perfil e homologação com execução real. Nenhum avanço E02.
+
+## Lote E01-F — delimitação das lacunas restantes (31/12/2026)
+
+Todos os 411 IDs têm agora uma referência preliminar ou lacuna explicitamente delimitada. Dos 411, 282 têm referências específicas já registradas nos lotes A–E; 129 continuam sem referência individual confirmada (98 do ciclo, 31 FUTURO). Estes 129 não foram promovidos a auditados nem classificados como inexistentes por falta de prova: cada linha recebe critério específico de pesquisa/aceite, conservando status original e etapa. Não confundir cobertura documental de 411/411 com auditoria individual executada ou homologação. Os 71 FUTURO permanecem adiados. A E01 ainda requer confirmar os chamadores, completar investigação dos 129, implementar o perfil independente, revisar licenças e medir recursos, executar testes reais sem credenciais externas e regressão cumulativa. Não iniciar E02 e não disparar gates cobrados. Nenhuma alteração executável.
