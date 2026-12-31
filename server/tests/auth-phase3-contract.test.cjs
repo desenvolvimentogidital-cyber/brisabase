@@ -50,3 +50,11 @@ for(const token of ['postgres.transaction(', 'this.lockMfaActor(', 'secret_encry
 const challengeRoute=route.split('\n').find(line=>line.startsWith("realAuthRouter.post('/api/auth/mfa/challenge'"));
 for(const endpoint of [challengeRoute,verifyEnrollment]){assert.ok(endpoint);assert.ok(endpoint.includes('finishMfaActor(auth,')&&endpoint.includes('issueVerifiedMfa(auth.user,settings,factor,req,res)'));assert.ok(endpoint.indexOf('finishMfaActor(auth,')<endpoint.indexOf('issueVerifiedMfa('));assert.doesNotMatch(endpoint,/\|\|auth\.user/);}
 assert.ok(route.includes('jwtFor(result.user,result.session.id,settings'));
+
+// E02: scoped partial writes and credential changes must remain atomic.
+const e02Repo=mfaRepo.slice(mfaRepo.indexOf('private async patchUser('),mfaRepo.indexOf('public async listUsers('));
+assert.ok(e02Repo.includes('CASE WHEN $4::boolean THEN $5 ELSE password_hash END')&&e02Repo.includes('project_id=$2')&&e02Repo.includes('environment_id=$3'));
+const changePassword=e02Repo.slice(e02Repo.indexOf('public async changePasswordForSession('));
+for(const part of ['postgres.transaction(', 'this.lockMfaActor(', 'AND password_hash=$4', 'UPDATE auth_password_reset_tokens', 'UPDATE auth_sessions'])assert.ok(changePassword.includes(part),'Missing E02 password change control: '+part);
+assert.ok(route.includes('realAuthRepository.changePasswordForSession(')&&route.includes("issue(updated,settings,req,res,'password',false,user.password_hash)"));
+console.log('✓ E02 scoped updates and atomic credential change contract');

@@ -263,6 +263,25 @@ async function main(): Promise<void> {
       assert.equal(checks.filter(r=>r.status===401).length,4,'four sessions must be revoked');
       for(const r of checks)await payload(r);
       console.log('Concurrent session limit: six logins, exactly two active and four revoked: PASS');
+      const active=sessions.filter((_,index)=>checks[index].status===200);
+      const initiator=active[0].session.access_token as string;
+      const peer=active[1].session.access_token as string;
+      const alternatives=[`Change-A-${runId}-Password!`,`Change-B-${runId}-Password!`];
+      const changes=await Promise.all(alternatives.map(password=>request('/api/auth/password/change',{
+        method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${initiator}`},
+        body:JSON.stringify({current_password:newPassword,new_password:password}),
+      })));
+      assert.equal(changes.filter(r=>r.status===200).length,1,'one password update may commit');
+      assert.ok(changes.every(r=>[200,401,409].includes(r.status)),'other update must be rejected');
+      const winnerIndex=changes.findIndex(r=>r.status===200);
+      for(const r of changes)await payload(r);
+      await expectStatus(await request('/api/auth/user',{headers:{authorization:`Bearer ${initiator}`}}),200,'initiating session preserved');
+      await expectStatus(await request('/api/auth/user',{headers:{authorization:`Bearer ${peer}`}}),401,'other session revoked');
+      const loginWith=(password:string)=>request('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:recoveryEmail,password,project_id:projectId,environment_id:environmentId})});
+      await expectStatus(await loginWith(newPassword),401,'previous password denied');
+      await expectStatus(await loginWith(alternatives[1-winnerIndex]),401,'losing concurrent password denied');
+      await expectStatus(await loginWith(alternatives[winnerIndex]),200,'winning password accepted');
+      console.log('Concurrent password change: one commit, initiating session preserved, peer revoked, only winning password accepted: PASS');
     } finally {
       await expectStatus(await patchLimit(originalLimit),200,'restore disposable session limit');
     }

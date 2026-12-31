@@ -6,7 +6,7 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 
 | ID | Requisito | Origem | Aceite E02 |
 |---|---|---|---|
-| 27-01 | Isolamento entre organizações e projetos | Existente | Pendente |
+| 27-01 | Isolamento entre organizações e projetos | Existente | Parcial: cache SDK B aprovado; negativos multi-tenant pendentes |
 | 27-02 | RLS e políticas de acesso | Existente | Pendente |
 | 27-03 | RBAC e funções personalizadas | Existente | Pendente |
 | 27-04 | Criptografia de segredos | Existente | Pendente |
@@ -16,7 +16,7 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 | 27-08 | Proteção SSRF | Existente | Pendente |
 | 27-09 | Auditoria de atividades | Existente | Pendente |
 | 27-10 | Análise de dependências | Existente | Pendente |
-| 27-11 | CodeQL | Existente | Pendente |
+| 27-11 | CodeQL | Existente | Aceite técnico E02-B: 0 resultados/551 artifacts; revalidar no C |
 | 27-12 | SBOM | Existente | Pendente |
 | 27-13 | IP Allowlist | Existente | Pendente |
 | 27-15 | Firewall de aplicações integrado | Parcial | Pendente |
@@ -87,15 +87,15 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 
 | ID | Requisito | Origem | Aceite E02 |
 |---|---|---|---|
-| 03-01 | Cadastro e login por e-mail | Existente | Pendente |
-| 03-02 | Recuperação de senha | Existente | Pendente |
+| 03-01 | Cadastro e login por e-mail | Existente | Parcial: evidências de autenticação/recuperação; C em validação |
+| 03-02 | Recuperação de senha | Existente | Parcial: evidências de autenticação/recuperação; C em validação |
 | 03-03 | Verificação de e-mail | Existente | Pendente |
 | 03-04 | Login anônimo | Existente | Pendente |
 | 03-10 | Magic Link | Existente | Pendente |
 | 03-11 | OTP por e-mail | Existente | Pendente |
-| 03-12 | MFA/TOTP | Existente | Pendente |
+| 03-12 | MFA/TOTP | Existente | Parcial: evidências de autenticação/recuperação; C em validação |
 | 03-13 | Passkeys e WebAuthn | Existente | Pendente |
-| 03-14 | Gerenciamento de sessões | Existente | Pendente |
+| 03-14 | Gerenciamento de sessões | Existente | Parcial: B aprovado (cache e limite concorrente); C em validação |
 | 03-15 | Vinculação de contas | Existente | Pendente |
 | 03-16 | Custom Claims | Existente | Pendente |
 | 03-18 | Autenticação empresarial SSO | Parcial | Pendente |
@@ -142,3 +142,5 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 ## Ordem sugerida
 
 B: sessão e concorrência; C: Auth/credenciais e isolamento negativo; D: Storage e Realtime; E: RLS/RBAC e segurança; F: backups e PITR local; G: infraestrutura e cotas; H: regressão cumulativa e evidência por requisito. Ajustar lotes a dependências. SSO/OIDC/SAML/SCIM e serviços externos só em testes locais autorizados, sem provedores pagos; lacunas cross-stage (05-13 offline e App Attestation Android) não marcar prontas antes de prova. Planos e consumo locais sem pagamentos. Não confundir aceite técnico com produção.
+
+E02-B: 1/102 aceite técnico (CodeQL), 5/102 com evidência parcial registrada, 96/102 demais sem aceite individual registrado neste ciclo. E02-C não homologado ainda; classificação original preservada.
