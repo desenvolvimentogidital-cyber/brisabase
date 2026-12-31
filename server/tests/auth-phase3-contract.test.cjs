@@ -39,3 +39,14 @@ assert.ok(adminRoute.includes("issue(user,req,'password',undefined,user)")&&admi
 const createAdminSession=adminRepo.slice(adminRepo.indexOf('public async createSession('),adminRepo.indexOf('public async findSession('));
 for(const token of ['postgres.transaction(', 'SELECT * FROM users WHERE id=$1 FOR UPDATE','current.password_hash!==verifiedPasswordState.password_hash','current.mfa_enabled!==verifiedPasswordState.mfa_enabled','current.mfa_secret_encrypted??null','INSERT INTO admin_sessions','INSERT INTO admin_refresh_tokens','UPDATE users SET last_login_at=now()'])assert.ok(createAdminSession.includes(token),'Missing admin session consistency control: '+token);
 assert.ok(!adminRoute.includes("updateUser(user.id, { last_login_at: new Date().toISOString() });")||adminRoute.includes('sso/exchange'));
+
+// MFA ticket material is resolved into a fresh scoped identity without fetching password_hash.
+const scopedMfaRead=mfaRepo.slice(mfaRepo.indexOf('public async findActiveMfaIdentity('),mfaRepo.indexOf('public async activateVerifiedIdentity('));
+assert.ok(scopedMfaRead.includes("WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active'"));
+assert.doesNotMatch(scopedMfaRead,/password_hash|SELECT \*/);
+assert.ok(route.includes('resolveMfaIdentity(ticket,')&&route.includes('findActiveMfaIdentity(ticket.record.userId,ticket.record.projectId,ticket.record.environmentId)'));
+const mfaSession=mfaRepo.slice(mfaRepo.indexOf('public async createVerifiedMfaSession('),mfaRepo.indexOf('public async beginMfaEnrollment('));
+for(const token of ['postgres.transaction(', 'this.lockMfaActor(', 'secret_encrypted=$5 AND verified_at IS NOT NULL FOR UPDATE','INSERT INTO auth_sessions','INSERT INTO auth_refresh_tokens','UPDATE auth_users SET last_sign_in_at=now()'])assert.ok(mfaSession.includes(token),'Missing atomic MFA session control: '+token);
+const challengeRoute=route.split('\n').find(line=>line.startsWith("realAuthRouter.post('/api/auth/mfa/challenge'"));
+for(const endpoint of [challengeRoute,verifyEnrollment]){assert.ok(endpoint);assert.ok(endpoint.includes('finishMfaActor(auth,')&&endpoint.includes('issueVerifiedMfa(auth.user,settings,factor,req,res)'));assert.ok(endpoint.indexOf('finishMfaActor(auth,')<endpoint.indexOf('issueVerifiedMfa('));assert.doesNotMatch(endpoint,/\|\|auth\.user/);}
+assert.ok(route.includes('jwtFor(result.user,result.session.id,settings'));
