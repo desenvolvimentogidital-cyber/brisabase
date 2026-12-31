@@ -69,11 +69,11 @@ function base32Decode(base32: string): Buffer {
  * Generate TOTP code for a secret at a specific timestamp counter
  */
 export function generateTotpCode(secret: string, timeStepWindow = 0): string {
-  const key = base32Decode(secret);
-  const timeStep = 30; // 30 seconds interval
-  const now = Math.floor(Date.now() / 1000);
-  const counter = Math.floor(now / timeStep) + timeStepWindow;
+  return totpAtCounter(secret,Math.floor(Date.now()/30000)+timeStepWindow);
+}
 
+function totpAtCounter(secret:string,counter:number):string{
+  const key=base32Decode(secret);
   const buffer = Buffer.alloc(8);
   buffer.writeBigInt64BE(BigInt(counter), 0);
 
@@ -92,32 +92,61 @@ export function generateTotpCode(secret: string, timeStepWindow = 0): string {
 /**
  * Verify TOTP code allowing ±1 time window drift (30s before/after)
  */
-export function verifyTotpCode(secret: string, code: string): boolean {
-  if (!code || code.length !== 6) return false;
+export function verifyTotpCode(secret:string,code:string):boolean{
+  return verifiedTotpCounter(secret,code)!==null;
+}
 
-  for (const window of [0, -1, 1]) {
-    const validCode = generateTotpCode(secret, window);
-    if (crypto.timingSafeEqual(Buffer.from(validCode), Buffer.from(code))) {
-      return true;
-    }
+/** Return the exact accepted time step, never the submitted code or secret. */
+export function verifiedTotpCounter(secret:string,code:string):number|null{
+  if(typeof code!=='string'||!(/^[0-9]{6}$/).test(code))return null;
+  const counter=Math.floor(Date.now()/30000);
+  for(const offset of [0,-1,1]){
+    const step=counter+offset;
+    if(crypto.timingSafeEqual(Buffer.from(totpAtCounter(secret,step)),Buffer.from(code)))return step;
   }
-  return false;
+  return null;
+}
+
+/** A TOTP time step may establish at most one login per account/factor.
+ * Dependency injected to keep the standalone TOTP utility usable by browser tests.
+ */
+export async function claimTotpLogin(secret:string,code:string,scope:string,claim:(key:string,ttl:number)=>Promise<boolean>):Promise<boolean>{
+  const step=verifiedTotpCounter(secret,code);
+  if(step===null)return false;
+  return claim('auth:totp-login:'+scope+':'+step,120);
 }
 
 /**
- * Generate 10 random MFA Recovery Codes (formatted as XXXX-XXXX)
+ * Generate 128-bit random MFA recovery codes, four groups of eight hex digits.
  */
 export function generateMfaRecoveryCodes(count = 10): { rawCodes: string[]; hashedCodes: string[] } {
   const rawCodes: string[] = [];
   const hashedCodes: string[] = [];
 
   for (let i = 0; i < count; i++) {
-    const part1 = generateRandomToken(2).toUpperCase();
-    const part2 = generateRandomToken(2).toUpperCase();
-    const code = `${part1}-${part2}`;
+    const token=generateRandomToken(16).toUpperCase();
+    const code=token.match(/.{8}/g)!.join('-');
     rawCodes.push(code);
     hashedCodes.push(hashToken(code));
   }
 
   return { rawCodes, hashedCodes };
+}
+
+export type MfaProof = {kind:'totp'|'recovery';value:string};
+export function parseMfaProof(code:unknown,recovery:unknown):MfaProof|null{
+  const hasCode=code!==undefined&&code!==null&&code!=='';
+  const hasRecovery=recovery!==undefined&&recovery!==null&&recovery!=='';
+  if(hasCode===hasRecovery)return null;
+  if(hasCode)return typeof code==='string'&&/^[0-9]{6}$/.test(code)?{kind:'totp',value:code}:null;
+  return typeof recovery==='string'&&/^(?:[A-F0-9]{4}-[A-F0-9]{4}|[A-F0-9]{8}(?:-[A-F0-9]{8}){3})$/.test(recovery)?{kind:'recovery',value:recovery}:null;
+}
+
+/** Choose one enrollment credential; do not silently prefer a different identity. */
+export function selectMfaEnrollmentCredential(authorization:unknown,ticket:unknown):'access'|'ticket'|null {
+  const accessPresent=authorization!==undefined;
+  const ticketPresent=ticket!==undefined&&ticket!==null&&ticket!=='';
+  if(accessPresent&&ticketPresent)return null;
+  if(accessPresent)return typeof authorization==='string'&&/^Bearer [A-Za-z0-9._~-]+$/.test(authorization)&&authorization.length<=65543?'access':null;
+  return ticketPresent&&typeof ticket==='string'?'ticket':null;
 }

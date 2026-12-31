@@ -15,3 +15,13 @@ assert.doesNotMatch(
 );
 
 console.log('Database function opacity contract passed.');
+
+assert.ok(source.includes('compileScopedFunctionSignature(input.arguments,input.returnType,input.language)'));
+assert.ok(source.includes('compileScopedFunctionLiteral(input.definition)'));
+assert.ok(source.includes('SECURITY INVOKER SET search_path TO'));
+assert.ok(!source.includes('AS $brisabase$'));
+assert.ok(source.includes('singleStatementQuery(preparedUp.text,preparedUp.values)'));
+assert.ok(source.includes('singleStatementQuery(prepared.text,prepared.values)'));
+const phase2=readFileSync('server/db/databasePhase2.ts','utf8');
+assert.equal(phase2.split('compileScopedStoredQuery(query)').length-1,2);
+assert.ok(phase2.includes('WITH (security_invoker=true)'));

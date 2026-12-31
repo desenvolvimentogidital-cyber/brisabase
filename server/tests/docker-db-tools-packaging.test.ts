@@ -7,7 +7,7 @@ const runtimeStage = dockerfile.slice(dockerfile.indexOf('FROM ${NODE_RUNTIME_IM
 for (const tool of ['migrate.cjs', 'status.cjs', 'admin-create.cjs']) {
   const source = readFileSync(`server/db/${tool}`, 'utf8');
   assert.match(source, /require\('\.\/pg-ssl-options\.cjs'\)/, `${tool} must use the shared PostgreSQL TLS helper.`);
-  assert.match(runtimeStage, new RegExp(`COPY --from=build \/app\/server\/db\/${tool.replace('.', '\\.')} \.\/server\/db\/${tool.replace('.', '\\.')}`), `${tool} must be packaged in the runtime image.`);
+  assert.ok(runtimeStage.split('\n').includes(`COPY --from=build /app/server/db/${tool} ./server/db/${tool}`), `${tool} must be packaged in the runtime image.`);
 }
 
 assert.match(

@@ -1,3 +1,4 @@
+import { trimHyphens } from '../security/linearInput';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -46,7 +47,7 @@ function id(prefix: string): string {
 }
 
 function slug(value: string): string {
-  const output = value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  const output = trimHyphens(value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')).slice(0, 80);
   if (!output || output.length < 2) throw new Error('A valid hosting site name/slug is required.');
   return output;
 }

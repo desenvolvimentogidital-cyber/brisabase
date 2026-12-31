@@ -240,6 +240,15 @@ BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
 "${PRODUCTION_COMPOSE[@]}" up --detach redis
 if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'stack após recuperação Redis'; then exit 1; fi
+# Final gate runs only in GitHub's disposable release project; no real deployment.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  BRISABASE_DISPOSABLE_CATALOG_TEST=true node --import tsx scripts/qualify-catalog-perimeter.ts \
+    "$("${PRODUCTION_COMPOSE[@]}" ps --quiet brisabase)" \
+    "$("${PRODUCTION_COMPOSE[@]}" ps --quiet postgres)" \
+    "$("${PRODUCTION_COMPOSE[@]}" ps --quiet minio)" \
+    "$("${PRODUCTION_COMPOSE[@]}" ps --quiet redis)" \
+    "$("${PRODUCTION_COMPOSE[@]}" ps --quiet functions-executor)"
+fi
 rm -f -- "$STORAGE_RESTART_FIXTURE"
 STORAGE_RESTART_FIXTURE=""
 

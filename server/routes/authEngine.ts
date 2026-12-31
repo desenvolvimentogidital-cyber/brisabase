@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { db } from '../db/database';
@@ -11,7 +13,7 @@ import {
   decryptSecret,
   normalizeEmail,
 } from '../auth/cryptoUtils';
-import { signJwt, verifyJwt, JwtPayload } from '../auth/jwt';
+import { signJwt, verifyJwt, assertAccessToken, JwtPayload } from '../auth/jwt';
 import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes } from '../auth/mfa';
 import { getOAuthProvider } from '../auth/oauth';
 import { emailService } from '../auth/emailService';
@@ -241,7 +243,7 @@ authEngineRouter.post('/api/auth/signup', async (req: Request, res: Response): P
 });
 
 // POST /api/auth/login
-authEngineRouter.post('/api/auth/login', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.post('/api/auth/login', rateLimit(routeLimitOptions('authEngine-244', 600)), async (req: Request, res: Response): Promise<void> => {
   const {
     email,
     password,
@@ -388,22 +390,20 @@ authEngineRouter.post('/api/auth/login', async (req: Request, res: Response): Pr
 });
 
 // POST /api/auth/logout
-authEngineRouter.post('/api/auth/logout', async (req: Request, res: Response): Promise<void> => {
-  const token = getBearerToken(req);
-  if (token) {
-    try {
-      const payload = verifyJwt(token);
-      authDatabase.revokeSession(payload.session_id);
-      recordAudit('auth.logout', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id });
-    } catch {
-      // Ignored
-    }
-  }
+authEngineRouter.post('/api/auth/logout', rateLimit(routeLimitOptions('authEngine-391', 600)), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const payload = verifyJwt(getBearerToken(req)??'');
+    assertAccessToken(payload);
+    const session = authDatabase.findSessionById(payload.session_id);
+    if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id) throw new Error('Invalid session.');
+    authDatabase.revokeSession(session.id);
+    recordAudit('auth.logout', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id });
+  } catch { /* idempotent; invalid credentials cannot revoke a session */ }
   res.json({ message: 'Sessão encerrada com sucesso.' });
 });
 
 // POST /api/auth/logout-all
-authEngineRouter.post('/api/auth/logout-all', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.post('/api/auth/logout-all', rateLimit(routeLimitOptions('authEngine-406', 600)), async (req: Request, res: Response): Promise<void> => {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Token de acesso não fornecido.' } });
@@ -412,7 +412,10 @@ authEngineRouter.post('/api/auth/logout-all', async (req: Request, res: Response
 
   try {
     const payload = verifyJwt(token);
-    const count = authDatabase.revokeAllUserSessions(payload.sub);
+    assertAccessToken(payload);
+    const session = authDatabase.findSessionById(payload.session_id);
+    if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id) throw new Error('Invalid session.');
+    const count = authDatabase.revokeAllUserSessions(session.user_id);
     recordAudit('auth.logout_all', req, { userId: payload.sub, projectId: payload.project_id, environmentId: payload.environment_id, metadata: { revoked_count: count } });
     res.json({ message: `Todas as ${count} sessões do usuário foram revogadas.` });
   } catch (err: any) {
@@ -421,7 +424,7 @@ authEngineRouter.post('/api/auth/logout-all', async (req: Request, res: Response
 });
 
 // GET /api/auth/user
-authEngineRouter.get('/api/auth/user', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.get('/api/auth/user', rateLimit(routeLimitOptions('authEngine-424', 600)), async (req: Request, res: Response): Promise<void> => {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Token de acesso não fornecido.' } });
@@ -667,7 +670,7 @@ authEngineRouter.post('/api/auth/password-reset/confirm', async (req: Request, r
 });
 
 // POST /api/auth/password/change
-authEngineRouter.post('/api/auth/password/change', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.post('/api/auth/password/change', rateLimit(routeLimitOptions('authEngine-670', 600)), async (req: Request, res: Response): Promise<void> => {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Token de acesso não fornecido.' } });
@@ -849,7 +852,7 @@ authEngineRouter.get('/api/auth/oauth/:provider/callback', async (req: Request, 
 });
 
 // MFA API
-authEngineRouter.post('/api/auth/mfa/enroll', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.post('/api/auth/mfa/enroll', rateLimit(routeLimitOptions('authEngine-852', 600)), async (req: Request, res: Response): Promise<void> => {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Token não fornecido.' } });
@@ -880,7 +883,7 @@ authEngineRouter.post('/api/auth/mfa/enroll', async (req: Request, res: Response
   }
 });
 
-authEngineRouter.post('/api/auth/mfa/verify', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.post('/api/auth/mfa/verify', rateLimit(routeLimitOptions('authEngine-883', 600)), async (req: Request, res: Response): Promise<void> => {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Token não fornecido.' } });
@@ -926,7 +929,7 @@ authEngineRouter.post('/api/auth/mfa/verify', async (req: Request, res: Response
   }
 });
 
-authEngineRouter.post('/api/auth/mfa/disable', async (req: Request, res: Response): Promise<void> => {
+authEngineRouter.post('/api/auth/mfa/disable', rateLimit(routeLimitOptions('authEngine-929', 600)), async (req: Request, res: Response): Promise<void> => {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Token não fornecido.' } });

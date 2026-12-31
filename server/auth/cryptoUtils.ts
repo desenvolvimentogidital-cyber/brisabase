@@ -79,7 +79,8 @@ export function matchesOAuthState(received: unknown, expected: unknown): boolean
 }
 
 /**
- * Hash token using SHA-256 for secure database lookup
+ * SHA-256 digest for opaque capabilities and deterministic lookup keys.
+ * Not a password KDF; passwords must use the dedicated password routines.
  */
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -89,6 +90,7 @@ export function hashToken(token: string): string {
  * Encrypt sensitive text (e.g. TOTP secrets, OAuth client secrets)
  */
 export function encryptSecret(plainText: string): string {
+  if (!ENCRYPTION_KEY) throw new Error('AUTH_ENCRYPTION_KEY is required to encrypt auth secrets.');
   const iv = crypto.randomBytes(12);
   const key = crypto.scryptSync(ENCRYPTION_KEY, 'salt', 32);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
@@ -128,4 +130,34 @@ export function decryptSecret(encryptedData: string): string {
  */
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/** Only trusted, already resolved account IDs are accepted. Never include a proof/ticket in Redis keys.
+ * Keep IP data pseudonymous; no password or capability is used as input.
+ */
+export function mfaAttemptKey(action:'challenge'|'enroll-start'|'enroll'|'disable',userId:string,ip:string|undefined):string {
+  if(!['challenge','enroll-start','enroll','disable'].includes(action)||typeof userId!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(userId))throw new Error('Invalid MFA rate scope.');
+  const network=typeof ip==='string'&&ip.length>0&&ip.length<=128?ip:'unknown';
+  const networkDigest=crypto.createHash('sha256').update(network).digest('hex');
+  return 'rate:auth:mfa:v2:'+action+':'+userId+':'+networkDigest;
+}
+
+/** Administrative refresh cookie envelopes are distinct from other encrypted auth secrets.
+ * Legacy raw 256-bit cookie values can be read during migration; new cookies are encrypted.
+ */
+const ADMIN_COOKIE_CONTEXT='admin-refresh:v1:';
+export function sealAdminRefreshCookie(token:string):string{
+  if(typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))throw new Error('Invalid administrative refresh token.');
+  return 'v1.'+encryptSecret(ADMIN_COOKIE_CONTEXT+token);
+}
+export function openAdminRefreshCookie(value:unknown):string|null{
+  if(typeof value!=='string'||value.length>512)return null;
+  if(/^[a-f0-9]{64}$/.test(value))return value;
+  if(!/^v1\.[a-f0-9]{24}:[a-f0-9]{32}:[a-f0-9]+$/.test(value))return null;
+  try{
+    const plaintext=decryptSecret(value.slice(3));
+    if(!plaintext.startsWith(ADMIN_COOKIE_CONTEXT))return null;
+    const token=plaintext.slice(ADMIN_COOKIE_CONTEXT.length);
+    return /^[a-f0-9]{64}$/.test(token)?token:null;
+  }catch{return null;}
 }

@@ -15,7 +15,7 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 | 04 Storage | EM IMPLEMENTAÇÃO | S3 compatível mantido; streaming, multipart concorrente e retomável, quotas, checksums, lifecycle, testes de objetos grandes |
 | 05 Realtime | EM IMPLEMENTAÇÃO | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
 | 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
-| 07 Segurança e backup | PENDENTE | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
+| 07 Segurança e backup | EM PREPARAÇÃO | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
 | 08 Console | PENDENTE | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
 | 09 Certificação integrada | PENDENTE | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
 | 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
@@ -334,3 +334,71 @@ HTTPS de ingresso público, WebSocket, DNS e implantação real continuam no esc
 
 - Candidato: validar o Caddyfile de produção com o binário real; executar a mesma configuração com CA interna exclusivamente no CI descartável, imagens fixadas por identidade local, porta loopback, certificado validado sem desabilitar verificação. Fixture HTTP isolada representa a decisão de autorização de domínio. Exigir HTTPS de plataforma, HTTPS de domínio autorizado, handshake negado para nomes pendentes/desconhecidos, bloqueio do ask público e de Upgrade no catch-all, remoção de cookies/autorização e marcador hosting-only. A fixture não usa credenciais reais nem altera o DNS ou banco da aplicação.
 - Limitação explícita: o teste de borda usa uma fixture upstream; a API real já tem testes separados de autorização negativa, isolamento e rate limit, mas a emissão integrada a um DNS verificado real e a revogação com certificado em cache ainda não foram demonstradas. ACME público/VPS e perda física total ficam fora desta certificação local. Não encerrar fase 06 antes dos resultados e da revisão dessas limitações.
+
+## Fase 07 — preparação e critérios de aceite
+
+Base imutável: `27ddb8b67654a5a5e1daa1cc6fd5436e644fd3b2`, branch `hardening/brisabase-cloud-phase-06`, PR 65. [Auditoria técnica](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/65#issuecomment-8225471347): sete checks verdes, manifesto 612 arquivos, zero novos alertas, 600 requisições/0 falhas, p95 958,7 ms, 88 browser. Preservar SHA e main; não mesclar PRs nem implantar sem autorização.
+
+Branch da fase: `hardening/brisabase-cloud-phase-07`; gates cumulativos mantidos, mesmas consultas CodeQL security-extended, sem supressões ou redução de limiares. Este pacote prepara governança e critérios, não certifica novos controles de segurança.
+
+### 07.1 — Inventário e triagem de segurança
+- [ ] Inventariar SARIF integral do SHA base (não apenas delta), classificar críticos/altos/médios por fluxo, alcance real, exposição e dependências; preservar evidência por SHA. Não declarar zero vulnerabilidades com base em zero novos alertas. Priorizar críticos e altos comprovados, incluindo achados históricos em Storage e executor. Corrigir causa e adicionar regressões; exceções apenas justificadas e aprovadas.
+- [ ] Revisar dependências npm integral/produção, SBOM, ações e digests de imagens; verificar segredos em logs/artefatos/configuração e permissões de runtime; produzir inventário de ameaças e controles. Não usar credenciais reais nos testes.
+
+### 07.2 — Backup independente e integridade
+- [ ] Auditar catálogo e artefato (escopo, assinatura, checksums, criptografia autenticada, limites de tamanho, retenção, concorrência e cadeia incremental); rejeitar corrupção, troca de escopo e chave errada sem mutar dados. Verificar comportamento de rotação e restauração de chaves.
+- [ ] Separar destino e credenciais de backup do Storage ativo, com opção de exportação/segunda cópia criptografada sob controle do operador. Hoje o bucket de backup usa mesmo endpoint e identidade S3 do runtime; não equivale a outro domínio de falha. Provar em ambiente descartável com destino independente, indisponibilidade do primário e recuperação da cópia. Nenhum serviço externo contratado; definir mídia/host real na fase 10.
+
+### 07.3 — Recuperação real de banco e objetos
+- [ ] Executar drill PostgreSQL + RustFS com dados sintéticos, objetos/checksums, políticas e isolamento de escopo; incluir perda simulada do primário em ambiente descartável e restauração em destino limpo. Medir RPO/RTO observados e publicar evidências (metas iniciais propostas: RPO <=24h, RTO <=60min para o fixture; não garantias de produção).
+- [ ] Revisar certificação de restore: atualmente flag + registro de drill aprovado, com fixture local; vincular evidência ao provedor/versão/escopo e validade, negar restore sem confirmação e sem certificação válida, tratar falha parcial, exclusão concorrente e restauração simultânea. Testar com papéis PostgreSQL separados e credenciais mínimas; não sobrescrever dados reais.
+- [ ] Auditar recuperação de artefatos de Hosting e de chaves, consistência de referências e rollback; validar limites do backup em memória e estratégia de PITR sem depender de serviço pago. Não prometer PITR real até prova de WAL e restauração no alvo escolhido.
+
+### 07.4 — Perímetro, credenciais e privacidade
+- [ ] Verificar exposição de portas e ausência de Docker socket no plano público; política de rede/ingress, acesso administrativo e firewall (teste descartável antes de qualquer configuração de VPS). Segredos distintos, rotação/revogação, mínimo privilégio, redaction e auditoria de ações sensíveis.
+- [ ] Revisar autorização de domínio/preview, isolamento de projetos, acesso a backup, rate limits e falhas Redis; testar acesso negativo, evitar regressão da fase 06. DNS/ACME real, revalidação DNS, revogação com certificado em cache e firewall do servidor serão validados na fase operacional; registrar o que puder ser provado localmente.
+
+### 07.5 — Auditoria e encerramento
+- [ ] Todos os checks obrigatórios verdes no mesmo SHA, sem novos alertas e com tratamento documentado dos achados preexistentes relevantes. Evidências de restore independente e isolamento, RPO/RTO observados, manifesto atualizado, runbook de recuperação e lista de limitações. Não avançar fase 08 automaticamente. Certificação integrada na 09; validação VPS, capacidade e recuperação física real na 10; migração somente após autorização e requisitos atendidos.
+
+### Evidências acumuladas e candidato de auditoria final (pacote 7)
+
+SHA homologado `4e34f28029986bdc668ec728c39c3d5ef38e05c0`: seis workflows verdes, Production Gate 52807755644, job 163461372305; manifesto 620 arquivos; SBOM 315 componentes; npm audit integral e produção sem vulnerabilidades reportadas; 600 requisições, zero falhas, p95 1039,2 ms (limite 2000 ms); 88 testes browser. SARIF integral do run 52807755592: 132 resultados (0 críticos, 109 altos, 23 médios), contra 134 no SHA base. Os apontamentos altos e médios continuam abertos para triagem; não equivalem a vulnerabilidades exploráveis comprovadas nem estão dispensados. Ver logs e artefatos por SHA.
+
+Novo controle: evidência de recuperação com validade máxima de 30 dias, vinculada a release, provedor e escopo, hash de artefato e último resultado da tentativa pertinente. Fixture local descartável não autoriza PITR real. A sobreposição exclusiva de homologação permite seu fixture sintético, nunca deve ser usada em produção real. Para restauração real de snapshot o operador registra provider `snapshot`, evidence `{kind:'snapshot',release,storageProvider,scope:{organizationId,projectId,environmentId},artifactSha256}`. PITR exige provider `neon`, evidence `{kind:'platform-pitr',release,providerProjectId,artifactSha256}`. O hash é uma referência de evidência fornecida pelo operador autenticado, não uma atestação automática da execução. Sem registro correspondente ou com tentativa mais recente falha/expirada, negar. A autorização não substitui os testes reais nem a confirmação explícita.
+
+Pendências para encerramento formal: triagem individual dos alertas históricos, limites de memória/backup, chaves, recuperação integral de catálogo e Hosting, prova de reachability/segurança de perímetro e verificação final do candidato. VPS, perda física, DNS/ACME real e PITR real permanecem para fase operacional. Não declarar fase 07 encerrada apenas com workflows verdes.
+
+### Complemento de integridade e limites do motor embarcado
+
+Limites conservadores iniciais: dump PostgreSQL e bytes únicos de Storage até 16 MiB cada, artefato serializado até 64 MiB, leitura agregada de cadeia até 128 MiB e 128 elos. Artefatos acima do limite exigem estratégia de recuperação externa/streaming e ensaio específico; não reduzir ou descartar dados para caber. O motor rejeita captura excedente e evita criar cadeia que não poderá restaurar. O limite de bytes não representa limite total de RSS: JSON/base64, metadados, GC e concorrência entre escopos ainda exigem ensaio de memória. Componentes de cada delta são verificados antes da composição, com checksum real do dump e metadados/bytes de Storage; logs de falha não carregam dump, metadados completos nem argumentos nativos. Catálogo deve concordar com organização/projeto/ambiente reais. A escolha desses limites é conservadora, sujeita à qualificação de capacidade; backups históricos acima deles não devem ser apagados e exigem runbook externo. Não certifica recuperação de chaves ou catálogo integral.
+
+### Rotação e recuperação de chaves de backup
+
+`BACKUP_ENCRYPTION_KEY_PREVIOUS` permite recuperar artefatos históricos autenticados durante uma transição. Novas cópias são assinadas e criptografadas exclusivamente pela chave atual; a seleção da chave anterior exige HMAC válido. Não há mudança no formato antigo. O operador deve inventariar todos os backups e elos incrementais, preservar a chave anterior em custódia offline criptografada com acesso restrito, provar recuperação em ambiente isolado e criar/verificar novos backups completos independentes antes de retirar a chave anterior. Não apagar artefatos históricos nem fazer nova rotação enquanto houver dependência da chave anterior. A remoção do runtime não revoga cópias da chave já existentes. Se a chave for perdida, não há recuperação criptográfica sem sua custódia. Testes exercitam rotação, corrupção e rejeição após remoção; a custódia física, a migração de todas as cópias antigas e a recuperação integral do catálogo continuam pendentes. Nenhuma chave real alterada.
+
+### Pacote integrado de encerramento — catálogo, perímetro e triagem
+
+O candidato acrescenta o ensaio `scripts/qualify-catalog-perimeter.ts` ao Production Gate Linux descartável. Ele usa o catálogo real gerado pelos testes, verifica DNS e IP das redes Compose (API alcança os serviços, rede de borda não), congela API, captura dump completo e papéis sem senhas, copia objetos catalogados e artefatos de backup para RustFS limpo, criptografa o dump e referências, para PostgreSQL e RustFS de origem, restaura em PostgreSQL limpo e compara o catálogo e SHA-256 dos objetos, incluindo manifests ativos, versões de rollback e tombstones. Não é failover de API, restauração de senha de papéis, Redis, certificados privados ou perda de host; os serviços são descartáveis e as cópias não são usadas em produção. Limite de teste 256 MiB de objetos, 32 MiB de dump, 64 MiB de artefato. Prova somente após workflow concluído.
+
+Triagem agrupada em `docs/BRISABASE_PHASE07_SECURITY_TRIAGE.md` com 132 resultados do último SHA homologado; candidato substitui normalizações regex de custo potencialmente quadrático e escapa rótulos Prometheus. Nenhum alerta suprimido; SQL, autorização, rate-limit e demais achados históricos permanecem sujeitos à triagem individual e correção. O encerramento não pode ser declarado até evidência nova e decisão documentada sobre todos os riscos relevantes.
+
+### Fase 07 — isolamento estrutural do editor SQL (candidato)
+
+Após c787118c: 133/134 resultados SARIF removidos; o único alerta SQL permanece no baseline. Introduzido perfil opcional de credencial PostgreSQL dedicada por ambiente, com verificação de mínimo privilégio e negação sem fallback. O teste real de papéis cobre leitura/escrita local, negativa entre esquemas, mudança de papel, DDL, credencial ausente e deriva de privilégios. DDL no perfil restrito usa ferramentas administrativas autorizadas fora do SQL bruto. A habilitação exige provisionamento pelo operador, não foi aplicada ao banco real. Ver evidências e procedimento em docs/BRISABASE_PHASE07_SECURITY_TRIAGE.md. Não marcar 07.1/07.5 como concluídas antes de homologação e disposição documentada do alerta residual; fase 08 não iniciada. Fase 09: certificação integrada; fase 10: ambiente físico, VPS e recuperação real.
+
+### Fase 07 — tratamento do caminho de SQL original (candidato)
+
+Baseline 83a89972: 1 alerta CodeQL, seis homologações verdes, prova real de papéis isolados. Novo candidato recompila o SQL do editor e EXPLAIN com vocabulário fixo, identificadores/literais escapados e parâmetros vinculados nas comparações, sem fallback ao texto original. Sintaxes fora do subconjunto são recusadas. Mantido o modo de isolamento PostgreSQL e seus limites de provisionamento. Testes e nova análise SARIF pendentes. Não declarar encerramento antes da evidência e auditoria dos critérios 07.1–07.5; não avançar fase 08 automaticamente.
+
+### Auditoria final — divergência entre PR e push
+
+Candidato 32e71591: 6/6 workflows verdes, SARIF PR 0, SARIF push 4 (SQL em função, view, view materializada e migração), ambos ZIPs verificados. Em relação ao baseline de 134, 130 resultados a menos na análise push; não declarar zero global. Candidato subsequente estende reconstrução a essas operações. Prova anterior de backup independente: RPO 376 ms e RTO 830 ms em fixture; catálogo/Hosting offline 8 objetos/130039357 bytes, 1256 ms de verificação; custódia e recuperação fria de identidade, perímetro Compose e Caddy/mTLS locais aprovados. Ver registro de evidências e limitações em BRISABASE_PHASE07_SECURITY_TRIAGE.md. Fechamento formal condicionado a novo SARIF integral de push e PR, seis workflows no mesmo candidato e revisão final dos critérios; não iniciar fase 08 nem implantar.
+
+### Auditoria final — ENUM residual
+
+e1547949: SARIF PR zero e push um novo alerta de SQL em CREATE TYPE ENUM; os quatro alertas de função/view/view materializada/migração anteriores não constam nos relatórios. Novo candidato substitui escape manual pelo escapeLiteral do driver e valida labels por tipo, tamanho UTF-8 e unicidade, com regressão Docker. Fechamento 07.1/07.5 ainda condicionado a PR e push zerados, seis gates verdes no mesmo SHA e revisão de evidências. Não iniciar fase 08 automaticamente.
+
+### Auditoria final — correção de tipagem ENUM
+
+837178a2: ambos os relatórios SARIF completos (PR e push) com zero resultados e 535 artefatos cada, hashes conferidos. CI falhou TS2769 em databasePhase2.ts; candidato seguinte usa QueryConfig & {queryMode:'extended'}, sem retirar as proteções ENUM. Homologação integral do novo SHA e auditoria de encerramento pendentes. Não transferir status verde entre commits.

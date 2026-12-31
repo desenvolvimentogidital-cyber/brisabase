@@ -15,7 +15,9 @@ const url=(user:string,password:string,database:string)=>`postgresql://${user}:$
 const admin=new Client({connectionString:url('brisabase','brisabase','postgres')});
 let database:Client|undefined,restricted:Client|undefined;
 let runtime:import('../db/postgres').PostgresRuntime|undefined;
-let madeDb=false,madeOwner=false,madeApp=false;
+let madeDb=false,madeOwner=false,madeApp=false,madeEditor=false;
+const editorSchema='bb_'+crypto.createHash('sha256').update('a:ea').digest('hex').slice(0,24);
+const editorRole='bb_sql_'+editorSchema.slice(3),editorSecret=crypto.randomBytes(32).toString('hex');
 async function main(){
   await admin.connect();
   try{
@@ -63,6 +65,31 @@ async function main(){
     }),/intentional rollback/);
     assert.equal((await runtime.query('SELECT project_id FROM public.role_rls_fixture')).length,0);
     await assert.rejects(()=>runtime!.migrate(),/disabled/);
+    // Real restricted login, separate from the runtime pool. No lexical filtering in this
+    // fixture: the database privileges themselves must reject the cross-tenant SQL.
+    await admin.query(`CREATE ROLE "${editorRole}" LOGIN PASSWORD '${editorSecret}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);madeEditor=true;
+    await database.query(`REVOKE USAGE ON SCHEMA public FROM PUBLIC; REVOKE TEMP ON DATABASE "${db}" FROM PUBLIC; GRANT CONNECT ON DATABASE "${db}" TO "${editorRole}"`);
+    await restricted.query(`CREATE SCHEMA "${editorSchema}"; CREATE TABLE "${editorSchema}".rows(id int PRIMARY KEY); INSERT INTO "${editorSchema}".rows VALUES(1); INSERT INTO tenant_fixture.rows VALUES(99); GRANT USAGE ON SCHEMA "${editorSchema}" TO "${editorRole}"; GRANT SELECT,INSERT,UPDATE,DELETE ON "${editorSchema}".rows TO "${editorRole}"`);
+    process.env.BRISABASE_SQL_EDITOR_ISOLATION='true';
+    process.env.BRISABASE_SQL_EDITOR_CONNECTIONS=JSON.stringify({[editorSchema]:url(editorRole,editorSecret,db)});
+    try{
+      const read=await runtime.sqlEditorTransaction(editorSchema,true,async client=>(await client.query(`SELECT id FROM "${editorSchema}".rows`)).rows);
+      assert.deepEqual(read,[{id:1}]);
+      await runtime.sqlEditorTransaction(editorSchema,true,async client=>{await client.query(`INSERT INTO "${editorSchema}".rows VALUES(2)`);});
+      for(const statement of ['SELECT * FROM tenant_fixture.rows','SELECT * FROM public.auth_users',`CREATE TABLE "${editorSchema}".forbidden(id int)`,`SET ROLE "${app}"`]){
+        await assert.rejects(()=>runtime!.sqlEditorTransaction(editorSchema,true,client=>client.query(statement)),(error:any)=>error.code==='42501');
+      }
+      await assert.rejects(()=>runtime!.sqlEditorTransaction(editorSchema,false,async()=>null),/cannot fall back/);
+      await assert.rejects(()=>runtime!.sqlEditorTransaction('bb_'+ 'f'.repeat(24),true,async()=>null),/missing or invalid/);
+      // Privilege drift fails closed before the callback executes.
+      await restricted.query(`GRANT USAGE ON SCHEMA tenant_fixture TO "${editorRole}"`);
+      let reached=false;
+      await assert.rejects(()=>runtime!.sqlEditorTransaction(editorSchema,true,async()=>{reached=true;}),/least-privilege/);
+      assert.equal(reached,false);
+      await restricted.query(`REVOKE USAGE ON SCHEMA tenant_fixture FROM "${editorRole}"`);
+      assert.deepEqual((await restricted.query('SELECT id FROM tenant_fixture.rows')).rows,[{id:99}]);
+      console.log('Dedicated SQL editor role: allowed tenant read/write, denied outside schemas, DDL and role switch, missing mapping and privilege drift fail closed: PASS');
+    }finally{delete process.env.BRISABASE_SQL_EDITOR_ISOLATION;delete process.env.BRISABASE_SQL_EDITOR_CONNECTIONS;}
     await runtime.close();runtime=undefined;
     const saved=(await database.query("SELECT version,checksum FROM public.brisabase_schema_migrations ORDER BY version LIMIT 1")).rows[0];
     await database.query("UPDATE public.brisabase_schema_migrations SET checksum=repeat('0',64) WHERE version=$1",[saved.version]);
@@ -75,7 +102,7 @@ async function main(){
     if(runtime)await runtime.close().catch(()=>undefined);
     if(restricted)await restricted.end().catch(()=>undefined);
     if(database)await database.end().catch(()=>undefined);
-    try{if(madeDb)await admin.query(`DROP DATABASE "${db}"`);if(madeApp)await admin.query(`DROP ROLE "${app}"`);if(madeOwner)await admin.query(`DROP ROLE "${owner}"`);}
+    try{if(madeDb)await admin.query(`DROP DATABASE "${db}"`);if(madeEditor)await admin.query(`DROP ROLE "${editorRole}"`);if(madeApp)await admin.query(`DROP ROLE "${app}"`);if(madeOwner)await admin.query(`DROP ROLE "${owner}"`);}
     finally{await admin.end();}
   }
 }

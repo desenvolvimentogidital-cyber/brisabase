@@ -31,6 +31,9 @@ import type { AuthUser as RealAuthUser, ServerlessFunction as RealServerlessFunc
 export const delay = (ms = 400): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+// Mock keys are not credentials. Keep only masked metadata in memory.
+let mockApiKeys: ApiKeyItem[] = initialApiKeys.map(key => ({ ...key, fullKey: key.keyPrefix + '...' }));
+if (!isRealMode) { try { localStorage.removeItem('brisabase_api_keys_v1'); } catch { /* storage unavailable */ } }
 const STORAGE_KEYS = {
   PROJECTS: 'brisabase_projects_v1',
   ACTIVE_PROJECT: 'brisabase_active_project_id_v1',
@@ -274,7 +277,7 @@ export const mockApi = {
     const users = getStored<AuthUser[]>(STORAGE_KEYS.USERS, initialUsers);
     const newUser: AuthUser = {
       id: `user-${Date.now()}`,
-      uid: `usr_${Math.random().toString(36).substring(2, 12)}`,
+      uid: `usr_${crypto.randomUUID()}`,
       name: userData.name || 'Novo Usuário',
       email: userData.email || 'novo@brisabase.dev',
       avatar: `https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80`,
@@ -499,7 +502,7 @@ export const mockApi = {
         lastUsed: key.lastUsedAt
       }));
     }
-    return getStored<ApiKeyItem[]>(STORAGE_KEYS.API_KEYS, initialApiKeys);
+    return mockApiKeys;
   },
 
   async createApiKey(name: string, role: 'Read' | 'Write' | 'Admin'): Promise<ApiKeyItem> {
@@ -509,29 +512,28 @@ export const mockApi = {
       return { id: key.id, name: key.name, keyPrefix: key.keyPrefix, fullKey: key.fullSecretKey || key.fullKeyMock, role, createdAt: key.createdAt, lastUsed: key.lastUsedAt };
     }
     await delay(400);
-    const keys = getStored<ApiKeyItem[]>(STORAGE_KEYS.API_KEYS, initialApiKeys);
-    const randomHex = Math.random().toString(36).substring(2, 10);
+    const keys = mockApiKeys;
+    const randomHex = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
     const prefix = role === 'Admin' ? 'brisa_sec_live_' : 'brisa_pk_live_';
     const newKey: ApiKeyItem = {
       id: `key-${Date.now()}`,
       name,
       keyPrefix: `${prefix}${randomHex.slice(0, 4)}`,
-      fullKey: `${prefix}${randomHex}${Math.random().toString(36).substring(2, 18)}`,
+      fullKey: `${prefix}${randomHex}`,
       role,
       createdAt: new Date().toLocaleDateString('pt-BR'),
       lastUsed: 'Nunca'
     };
-    const updated = [newKey, ...keys];
-    setStored(STORAGE_KEYS.API_KEYS, updated);
+    mockApiKeys = [{ ...newKey, fullKey: newKey.keyPrefix + '...' }, ...keys];
     return newKey;
   },
 
   async revokeApiKey(id: string): Promise<boolean> {
     if (isRealMode) { await realApiService.revokeApiKey(id); return true; }
     await delay(350);
-    const keys = getStored<ApiKeyItem[]>(STORAGE_KEYS.API_KEYS, initialApiKeys);
+    const keys = mockApiKeys;
     const filtered = keys.filter((k) => k.id !== id);
-    setStored(STORAGE_KEYS.API_KEYS, filtered);
+    mockApiKeys = filtered;
     return true;
   },
 

@@ -92,6 +92,17 @@ test.describe('MFA Integration E2E', () => {
     const login4Data = await json(login4);
     expect(login4Data.access_token).toBeTruthy();
     const accessToken2 = login4Data.access_token as string;
+    const replay=await request('/api/admin/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:adminEmail,password:adminPassword,totp_code:validCode2})});
+    expect(replay.status).toBe(401);
+
+    const overwrite = await request('/api/admin/auth/mfa/setup', {
+      method:'POST',headers:{Authorization:`Bearer ${accessToken2}`},
+    });
+    expect(overwrite.status).toBe(409);
+    const rotateWithoutProof=await request('/api/admin/auth/mfa/recovery-codes',{
+      method:'POST',headers:{Authorization:`Bearer ${accessToken2}`},
+    });
+    expect(rotateWithoutProof.status).toBe(401);
 
     // Login with recovery code should succeed
     const login5 = await request('/api/admin/auth/login', {
@@ -110,6 +121,25 @@ test.describe('MFA Integration E2E', () => {
       body: JSON.stringify({ email: adminEmail, password: adminPassword, totp_code: recoveryCode }),
     });
     expect(login6.status).toBe(401);
+
+    // Rotating recovery codes invalidates all old unused codes.
+    const rotate=await request('/api/admin/auth/mfa/recovery-codes',{
+      method:'POST',headers:{Authorization:`Bearer ${accessToken2}`,'Content-Type':'application/json'},
+      body:JSON.stringify({totp_code:generateTotpCode(secret)}),
+    });
+    expect(rotate.status).toBe(200);
+    const unusedOld=await request('/api/admin/auth/login',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({email:adminEmail,password:adminPassword,totp_code:enableData.recovery_codes[1]}),
+    });
+    expect(unusedOld.status).toBe(401);
+    const logout=await request('/api/admin/auth/logout',{method:'POST',headers:{Authorization:`Bearer ${accessToken}`}});
+    expect(logout.status).toBe(200);
+    const revoked=await request('/api/admin/auth/mfa/recovery-codes',{
+      method:'POST',headers:{Authorization:`Bearer ${accessToken}`,'Content-Type':'application/json'},
+      body:JSON.stringify({totp_code:generateTotpCode(secret)}),
+    });
+    expect(revoked.status).toBe(401);
 
     // Disable MFA with valid TOTP
     const validCode3 = generateTotpCode(secret);

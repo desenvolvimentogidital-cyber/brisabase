@@ -17,6 +17,8 @@ services:
     ports:
       - "127.0.0.1:${BRISABASE_HOMOLOGATION_PORT:-3100}:3000"
     environment:
+      # Only the disposable homologation overlay permits synthetic evidence.
+      BRISABASE_DISPOSABLE_RECOVERY_FIXTURE: "true"
       SMTP_ENABLED: "true"
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { db } from '../db/database';
@@ -17,6 +17,12 @@ import { functionEngine } from '../functions/functionEngine';
 import { securityEngine } from '../security/securityEngine';
 import { observability } from '../observability';
 import { decryptAndVerify, encryptBackup } from './encryption';
+import { assertBackupArtifactScope, sameBackupScope, MAX_BACKUP_CHAIN } from './artifactScope';
+import { backupReplicaOptions, persistVerifiedReplica, readBackupArtifactBytes } from './backupReplica';
+import { BackupOperationLock } from './operationLock';
+import { assertBackupSize, MAX_BACKUP_CAPTURE_BYTES, MAX_BACKUP_CHAIN_BYTES, MAX_BACKUP_ARTIFACT_BYTES } from './backupLimits';
+import { assertComponentIntegrity } from './componentIntegrity';
+import { localArtifactPath, readLocalArtifact } from './localArtifact';
 import { BackupArtifact, BackupComponent, BackupContext, BackupManifest, BackupPayload, BackupRecord, BackupRetentionPolicy, BackupSchedule, BackupType, RestoreOptions, RestorePreview } from './types';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -35,10 +41,7 @@ export class BackupEngine {
   private retention = new Map<string, BackupRetentionPolicy>();
   private schedules = new Map<string, BackupSchedule>();
   private timer: NodeJS.Timeout | null = null;
-  // A restore mutates a whole project environment.  Distinct scopes may be
-  // restored concurrently, but a second restore for the same scope is
-  // rejected before any database or object mutation starts.
-  private readonly activeRestores = new Set<string>();
+  private readonly operationLock = new BackupOperationLock(config.testMode ? undefined : (sql, values) => postgres.query(sql, values));
   private root = process.env.BACKUP_LOCAL_DIR || path.join(process.cwd(), 'server', 'backup', 'data');
   private readonly artifactStore = new S3StorageAdapter({
     endpoint: config.storage.s3Endpoint,
@@ -47,6 +50,14 @@ export class BackupEngine {
     accessKey: config.storage.s3AccessKey,
     secretKey: config.storage.s3SecretKey,
   });
+  private readonly replicaStore = (() => {
+    if (config.testMode) return undefined;
+    const options = backupReplicaOptions(process.env, {
+      endpoint: config.storage.s3Endpoint, region: config.storage.s3Region,
+      bucket: config.backup.bucket, accessKey: config.storage.s3AccessKey, secretKey: config.storage.s3SecretKey,
+    }, config.integrationMode);
+    return options ? new S3StorageAdapter(options) : undefined;
+  })();
   private hydrated = false;
   private hydration: Promise<void> | null = null;
 
@@ -56,7 +67,7 @@ export class BackupEngine {
 
   private recordFromRow(row: any): BackupRecord | null {
     const metadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
-    if (!metadata || typeof metadata !== 'object' || !metadata.id || !metadata.organizationId) return null;
+    if (!metadata || typeof metadata !== 'object' || metadata.id !== row.id || metadata.organizationId !== row.organization_id || metadata.projectId !== row.project_id || metadata.environmentId !== row.environment_id) return null;
     return { ...metadata, id: row.id, projectId: row.project_id, environmentId: row.environment_id, status: row.status || metadata.status, checksum: row.checksum || metadata.checksum } as BackupRecord;
   }
 
@@ -67,9 +78,10 @@ export class BackupEngine {
       if (config.testMode) {
         try {
           for (const name of readdirSync(this.root)) {
-            if (!name.endsWith('.bbbak')) continue;
-            const artifact = JSON.parse(readFileSync(path.join(this.root, name), 'utf8')) as BackupArtifact;
-            if (artifact?.record?.id && artifact.record.encryption === 'aes-256-gcm') this.records.set(artifact.record.id, artifact.record);
+            if (!/^bak_[a-f0-9]{20}\.bbbak$/.test(name)) continue;
+            const id = name.slice(0,-6);
+            const artifact = JSON.parse((await readLocalArtifact(this.root,id)).toString('utf8')) as BackupArtifact;
+            if (artifact?.record?.id === id && artifact.record.encryption === 'aes-256-gcm') this.records.set(id, artifact.record);
           }
         } catch {
           // A test backup catalog is created lazily on the first snapshot.
@@ -98,7 +110,7 @@ export class BackupEngine {
   }
   public stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null; }
   private assertManage(ctx: BackupContext): void { if (!['owner', 'admin', 'service', 'service_role'].includes(ctx.role)) throw new Error('Only owner/admin/service roles can manage backups.'); }
-  private file(id: string): string { return path.join(this.root, `${id}.bbbak`); }
+  private file(id: string): string { return localArtifactPath(this.root, id); }
   private async audit(ctx: BackupContext, action: string, resourceId: string, metadata?: Record<string, unknown>): Promise<void> {
     const entry = { organization_id: ctx.organizationId, project_id: ctx.projectId, environment_id: ctx.environmentId, user_id: ctx.userId || 'system', action, resource_type: 'backup', resource_id: resourceId, metadata: { ...metadata, requestId: ctx.requestId }, ip_address: ctx.ip, user_agent: ctx.userAgent };
     if (config.testMode) db.logAudit(entry);
@@ -106,12 +118,15 @@ export class BackupEngine {
   }
   private async persist(artifact: BackupArtifact): Promise<void> {
     await this.hydrate();
+    const bytes = Buffer.from(JSON.stringify(artifact), 'utf8');
+    assertBackupSize(bytes.length);
     if (config.testMode) {
       await mkdir(this.root, { recursive: true });
-      await writeFile(this.file(artifact.record.id), JSON.stringify(artifact), { encoding: 'utf8', mode: 0o600 });
+      await writeFile(this.file(artifact.record.id), bytes, { mode: 0o600, flag: fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0) });
     } else {
       const storageKey = this.artifactKey(artifact.record);
-      await this.artifactStore.putObject(storageKey, Buffer.from(JSON.stringify(artifact), 'utf8'), 'application/json');
+      await this.artifactStore.putObject(storageKey, bytes, 'application/json');
+      if (this.replicaStore) await persistVerifiedReplica(this.replicaStore, storageKey, bytes);
       await postgres.execute('INSERT INTO backup_records(id,project_id,environment_id,storage_key,status,checksum,encrypted,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,TRUE,$7,$8) ON CONFLICT(id) DO UPDATE SET storage_key=EXCLUDED.storage_key,status=EXCLUDED.status,checksum=EXCLUDED.checksum,encrypted=EXCLUDED.encrypted,metadata=EXCLUDED.metadata', [artifact.record.id,artifact.record.projectId,artifact.record.environmentId,storageKey,artifact.record.status,artifact.record.checksum,JSON.stringify(artifact.record),artifact.record.createdAt]);
     }
     this.records.set(artifact.record.id, artifact.record);
@@ -128,18 +143,30 @@ export class BackupEngine {
     if (record) this.records.set(record.id, record);
     return record;
   }
-  private async artifact(id: string): Promise<BackupArtifact> {
+  private async artifact(id: string, budget: { bytes: number }): Promise<BackupArtifact> {
     const record = await this.getRecord(id);
     if (!record) throw new Error('Backup not found.');
-    if (config.testMode) return JSON.parse(await readFile(this.file(id), 'utf8')) as BackupArtifact;
-    const content = await this.artifactStore.getObject(this.artifactKey(record));
+    const content = config.testMode ? await readLocalArtifact(this.root, record.id) : await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
     if (!content) throw new Error('Backup artifact is missing from backup storage.');
+    assertBackupSize(content.length);
+    budget.bytes += content.length;
+    assertBackupSize(budget.bytes, MAX_BACKUP_CHAIN_BYTES);
     return JSON.parse(content.toString('utf8')) as BackupArtifact;
   }
-  private async payload(id: string, visited = new Set<string>()): Promise<BackupPayload> {
-    if (visited.has(id)) throw new Error('Backup chain cycle detected.'); visited.add(id); const parsed = JSON.parse(decryptAndVerify(await this.artifact(id))) as BackupPayload;
+  private async payload(id: string, expected: Pick<BackupContext, 'organizationId' | 'projectId' | 'environmentId'>, visited = new Set<string>(), budget = { bytes: 0 }): Promise<BackupPayload> {
+    if (!/^bak_[a-f0-9]{20}$/.test(id)) throw new Error('Invalid backup identifier.');
+    if (visited.has(id)) throw new Error('Backup chain cycle detected.');
+    if (visited.size >= MAX_BACKUP_CHAIN) throw new Error('Backup chain length exceeds the recovery limit.');
+    visited.add(id);
+    const record = await this.getRecord(id);
+    if (!record || !sameBackupScope(record, expected)) throw new Error('Backup not found in the requested scope.');
+    const artifact = await this.artifact(id, budget);
+    const parsed = JSON.parse(decryptAndVerify(artifact)) as BackupPayload;
+    assertBackupArtifactScope(record, artifact, parsed, expected);
+    assertComponentIntegrity(parsed, config.testMode);
     if (!parsed.baseBackupId) return parsed;
-    const base = await this.payload(parsed.baseBackupId, visited); return { ...parsed, components: { ...base.components, ...parsed.components } };
+    const base = await this.payload(parsed.baseBackupId, expected, visited, budget);
+    return { ...parsed, components: { ...base.components, ...parsed.components } };
   }
 
   /** Runs pg_dump against the real PostgreSQL database for the project schema. */
@@ -174,7 +201,7 @@ export class BackupEngine {
       '--no-privileges',
     ];
     const env = { ...process.env, PGPASSWORD: password, ...(guarded?{PGOPTIONS:'-c brisabase.project_schema='+schema}:{}) };
-    const { stdout } = await execFileAsync('pg_dump', args, { env, maxBuffer: 1024 * 1024 * 1024, encoding: 'buffer' });
+    const { stdout } = await execFileAsync('pg_dump', args, { env, maxBuffer: MAX_BACKUP_CAPTURE_BYTES, encoding: 'buffer' });
     const dump = Buffer.from(stdout);
     const checksum = createHash('sha256').update(dump).digest('hex');
     return { dump, schema, checksum };
@@ -227,9 +254,8 @@ export class BackupEngine {
         const meta: Record<string, unknown> = {
           code: err?.code ?? null,
           signal: err?.signal ?? null,
-          stderr: typeof err?.stderr === 'string' ? err.stderr : undefined,
-          stdout: typeof err?.stdout === 'string' ? err.stdout : undefined,
-          args,
+          // Native diagnostics can contain SQL, customer data and local paths.
+          stage: 'pg_restore',
         };
         try { observability.log('error', 'backup.pg_restore_failed', 'PostgreSQL restore failed.', meta, { ...ctx, service: 'backup' }); } catch { console.error('observability log failed', meta); }
         // Throw a sanitized error to avoid leaking secrets or filesystem paths
@@ -276,7 +302,7 @@ export class BackupEngine {
       try {
         await realStorageEngine.restoreBackupState({ ...ctx, role: 'service', bypassRls: true } as any, metadata);
       } catch (err: any) {
-        const meta: Record<string, unknown> = { message: err?.message ?? String(err), stack: undefined, metadata };
+        const meta: Record<string, unknown> = { stage: 'storage_restore', errorName: err instanceof Error ? err.name : 'Error' };
         try { observability.log('error', 'backup.storage_restore_failed', 'Storage restore failed.', meta, { ...ctx, service: 'backup' }); } catch { console.error('observability log failed', meta); }
         throw new Error('Storage restore failed.');
       }
@@ -294,7 +320,7 @@ export class BackupEngine {
       try {
         await adapter.putObject(key, Buffer.from(base64, 'base64'), 'application/octet-stream');
       } catch (err: any) {
-        const meta: Record<string, unknown> = { key, message: err?.message ?? String(err) };
+        const meta: Record<string, unknown> = { stage: 'storage_object_restore', errorName: err instanceof Error ? err.name : 'Error' };
         try { observability.log('error', 'backup.storage_object_put_failed', 'Storage object restore failed.', meta, { ...ctx, service: 'backup' }); } catch { console.error('observability log failed', meta); }
         throw new Error('Storage object restore failed.');
       }
@@ -327,6 +353,10 @@ export class BackupEngine {
 
   public async createBackup(ctx: BackupContext, input: { type?: BackupType; components?: BackupComponent[] } = {}): Promise<BackupRecord> {
     this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'create', () => this.createBackupLocked(ctx, input));
+  }
+
+  private async createBackupLocked(ctx: BackupContext, input: { type?: BackupType; components?: BackupComponent[] }): Promise<BackupRecord> {
     await this.hydrate();
     const requestedType = input.type || 'full';
     const supported = config.testMode ? ALL_COMPONENTS : REAL_COMPONENTS;
@@ -336,11 +366,15 @@ export class BackupEngine {
     const components = requested;
     const current = await this.capture(ctx, components);
     const scoped = await this.listBackupsAsync(ctx);
-    const base = requestedType === 'incremental' ? scoped[0] : requestedType === 'differential' ? scoped.find((record) => record.type === 'full') : undefined;
+    const eligible = scoped.filter(record => record.status === 'completed' && record.integrity !== 'failed' && record.components.length === components.length && components.every(component => record.components.includes(component)));
+    const base = requestedType === 'incremental' ? eligible[0] : requestedType === 'differential' ? eligible.find((record) => record.type === 'full') : undefined;
+    const chainVisited = new Set<string>();
+    const chainBudget = { bytes: 0 };
     let selected = current;
     let baseBackupId: string | undefined;
     if (base) {
-      const baseline = await this.payload(base.id);
+      const baseline = await this.payload(base.id, ctx, chainVisited, chainBudget);
+      if (chainVisited.size >= MAX_BACKUP_CHAIN) throw new Error('Backup chain limit reached; create a full backup.');
       selected = {};
       for (const [name, value] of Object.entries(current) as Array<[BackupComponent, unknown]>) {
         if (JSON.stringify(value) !== JSON.stringify(baseline.components[name])) selected[name] = value;
@@ -383,13 +417,17 @@ export class BackupEngine {
       baseBackupId,
       walPosition: record.walPosition,
     };
-    const artifact = encryptBackup(record, JSON.stringify(payload));
+    assertComponentIntegrity(payload, config.testMode);
+    const plaintext = JSON.stringify(payload);
+    assertBackupSize(Buffer.byteLength(plaintext), Math.floor(MAX_BACKUP_ARTIFACT_BYTES * 3 / 4));
+    const artifact = encryptBackup(record, plaintext);
     artifact.record.sizeBytes = Buffer.byteLength(JSON.stringify(artifact));
     artifact.record.integrity = 'verified';
+    assertBackupSize(artifact.record.sizeBytes + chainBudget.bytes, MAX_BACKUP_CHAIN_BYTES);
     await this.persist(artifact);
     await this.audit(ctx, 'backup.created', id, { type: requestedType, components, baseBackupId });
     observability.metric('backup.created', 1, 'counter', { type: requestedType }, { ...ctx, service: 'backup' });
-    await this.enforceRetention(ctx);
+    await this.enforceRetentionLocked(ctx);
     return clone(artifact.record);
   }
 
@@ -418,10 +456,14 @@ export class BackupEngine {
 
   public async verifyBackup(ctx: BackupContext, id: string): Promise<{ valid: boolean; checksum: string }> {
     this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'verify', () => this.verifyBackupLocked(ctx, id));
+  }
+
+  private async verifyBackupLocked(ctx: BackupContext, id: string): Promise<{ valid: boolean; checksum: string }> {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
     try {
-      const payload = await this.payload(id);
+      const payload = await this.payload(id, ctx);
       // Verify the manifest checksums against the actual payload.
       if (payload.manifest.database) {
         const dbComponent = payload.components.database as { checksum: string } | undefined;
@@ -448,7 +490,7 @@ export class BackupEngine {
     if (!config.testMode && (options.tableName || options.bucketName || options.functionId)) throw new Error('Partial restore by table, bucket, or function is not implemented. Restore a supported full component instead.');
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
-    const payload = await this.payload(id);
+    const payload = await this.payload(id, ctx);
     const available = Object.keys(payload.components) as BackupComponent[];
     const components = options.components?.length
       ? options.components.filter((component) => available.includes(component))
@@ -470,20 +512,18 @@ export class BackupEngine {
 
   public async restoreBackup(ctx: BackupContext, id: string, options: RestoreOptions = {}): Promise<RestorePreview> {
     this.assertManage(ctx);
-    const restoreKey = scopeKey(ctx);
-    if (this.activeRestores.has(restoreKey)) throw new Error('A restore is already in progress for this project environment.');
-    const preview = await this.previewRestore(ctx, id, options);
-    if (options.dryRun) return preview;
+    if (options.dryRun) return this.previewRestore(ctx, id, options);
     // Restore requires explicit confirmation to prevent accidental overwrites.
     // Test mode is exempt because tests explicitly exercise restore flows.
     if (!config.testMode && !options.confirm) throw new Error('Restore requires explicit confirmation. Set confirm=true to proceed.');
-    const record = await this.getRecord(id);
-    if (!record) throw new Error('Backup not found.');
-    this.activeRestores.add(restoreKey);
-    record.status = 'restoring';
-    await this.saveRecord(record);
-    try {
-      const payload = await this.payload(id);
+    return this.operationLock.run(ctx, 'restore', async () => {
+      const preview = await this.previewRestore(ctx, id, options);
+      const record = await this.getRecord(id);
+      if (!record || !sameBackupScope(record, ctx)) throw new Error('Backup not found.');
+      record.status = 'restoring';
+      await this.saveRecord(record);
+      try {
+      const payload = await this.payload(id, ctx);
       const components = preview.components;
       if (components.includes('database') && payload.components.database) {
         const dbComponent = payload.components.database as { dump: string; schema: string; nativeScopeGuard?:boolean };
@@ -512,9 +552,8 @@ export class BackupEngine {
       await this.audit(ctx, 'restore.failed', id, { reason: error.message });
       observability.metric('backup.restore_failed', 1, 'counter', {}, { ...ctx, service: 'backup' });
       throw error;
-    } finally {
-      this.activeRestores.delete(restoreKey);
-    }
+      }
+    });
   }
 
   public async restorePointInTime(ctx: BackupContext, timestamp: string, options: RestoreOptions = {}): Promise<RestorePreview> {
@@ -528,11 +567,16 @@ export class BackupEngine {
 
   public async deleteBackup(ctx: BackupContext, id: string): Promise<boolean> {
     this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'delete', () => this.deleteBackupLocked(ctx, id));
+  }
+
+  private async deleteBackupLocked(ctx: BackupContext, id: string): Promise<boolean> {
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) return false;
     if ((await this.listBackupsAsync(ctx)).some((item) => item.baseBackupId === id)) throw new Error('Backup is a base for an incremental chain and cannot be deleted.');
-    if (config.testMode) await rm(this.file(id), { force: true });
+    if (config.testMode) await rm(this.file(record.id), { force: true });
     else {
+      // The independent copy has its own operator-controlled retention; primary deletion must not propagate.
       await this.artifactStore.deleteObject(this.artifactKey(record));
       await postgres.execute('DELETE FROM backup_records WHERE id=$1', [id]);
     }
@@ -552,6 +596,11 @@ export class BackupEngine {
     return next;
   }
   public async enforceRetention(ctx: BackupContext): Promise<number> {
+    this.assertManage(ctx);
+    return this.operationLock.run(ctx, 'retention', () => this.enforceRetentionLocked(ctx));
+  }
+
+  private async enforceRetentionLocked(ctx: BackupContext): Promise<number> {
     const policy = this.getRetention(ctx);
     const cutoff = Date.now() - policy.maxAgeDays * 86_400_000;
     const all = await this.listBackupsAsync(ctx);
@@ -559,7 +608,7 @@ export class BackupEngine {
     let deleted = 0;
     for (const record of candidates) {
       if (all.some((item) => item.baseBackupId === record.id)) continue;
-      if (await this.deleteBackup(ctx, record.id)) deleted += 1;
+      if (await this.deleteBackupLocked(ctx, record.id)) deleted += 1;
     }
     return deleted;
   }
@@ -642,8 +691,8 @@ export class BackupEngine {
     this.assertManage(ctx);
     const record = await this.getRecord(id);
     if (!record || scopeKey(record) !== scopeKey(ctx)) throw new Error('Backup not found.');
-    if (config.testMode) return readFile(this.file(id));
-    const artifact = await this.artifactStore.getObject(this.artifactKey(record));
+    if (config.testMode) return readLocalArtifact(this.root, record.id);
+    const artifact = await readBackupArtifactBytes(this.artifactStore, this.replicaStore, this.artifactKey(record));
     if (!artifact) throw new Error('Backup artifact is missing from backup storage.');
     return artifact;
   }

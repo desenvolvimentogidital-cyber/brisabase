@@ -86,6 +86,14 @@ export class RealAuthRepository {
   public async findUserByEmail(projectId: string, environmentId: string, email: string): Promise<RealAuthUser | null> { return (await postgres.query<RealAuthUser>('SELECT * FROM auth_users WHERE project_id=$1 AND environment_id=$2 AND email=$3', [projectId, environmentId, normalizeEmail(email)]))[0] || null; }
   public async findUserByPhone(projectId: string, environmentId: string, phone: string): Promise<RealAuthUser | null> { return (await postgres.query<RealAuthUser>('SELECT * FROM auth_users WHERE project_id=$1 AND environment_id=$2 AND phone=$3', [projectId, environmentId, phone]))[0] || null; }
   public async findUserById(userId: string): Promise<RealAuthUser | null> { return (await postgres.query<RealAuthUser>('SELECT * FROM auth_users WHERE id=$1', [userId]))[0] || null; }
+  /** MFA needs scoped identity/claims, never the stored password verifier. */
+  public async findActiveMfaIdentity(userId:string,projectId:string,environmentId:string):Promise<RealAuthUser|null>{
+    return (await postgres.query<RealAuthUser>("SELECT id,project_id,environment_id,email,email_verified,display_name,avatar_url,phone,phone_verified,role,status,provider,is_anonymous,user_metadata,app_metadata,custom_claims,created_at,updated_at,last_sign_in_at FROM auth_users WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active'",[userId,projectId,environmentId]))[0]||null;
+  }
+  public async activateVerifiedIdentity(userId:string,projectId:string,environmentId:string,proof:{email?:boolean;phone?:string;signIn?:boolean}):Promise<RealAuthUser|null>{
+    if(proof.email!==true&&typeof proof.phone!=='string')throw new Error('Identity proof is required.');
+    return (await postgres.query<RealAuthUser>(`UPDATE auth_users SET email_verified=CASE WHEN $4::boolean THEN TRUE ELSE email_verified END,phone=COALESCE($5::text,phone),phone_verified=CASE WHEN $5::text IS NOT NULL THEN TRUE ELSE phone_verified END,status='active',last_sign_in_at=CASE WHEN $6::boolean THEN now() ELSE last_sign_in_at END,updated_at=now() WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status IN ('active','pending') RETURNING *`,[userId,projectId,environmentId,proof.email===true,proof.phone??null,proof.signIn===true]))[0]||null;
+  }
   public async createUser(input: Omit<RealAuthUser, 'id' | 'created_at' | 'updated_at' | 'last_sign_in_at'>): Promise<RealAuthUser> {
     const user = { ...input, id: id('auth'), email: normalizeEmail(input.email) };
     return (await postgres.query<RealAuthUser>('INSERT INTO auth_users(id,project_id,environment_id,email,email_verified,display_name,avatar_url,password_hash,role,status,provider,user_metadata,app_metadata,phone,phone_verified,is_anonymous,custom_claims) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb) RETURNING *', [user.id,user.project_id,user.environment_id,user.email,user.email_verified,user.display_name,user.avatar_url || null,user.password_hash || null,user.role,user.status,user.provider,JSON.stringify(user.user_metadata || {}),JSON.stringify(user.app_metadata || {}),user.phone || null,Boolean(user.phone_verified),Boolean(user.is_anonymous),JSON.stringify(user.custom_claims || {})]))[0];
@@ -186,6 +194,65 @@ export class RealAuthRepository {
   }
 
   public async createMfaFactor(userId:string,projectId:string,environmentId:string,type:string,secretEncrypted:string):Promise<any>{ return (await postgres.query<any>('INSERT INTO auth_mfa_factors(id,user_id,project_id,environment_id,type,secret_encrypted) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[id('mfa'),userId,projectId,environmentId,type,secretEncrypted]))[0]; }
+  private async lockMfaActor(client:PoolClient,userId:string,projectId:string,environmentId:string,sessionId?:string):Promise<boolean>{
+    const user=await client.query<{id:string}>(`SELECT id FROM auth_users WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active' FOR UPDATE`,[userId,projectId,environmentId]);
+    if(user.rows.length!==1)return false;
+    if(sessionId){
+      const session=await client.query<{id:string}>(`SELECT id FROM auth_sessions WHERE id=$1 AND user_id=$2 AND project_id=$3 AND environment_id=$4 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE`,[sessionId,userId,projectId,environmentId]);
+      if(session.rows.length!==1)return false;
+    }
+    return true;
+  }
+  /** After proof and one-time ticket consumption, bind session issuance to the exact verified factor.
+   * The user lock serializes against MFA changes and prevents stale account writes.
+   * Both credential records and the login timestamp commit together.
+   */
+  public async createVerifiedMfaSession(input:{userId:string;projectId:string;environmentId:string;factorId:string;verifiedCiphertext:string;expiresAt:string;refreshExpiresAt:string;refreshHash:string;keepSessions:number;ip?:string;userAgent?:string;deviceName:string}):Promise<{user:RealAuthUser;session:RealAuthSession}|null>{
+    return postgres.transaction(async client=>{
+      const {userId,projectId,environmentId,factorId,verifiedCiphertext}=input;
+      if(!await this.lockMfaActor(client,userId,projectId,environmentId))return null;
+      const factor=await client.query<{id:string}>('SELECT id FROM auth_mfa_factors WHERE id=$1 AND user_id=$2 AND project_id=$3 AND environment_id=$4 AND secret_encrypted=$5 AND verified_at IS NOT NULL FOR UPDATE',[factorId,userId,projectId,environmentId,verifiedCiphertext]);
+      if(factor.rows.length!==1)return null;
+      const user=(await client.query<RealAuthUser>("UPDATE auth_users SET last_sign_in_at=now(),updated_at=now() WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active' RETURNING id,project_id,environment_id,email,email_verified,display_name,avatar_url,phone,phone_verified,role,status,provider,is_anonymous,user_metadata,app_metadata,custom_claims,created_at,updated_at,last_sign_in_at",[userId,projectId,environmentId])).rows[0];
+      if(!user)throw new Error('MFA identity changed.');
+      await client.query('UPDATE auth_mfa_factors SET last_used_at=now() WHERE id=$1',[factorId]);
+      await client.query(`WITH victims AS (SELECT id FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC OFFSET $2) UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE id IN (SELECT id FROM victims) RETURNING id`,[userId,Math.max(0,input.keepSessions)]);
+      const session=(await client.query<RealAuthSession>("INSERT INTO auth_sessions(id,user_id,project_id,environment_id,expires_at,ip_address,user_agent,device_name,auth_method,mfa_verified_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'password',now()) RETURNING *",[id('sess'),userId,projectId,environmentId,input.expiresAt,input.ip||null,input.userAgent||null,input.deviceName])).rows[0];
+      await client.query('INSERT INTO auth_refresh_tokens(id,session_id,user_id,project_id,environment_id,token_hash,family_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id('rt'),session.id,userId,projectId,environmentId,input.refreshHash,'fam_'+crypto.randomUUID(),input.refreshExpiresAt]);
+      return {user,session};
+    });
+  }
+  public async beginMfaEnrollment(userId:string,projectId:string,environmentId:string,encryptedSecret:string,sessionId?:string):Promise<{id:string}|null>{
+    return postgres.transaction(async client=>{
+      if(!await this.lockMfaActor(client,userId,projectId,environmentId,sessionId))return null;
+      if((await client.query('SELECT id FROM auth_mfa_factors WHERE user_id=$1 AND verified_at IS NOT NULL LIMIT 1',[userId])).rows.length)return null;
+      await client.query('DELETE FROM auth_mfa_factors WHERE user_id=$1 AND verified_at IS NULL',[userId]);
+      return (await client.query<{id:string}>('INSERT INTO auth_mfa_factors(id,user_id,project_id,environment_id,type,secret_encrypted) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[id('mfa'),userId,projectId,environmentId,'totp',encryptedSecret])).rows[0]||null;
+    });
+  }
+  public async completeMfaEnrollment(userId:string,projectId:string,environmentId:string,factorId:string,verifiedCiphertext:string,hashes:string[],sessionId?:string):Promise<boolean>{
+    return postgres.transaction(async client=>{
+      if(!await this.lockMfaActor(client,userId,projectId,environmentId,sessionId))return false;
+      if((await client.query('SELECT id FROM auth_mfa_factors WHERE user_id=$1 AND verified_at IS NOT NULL LIMIT 1',[userId])).rows.length)return false;
+      const updated=await client.query<{id:string}>('UPDATE auth_mfa_factors SET verified_at=now(),last_used_at=now() WHERE id=$1 AND user_id=$2 AND project_id=$3 AND environment_id=$4 AND secret_encrypted=$5 AND verified_at IS NULL RETURNING id',[factorId,userId,projectId,environmentId,verifiedCiphertext]);
+      if(updated.rows.length!==1)return false;
+      await client.query('DELETE FROM auth_mfa_recovery_codes WHERE user_id=$1',[userId]);
+      await client.query('DELETE FROM auth_mfa_factors WHERE user_id=$1 AND id<>$2 AND verified_at IS NULL',[userId,factorId]);
+      for(const codeHash of hashes)await client.query('INSERT INTO auth_mfa_recovery_codes(id,user_id,factor_id,code_hash) VALUES($1,$2,$3,$4)',[id('mrc'),userId,factorId,codeHash]);
+      return true;
+    });
+  }
+  public async disableVerifiedMfa(userId:string,projectId:string,environmentId:string,sessionId:string,factorId:string,verifiedCiphertext:string):Promise<boolean>{
+    return postgres.transaction(async client=>{
+      if(!await this.lockMfaActor(client,userId,projectId,environmentId,sessionId))return false;
+      const factor=await client.query<{id:string}>('SELECT id FROM auth_mfa_factors WHERE id=$1 AND user_id=$2 AND project_id=$3 AND environment_id=$4 AND secret_encrypted=$5 AND verified_at IS NOT NULL FOR UPDATE',[factorId,userId,projectId,environmentId,verifiedCiphertext]);
+      if(factor.rows.length!==1)return false;
+      await client.query('DELETE FROM auth_mfa_recovery_codes WHERE user_id=$1',[userId]);
+      await client.query('DELETE FROM auth_mfa_factors WHERE user_id=$1',[userId]);
+      await client.query('UPDATE auth_sessions SET revoked_at=now(),updated_at=now() WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL',[userId,sessionId]);
+      return true;
+    });
+  }
   public async getVerifiedMfaFactor(userId:string):Promise<any|null>{ return (await postgres.query<any>('SELECT * FROM auth_mfa_factors WHERE user_id=$1 AND verified_at IS NOT NULL ORDER BY created_at DESC LIMIT 1',[userId]))[0]||null; }
   public async getPendingMfaFactor(userId:string):Promise<any|null>{ return (await postgres.query<any>('SELECT * FROM auth_mfa_factors WHERE user_id=$1 AND verified_at IS NULL ORDER BY created_at DESC LIMIT 1',[userId]))[0]||null; }
   public async verifyMfaFactor(factorId:string):Promise<void>{ await postgres.execute('UPDATE auth_mfa_factors SET verified_at=now(),last_used_at=now() WHERE id=$1',[factorId]); }
@@ -199,7 +266,7 @@ export class RealAuthRepository {
   public async createPasskey(input:{user_id:string;project_id:string;environment_id:string;credential_id:string;public_key_jwk:Record<string,unknown>;sign_count:number;transports?:string[];device_name?:string}):Promise<AuthPasskey>{ return (await postgres.query<AuthPasskey>('INSERT INTO auth_passkeys(id,user_id,project_id,environment_id,credential_id,public_key_jwk,sign_count,transports,device_name) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9) RETURNING *',[id('pk'),input.user_id,input.project_id,input.environment_id,input.credential_id,JSON.stringify(input.public_key_jwk),input.sign_count,JSON.stringify(input.transports||[]),input.device_name||null]))[0]; }
   public async findPasskey(projectId:string,environmentId:string,credentialId:string):Promise<AuthPasskey|null>{ return (await postgres.query<AuthPasskey>('SELECT * FROM auth_passkeys WHERE project_id=$1 AND environment_id=$2 AND credential_id=$3',[projectId,environmentId,credentialId]))[0]||null; }
   public async listPasskeys(userId:string):Promise<AuthPasskey[]>{ return postgres.query<AuthPasskey>('SELECT * FROM auth_passkeys WHERE user_id=$1 ORDER BY created_at DESC',[userId]); }
-  public async updatePasskeyCounter(idValue:string,count:number):Promise<void>{ await postgres.execute('UPDATE auth_passkeys SET sign_count=$2,last_used_at=now() WHERE id=$1',[idValue,count]); }
+  public async updatePasskeyCounter(idValue:string,count:number):Promise<boolean>{if(!Number.isSafeInteger(count)||count<0||count>0xffffffff)return false;return (await postgres.query<{id:string}>('UPDATE auth_passkeys SET sign_count=$2,last_used_at=now() WHERE id=$1 AND (($2=0 AND sign_count=0) OR $2>sign_count) RETURNING id',[idValue,count])).length===1;}
   public async deletePasskey(userId:string,passkeyId:string):Promise<boolean>{ return (await postgres.query<{id:string}>('DELETE FROM auth_passkeys WHERE id=$1 AND user_id=$2 RETURNING id',[passkeyId,userId])).length>0; }
 
   public async listRoles(projectId:string,environmentId:string):Promise<AuthCustomRole[]>{ return postgres.query<AuthCustomRole>('SELECT * FROM auth_custom_roles WHERE project_id=$1 AND environment_id=$2 ORDER BY name',[projectId,environmentId]); }

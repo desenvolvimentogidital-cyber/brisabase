@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router } from 'express';
 import { ApiGateway, ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { messagingEngine, MessagingContext } from '../platform/messagingEngine';
@@ -5,7 +7,7 @@ import { messagingEngine, MessagingContext } from '../platform/messagingEngine';
 export const messagingDataRouter = Router();
 export const messagingManagementRouter = Router();
 
-messagingDataRouter.use('/messaging/v1', ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
+messagingDataRouter.use('/messaging/v1', rateLimit(routeLimitOptions('messaging-8', 6000)), ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
 
 function dataContext(req: ApiGatewayRequest): MessagingContext {
   const ctx = req.apiContext;

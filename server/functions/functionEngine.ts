@@ -1,3 +1,4 @@
+import { trimHyphens } from '../security/linearInput';
 import { randomUUID } from 'node:crypto';
 import { db } from '../db/database';
 import { authDatabase } from '../db/authDatabase';
@@ -27,7 +28,7 @@ function scopeKey(ctx: Pick<FunctionOperationContext, 'organizationId' | 'projec
 }
 
 function normaliseSlug(value: string): string {
-  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return trimHyphens(value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'));
 }
 
 function defaultCode(name: string): string {

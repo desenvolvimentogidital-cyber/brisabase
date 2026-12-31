@@ -1,9 +1,13 @@
+import { hasMalformedCredentialHeaders, selectRequestCredential } from '../auth/credentialHeaders';
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response, Router } from 'express';
 import express from 'express';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { db } from '../db/database';
 import { storageEngine } from '../storage/storageEngine';
+import { copyRawUploadBody } from '../storage/rawUploadBody';
 import { StorageImageTransformOptions, StorageListOptions, StorageOpContext } from '../storage/types';
 
 export const storageRouter = Router();
@@ -30,15 +34,6 @@ function statusFor(code?: string): number {
 
 function fail(res: Response, result: { error?: { code: string; message: string } }, fallback: string) {
   return sendError(res, result.error?.code || 'STORAGE_ERROR', result.error?.message || fallback, statusFor(result.error?.code));
-}
-
-function getRawApiKey(req: Request): string | undefined {
-  const headerKey = (req.headers.apikey as string) || (req.headers['x-apikey'] as string);
-  if (headerKey) return headerKey;
-  const authorization = req.headers.authorization;
-  if (!authorization?.startsWith('Bearer ')) return undefined;
-  const value = authorization.slice(7).trim();
-  return /^(bb_pub_|bb_sec_|bb_srv_)/.test(value) ? value : undefined;
 }
 
 function validateContext(organizationId: string, projectId: string, environmentId: string): boolean {
@@ -70,6 +65,7 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
   };
   // Layer 1 is IP-only. Tenant headers are untrusted at this point.
   if (!applyRateLimit(`preauth:${req.ip || req.socket?.remoteAddress || 'unknown'}`)) return;
+  if (hasMalformedCredentialHeaders(req.headers)) { sendError(res,'INVALID_CREDENTIAL_HEADERS','Malformed credential headers.',401); return; }
 
   let organizationId = 'org_core_1';
   let projectId = 'proj_ecommerce_1';
@@ -78,11 +74,11 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
   let role = 'admin'; // Existing dashboard's authenticated development session.
   let apiKeyType: StorageOpContext['apiKeyType'];
   let claims: Record<string, unknown> | undefined;
-  const rawApiKey = getRawApiKey(req);
-  const authorization = req.headers.authorization;
+  const credential=selectRequestCredential(req.headers);
+  if(credential.kind==='invalid'){sendError(res,'INVALID_CREDENTIAL_HEADERS','Malformed credential headers.',401);return;}
 
-  if (rawApiKey) {
-    const authenticatedPrincipal = db.resolveProjectPrincipal(rawApiKey);
+  if (credential.kind==='api_key') {
+    const authenticatedPrincipal = db.resolveProjectPrincipal(credential.apiKey);
     if (!authenticatedPrincipal) {
       sendError(res, 'INVALID_API_KEY', 'The API key is invalid or revoked.', 401);
       return;
@@ -97,9 +93,9 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
     environmentId = authenticatedPrincipal.environment_id;
     apiKeyType = authenticatedPrincipal.type;
     role = authenticatedPrincipal.type === 'service' ? 'service' : authenticatedPrincipal.type === 'secret' ? 'authenticated' : 'anonymous';
-  } else if (authorization?.startsWith('Bearer ')) {
+  } else if (credential.kind==='bearer') {
     try {
-      const token = verifyJwt(authorization.slice(7).trim());
+      const token = verifyJwt(credential.bearerToken); assertAccessToken(token);
       const project = db.getProjectById(token.project_id);
       if (!project || !validateContext(project.organization_id, token.project_id, token.environment_id)) throw new Error('JWT storage context is invalid.');
       organizationId = project.organization_id;
@@ -123,13 +119,14 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
     userId = 'usr_owner_1';
   }
 
+  if(credential.kind!=='none'&&((req.headers['x-project-id']!==undefined&&req.headers['x-project-id']!==projectId)||(req.headers['x-environment-id']!==undefined&&req.headers['x-environment-id']!==environmentId)||(req.headers['x-organization-id']!==undefined&&req.headers['x-organization-id']!==organizationId))){sendError(res,'INVALID_STORAGE_SCOPE','Requested storage scope does not match the credential.',401);return;}
   const principal = userId || `${role}:${req.ip || 'unknown'}`;
   if (!applyRateLimit(`scope:${organizationId}:${projectId}:${environmentId}:${principal}`)) return;
   req.storageContext = { organizationId, projectId, environmentId, userId, role, apiKeyType, claims, bypassRls: role === 'service' && req.headers['x-brisabase-service-bypass'] === 'true', ip: req.ip, userAgent: req.headers['user-agent'], requestId };
   next();
 }
 
-storageRouter.use(['/api/storage', '/storage/v1'], storageGateway);
+storageRouter.use(['/api/storage', '/storage/v1'], rateLimit(routeLimitOptions('storage-133', 6000)), storageGateway);
 
 function context(req: StorageRequest): StorageOpContext {
   return req.storageContext!;
@@ -213,7 +210,10 @@ function parseMultipart(body: Buffer, contentType: string): { path?: string; mim
       data = Buffer.from(value, 'latin1');
       mimeType = /content-type:\s*([^\r\n]+)/i.exec(headers)?.[1]?.trim();
     } else {
-      fields[name] = value;
+      // Only recognized text parts are used by this upload contract.
+      if (name === 'path') fields.path = value;
+      else if (name === 'mimeType') fields.mimeType = value;
+      else if (name === 'metadata') fields.metadata = value;
     }
   }
   let metadata: Record<string, unknown> | undefined;
@@ -234,7 +234,7 @@ async function uploadFromRequest(req: StorageRequest, res: Response, bucket: str
     mimeType = parsed.mimeType || mimeType;
     metadata = parsed.metadata;
   } else if (Buffer.isBuffer(req.body)) {
-    data = req.body;
+    data = copyRawUploadBody(req.body);
     const rawMetadata = req.headers['x-storage-metadata'];
     try { metadata = rawMetadata ? JSON.parse(String(rawMetadata)) : undefined; } catch { return void sendError(res, 'INVALID_METADATA', 'x-storage-metadata must contain JSON.'); }
   } else if (req.body && typeof req.body === 'object') {

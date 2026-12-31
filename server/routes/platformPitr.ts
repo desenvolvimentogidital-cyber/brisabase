@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { neonPitrProvider } from '../backup/neonPitrProvider';
@@ -24,7 +26,7 @@ function deny(res: any) {
   return res.status(401).json({ error: { code: 'PITR_OPERATOR_UNAUTHORIZED', message: 'Platform PITR operator authentication failed.' } });
 }
 
-platformPitrRouter.get('/internal/pitr/status', async (req, res) => {
+platformPitrRouter.get('/internal/pitr/status', rateLimit(routeLimitOptions('platformPitr-27', 60)), async (req, res) => {
   if (!operatorAuthorized(req)) return deny(res);
   try {
     return res.json(await neonPitrProvider.status());
@@ -33,7 +35,7 @@ platformPitrRouter.get('/internal/pitr/status', async (req, res) => {
   }
 });
 
-platformPitrRouter.post('/internal/pitr/restore', async (req, res) => {
+platformPitrRouter.post('/internal/pitr/restore', rateLimit(routeLimitOptions('platformPitr-36', 60)), async (req, res) => {
   if (!operatorAuthorized(req)) return deny(res);
   if (String(req.body?.confirm || '') !== 'RESTORE_ENTIRE_BRISABASE_DATABASE') {
     return res.status(400).json({
@@ -43,7 +45,7 @@ platformPitrRouter.post('/internal/pitr/restore', async (req, res) => {
       },
     });
   }
-  try { await assertRecoveryCertified(); } catch (error:any) { return res.status(503).json({ error: { code: error?.code || 'BACKUP_RESTORE_NOT_CERTIFIED', message: error?.message || 'Recovery certification is required.' } }); }
+  try { await assertRecoveryCertified({kind:'platform-pitr',providerProjectId:process.env.NEON_PROJECT_ID || ''}); } catch (error:any) { return res.status(503).json({ error: { code: error?.code || 'BACKUP_RESTORE_NOT_CERTIFIED', message: error?.message || 'Recovery certification is required.' } }); }
   const target = String(req.body?.target || '');
   logger.warn('Platform PITR requested.', { target, provider: 'neon', source: 'operator' });
   try {
@@ -62,7 +64,7 @@ platformPitrRouter.post('/internal/pitr/restore', async (req, res) => {
 });
 
 
-platformPitrRouter.post('/internal/recovery/drills', async (req, res) => {
+platformPitrRouter.post('/internal/recovery/drills', rateLimit(routeLimitOptions('platformPitr-65', 60)), async (req, res) => {
   if (!operatorAuthorized(req)) return deny(res);
   const status = String(req.body?.status || '');
   if (!['passed','failed'].includes(status)) return res.status(400).json({ error: { code: 'RECOVERY_DRILL_STATUS_INVALID', message: 'status must be passed or failed.' } });

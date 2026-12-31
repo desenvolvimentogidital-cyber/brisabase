@@ -1,8 +1,9 @@
+import { escapeIdentifier } from 'pg';
 import crypto from 'node:crypto';
 import { postgres } from './postgres';
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryConfig } from 'pg';
 import { ColumnDef, DbIndexDef, DbRelationshipDef, DbSchemaDef, TableDef } from './projectDatabase';
-import { prepareScopedSql, validateScopedFunctionBody } from './scopedSql';
+import { compileScopedEditorSql, compileScopedFunctionLiteral, compileScopedFunctionSignature, scopedColumnDefault } from './scopedSql';
 import { migrateLegacyProjectMigrationHistory } from './legacy-compat.cjs';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
@@ -17,8 +18,16 @@ const physicalType: Record<ColumnDef['type'], string> = {
 };
 
 function quote(name: string): string {
-  if (!identifier.test(name)) throw new Error(`Invalid PostgreSQL identifier: ${name}`);
-  return `"${name}"`;
+  if (typeof name!=='string'||name.length>63||!identifier.test(name)) throw new Error('Invalid PostgreSQL identifier.');
+  return escapeIdentifier(name);
+}
+
+/** PostgreSQL extended protocol parses exactly one statement, even for zero bind parameters.
+ * Lexical scope rules remain mandatory; this is an independent multi-statement defense.
+ */
+function singleStatementQuery(text:string,values:unknown[]=[]):QueryConfig {
+  const query:QueryConfig & {queryMode:'extended'}={text,values,queryMode:'extended'};
+  return query;
 }
 
 function stableSchemaName(projectId: string, environmentId: string): string {
@@ -46,11 +55,9 @@ function typeFromPg(type: string): ColumnDef['type'] {
 }
 
 function safeDefault(value: string | undefined, type: ColumnDef['type'], primary: boolean): string {
-  if (!value && primary && type === 'uuid') return ' DEFAULT gen_random_uuid()';
-  if (!value) return '';
-  const normalized = value.trim();
-  if (/^(?:now\(\)|gen_random_uuid\(\)|true|false|null|-?\d+(?:\.\d+)?|'(?:''|[^'])*')$/i.test(normalized)) return ` DEFAULT ${normalized}`;
-  throw new Error('Unsupported column default expression.');
+  const expression=scopedColumnDefault(value);
+  if(expression===null)return primary&&type==='uuid'?' DEFAULT gen_random_uuid()':'';
+  return ' DEFAULT '+expression;
 }
 
 /**
@@ -63,7 +70,7 @@ export class RealProjectDatabase {
   // registry/DDL round-trips for each REST read under concurrent load.
   private schemaNames = new Map<string, string>();
   private schemaCreationPromises = new Map<string, Promise<string>>();
-  private activeQueries = new Map<string, { backendPid: number; scopeKey: string }>();
+  private activeQueries = new Map<string, { backendPid: number; scopeKey: string; schema:string; isolated:boolean }>();
 
   /** Exposes the physical PostgreSQL schema name for a project environment. */
   public async getSchemaName(scope: Scope): Promise<string> {
@@ -71,7 +78,8 @@ export class RealProjectDatabase {
   }
 
   private nativeScope():boolean{return process.env.BRISABASE_PROJECT_NATIVE_RLS==='true';}
-  private async bindScope(client:PoolClient,schema:string):Promise<void>{
+  /** Bind the transaction to the resolved tenant schema before scoped reads, including views. */
+  public async bindScope(client:PoolClient,schema:string):Promise<void>{
     if(!this.nativeScope())return;
     if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid guarded project schema.');
     await client.query("SELECT set_config('brisabase.project_schema',$1,true)",[schema]);
@@ -129,7 +137,9 @@ export class RealProjectDatabase {
       const valid=await postgres.query<{valid:boolean}>('SELECT EXISTS(SELECT 1 FROM projects p JOIN project_environments e ON e.project_id=p.id WHERE p.organization_id=$1 AND p.id=$2 AND e.id=$3) AS valid',[scope.organizationId,scope.projectId,scope.environmentId]);
       if(valid[0]?.valid!==true)throw new Error('Invalid project database scope.');
       const rows = await postgres.query<{ schema_name: string }>('SELECT schema_name FROM project_database_registry WHERE project_id=$1 AND environment_id=$2', [scope.projectId, scope.environmentId]);
-      const schemaName = rows[0]?.schema_name || stableSchemaName(scope.projectId, scope.environmentId);
+      const expectedSchema=stableSchemaName(scope.projectId,scope.environmentId);
+      const schemaName=rows[0]?.schema_name||expectedSchema;
+      if(schemaName!==expectedSchema)throw new Error('Database registry does not match the requested project environment.');
       if (!rows[0]) {
         await postgres.execute('INSERT INTO project_database_registry(project_id,environment_id,schema_name) VALUES($1,$2,$3) ON CONFLICT(project_id,environment_id) DO NOTHING', [scope.projectId, scope.environmentId, schemaName]);
       }
@@ -229,7 +239,7 @@ export class RealProjectDatabase {
     if (!identifier.test(input.name) || !input.columns?.length) throw new Error('A valid table name and at least one column are required.');
     const schema = await this.schema(scope);
     const definitions = input.columns.map((column) => {
-      if (!identifier.test(column.name) || !physicalType[column.type]) throw new Error(`Invalid column definition: ${column.name}`);
+      if (typeof column.name !== 'string' || !identifier.test(column.name) || typeof column.type!=='string'||!Object.hasOwn(physicalType, column.type)) throw new Error(`Invalid column definition: ${column.name}`);
       return `${quote(column.name)} ${physicalType[column.type]}${column.isNullable === false || column.isPrimaryKey ? ' NOT NULL' : ''}${safeDefault(column.defaultValue, column.type, Boolean(column.isPrimaryKey))}${column.isUnique && !column.isPrimaryKey ? ' UNIQUE' : ''}`;
     });
     const primaryKeys = input.columns.filter((column) => column.isPrimaryKey).map((column) => quote(column.name));
@@ -396,8 +406,21 @@ export class RealProjectDatabase {
     return { status: 'connected', version: 'PostgreSQL', databaseSize: sizeBytes, tableCount: tables.length, rowCount: tables.reduce((total, table) => total + table.rowCount, 0), schemas: await this.getSchemas(scope), tables };
   }
 
+  /** Raw editor statements must not resolve objects left in a pooled session's
+   * temporary namespace. Reject the session rather than executing against it.
+   */
+  private async bindSqlEditorScope(client:PoolClient,schema:string):Promise<void>{
+    if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid SQL editor scope.');
+    const temporary=await client.query<{unsafe:boolean}>(`SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace=pg_catalog.pg_my_temp_schema()) OR EXISTS(SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace=pg_catalog.pg_my_temp_schema()) AS unsafe`);
+    if(temporary.rows[0]?.unsafe!==false)throw new Error('SQL editor cannot use a connection containing temporary objects.');
+    await client.query("SELECT pg_catalog.set_config('search_path',$1,true)",[quote(schema)+', pg_catalog, pg_temp']);
+    await this.bindScope(client,schema);
+  }
+
   public async executeSql(scope: Scope, sql: string, options: { queryId?: string; timeoutMs?: number; maxRows?: number } = {}): Promise<{ rows: any[]; rowCount: number; executionTimeMs: number; columns: string[]; queryId: string; truncated: boolean }> {
-    const prepared = prepareScopedSql(sql);
+    const prepared = compileScopedEditorSql(sql);
+    const isolated=postgres.sqlEditorIsolationEnabled();
+    if(isolated&&prepared.kind==='ddl')throw new Error('Restricted SQL editor does not execute DDL. Use the authorized table, index or migration tools.');
     const schema = await this.schema(scope);
     const started = performance.now();
     const queryId = options.queryId && /^[A-Za-z0-9_-]{8,80}$/.test(options.queryId) ? options.queryId : `qry_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -405,17 +428,21 @@ export class RealProjectDatabase {
     const maxRows = Math.min(Math.max(Number(options.maxRows) || 1_000, 1), 5_000);
     let backendPid: number | undefined;
     try {
-      const result = await postgres.transaction(async (client) => {
+      const result = await postgres.sqlEditorTransaction(schema,isolated,async (client) => {
         const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         backendPid = Number(pid.rows[0]?.pid || 0);
-        if (backendPid) this.activeQueries.set(queryId, { backendPid, scopeKey: this.scopeKey(scope) });
+        if (backendPid) {
+          const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+          if(this.activeQueries.has(activeKey))throw new Error('Query ID already active in this project environment.');
+          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope),schema,isolated});
+        }
         if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
-        await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
+        await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
         await client.query("SET LOCAL lock_timeout = '3000ms'");
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
-        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.sql}) AS "__brisabase_query_result" LIMIT ${maxRows + 1}` : prepared.sql;
-        await this.bindScope(client,schema);
-        const executed=await client.query(executable);
+        await this.bindSqlEditorScope(client,schema);
+        const executable = prepared.readOnly ? `SELECT * FROM (${prepared.text}) AS "__brisabase_query_result" LIMIT ${String.fromCharCode(36)}${prepared.values.length+1}` : prepared.text;
+        const values=prepared.readOnly?[...prepared.values,Math.floor(maxRows)+1]:prepared.values;
+        const executed=await client.query(singleStatementQuery(executable,values));
         if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
         return executed;
       });
@@ -430,39 +457,54 @@ export class RealProjectDatabase {
         truncated,
       };
     } finally {
-      if (backendPid && this.activeQueries.get(queryId)?.backendPid === backendPid) this.activeQueries.delete(queryId);
+      const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+      if(backendPid&&this.activeQueries.get(activeKey)?.backendPid===backendPid)this.activeQueries.delete(activeKey);
     }
   }
 
   public async cancelSql(scope: Scope, queryId: string): Promise<boolean> {
-    const active = this.activeQueries.get(queryId);
+    const active = this.activeQueries.get(JSON.stringify([this.scopeKey(scope),queryId]));
     if (!active || active.scopeKey !== this.scopeKey(scope)) return false;
+    if(active.isolated){
+      // Use the same restricted login; the general runtime role cannot signal it.
+      return postgres.sqlEditorTransaction(active.schema,true,async client=>{
+        if(this.activeQueries.get(JSON.stringify([this.scopeKey(scope),queryId]))!==active)return false;
+        const result=await client.query<{cancelled:boolean}>('SELECT pg_catalog.pg_cancel_backend($1) AS cancelled',[active.backendPid]);
+        return result.rows[0]?.cancelled===true;
+      });
+    }
     const rows = await postgres.query<{ cancelled: boolean }>('SELECT pg_cancel_backend($1) AS cancelled', [active.backendPid]);
     return rows[0]?.cancelled === true;
   }
 
   public async explainSql(scope: Scope, sql: string, analyze = false, options: { queryId?: string; timeoutMs?: number } = {}): Promise<{ queryId: string; executionTimeMs: number; analyze: boolean; plan: unknown }> {
-    const prepared = prepareScopedSql(sql);
+    const prepared = compileScopedEditorSql(sql);
     if (!prepared.readOnly) throw new Error('EXPLAIN is limited to read-only SELECT/VALUES queries in the scoped editor.');
+    const isolated=postgres.sqlEditorIsolationEnabled();
     const schema = await this.schema(scope);
     const queryId = options.queryId && /^[A-Za-z0-9_-]{8,80}$/.test(options.queryId) ? options.queryId : `qry_${crypto.randomUUID().replace(/-/g, '')}`;
     const timeoutMs = Math.min(Math.max(Number(options.timeoutMs) || 10_000, 500), 30_000);
     const started = performance.now();
     let backendPid: number | undefined;
     try {
-      const result = await postgres.transaction(async (client) => {
+      const result = await postgres.sqlEditorTransaction(schema,isolated,async (client) => {
         const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         backendPid = Number(pid.rows[0]?.pid || 0);
-        if (backendPid) this.activeQueries.set(queryId, { backendPid, scopeKey: this.scopeKey(scope) });
+        if (backendPid) {
+          const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+          if(this.activeQueries.has(activeKey))throw new Error('Query ID already active in this project environment.');
+          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope),schema,isolated});
+        }
         await client.query('SET LOCAL TRANSACTION READ ONLY');
-        await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
-        await this.bindScope(client,schema);
-        return client.query(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.sql}`);
+        await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
+        await client.query("SET LOCAL lock_timeout = '3000ms'");
+        await this.bindSqlEditorScope(client,schema);
+        return client.query(singleStatementQuery(`EXPLAIN (${analyze ? 'ANALYZE, BUFFERS, ' : ''}FORMAT JSON) ${prepared.text}`,prepared.values));
       });
       return { queryId, executionTimeMs: Math.round(performance.now() - started), analyze, plan: result.rows[0]?.['QUERY PLAN'] ?? result.rows };
     } finally {
-      if (backendPid && this.activeQueries.get(queryId)?.backendPid === backendPid) this.activeQueries.delete(queryId);
+      const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
+      if(backendPid&&this.activeQueries.get(activeKey)?.backendPid===backendPid)this.activeQueries.delete(activeKey);
     }
   }
 
@@ -474,8 +516,8 @@ export class RealProjectDatabase {
   public async createMigration(scope: Scope, name: string, sqlUp?: string, sqlDown?: string): Promise<any> {
     if (!identifier.test(name.replaceAll('-', '_'))) throw new Error('Invalid migration name.');
     const schema = await this.schema(scope); await this.internalTables(schema);
-    const preparedUp = sqlUp ? prepareScopedSql(sqlUp) : null;
-    if (sqlDown) prepareScopedSql(sqlDown);
+    const preparedUp = sqlUp ? compileScopedEditorSql(sqlUp) : null;
+    if (sqlDown) compileScopedEditorSql(sqlDown);
     const id = `mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`; const version = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14);
     const started = performance.now();
     if (preparedUp) {
@@ -483,9 +525,8 @@ export class RealProjectDatabase {
         if (preparedUp.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SET LOCAL statement_timeout = '10000ms'");
         await client.query("SET LOCAL lock_timeout = '3000ms'");
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
-        await this.bindScope(client,schema);
-        await client.query(preparedUp.sql);
+        await this.bindSqlEditorScope(client,schema);
+        await client.query(singleStatementQuery(preparedUp.text,preparedUp.values));
         if(preparedUp.kind==='ddl')await this.guardProjectTables(client,schema);
       });
     }
@@ -506,15 +547,14 @@ export class RealProjectDatabase {
     if (latest?.id !== migrationId) throw new Error('Only the most recently applied successful migration can be rolled back automatically.');
     const expectedChecksum = crypto.createHash('sha256').update(migration.sqlUp || '').digest('hex');
     if (migration.checksum && migration.checksum !== expectedChecksum) throw new Error('Migration checksum mismatch. Rollback was blocked.');
-    const prepared = prepareScopedSql(migration.sqlDown);
+    const prepared = compileScopedEditorSql(migration.sqlDown);
     const started = performance.now();
     await postgres.transaction(async (client) => {
       if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
       await client.query("SET LOCAL statement_timeout = '30000ms'");
       await client.query("SET LOCAL lock_timeout = '3000ms'");
-      await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
-      await this.bindScope(client,schema);
-      await client.query(prepared.sql);
+      await this.bindSqlEditorScope(client,schema);
+      await client.query(singleStatementQuery(prepared.text,prepared.values));
       if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
       await client.query(`UPDATE ${quote(schema)}."__brisabase_migrations" SET status='rolled_back',rolled_back_at=now(),execution_time_ms=$2 WHERE id=$1`, [migrationId, Math.round(performance.now() - started)]);
     });
@@ -528,11 +568,15 @@ export class RealProjectDatabase {
 
   public async createFunction(scope: Scope, input: { name: string; arguments?: string; returnType?: string; language?: 'plpgsql' | 'sql'; definition: string }): Promise<any> {
     if (!identifier.test(input.name) || !input.definition || !['plpgsql', 'sql'].includes(input.language || 'plpgsql')) throw new Error('Invalid PostgreSQL function definition.');
-    const schema = await this.schema(scope); const returnType = input.returnType || 'trigger';
-    if (!/^[A-Za-z_][A-Za-z0-9_]*(?:\[\])?(?:\s+[A-Za-z_][A-Za-z0-9_]*)?$/.test(returnType)) throw new Error('Unsupported function return type.');
-    if (input.definition.includes('$brisabase$') || (input.arguments && !/^(?:\s*|\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*(?:\[\])?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*(?:\[\])?)*\s*)$/.test(input.arguments))) throw new Error('Unsupported PostgreSQL function arguments or body delimiter.');
-    const definition = validateScopedFunctionBody(input.definition);
-    await postgres.execute(`CREATE OR REPLACE FUNCTION ${quote(schema)}.${quote(input.name)}(${input.arguments || ''}) RETURNS ${returnType} LANGUAGE ${input.language || 'plpgsql'} SET search_path TO ${quote(schema)}, pg_catalog AS $brisabase$${definition}$brisabase$`);
+    const schema = await this.schema(scope);
+    const signature=compileScopedFunctionSignature(input.arguments,input.returnType,input.language);
+    const definition=compileScopedFunctionLiteral(input.definition);
+    await postgres.transaction(async client=>{
+      await client.query("SET LOCAL statement_timeout = '10000ms'");
+      await client.query("SET LOCAL lock_timeout = '3000ms'");
+      await this.bindSqlEditorScope(client,schema);
+      await client.query(singleStatementQuery(`CREATE OR REPLACE FUNCTION ${quote(schema)}.${quote(input.name)}(${signature.args}) RETURNS ${signature.returns} LANGUAGE ${signature.language} SECURITY INVOKER SET search_path TO ${quote(schema)}, pg_catalog, pg_temp AS ${definition}`));
+    });
     return (await this.getFunctions(scope)).find((item) => item.name === input.name) || null;
   }
 

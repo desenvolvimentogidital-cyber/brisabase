@@ -1,6 +1,7 @@
+import { hasMalformedCredentialHeaders, selectRequestCredential } from '../auth/credentialHeaders';
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../db/database';
-import { verifyJwt } from '../auth/jwt';
+import { verifyJwt, assertAccessToken } from '../auth/jwt';
 import { authDatabase } from '../db/authDatabase';
 import { config } from '../config';
 import { controlRepository } from '../db/controlRepository';
@@ -39,7 +40,7 @@ const rolePermissions: Record<string, ControlPlanePermission[]> = {
 };
 
 export function roleAllows(role: string | undefined, permission: ControlPlanePermission): boolean {
-  return Boolean(role && rolePermissions[role]?.includes(permission));
+  return Boolean(role && Object.hasOwn(rolePermissions, role) && rolePermissions[role]?.includes(permission));
 }
 
 function deny(res: Response, status: 401 | 403, code: string, message: string): void {
@@ -80,17 +81,23 @@ export async function resolveControlPlaneCredential(token: string, projectId?: s
 }
 
 export async function authMiddleware(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const isPublicAuthRoute = /^\/api\/auth\/(signup|login|logout|logout-all|refresh|verify-email|resend-verification|password-reset\/request|password-reset\/confirm|magic-link|email-otp|phone-otp|anonymous|oauth|mfa\/(challenge|enroll|verify)|passkeys)/.test(req.path);
-  const isPublicAdminAuthRoute = /^\/api\/admin\/auth\/(signup|login|refresh|logout|logout-all|password-reset\/request|password-reset\/confirm|mfa\/setup|mfa\/enable|mfa\/verify|mfa\/disable|mfa\/recovery-codes)/.test(req.path);
+  const isPublicAuthRoute = /^\/api\/auth\/(?:signup|login|logout|logout-all|refresh|verify-email|resend-verification|password-reset\/(?:request|confirm)|(?:magic-link|email-otp|phone-otp)\/(?:request|verify)|anonymous(?:\/convert)?|oauth\/[^/]+(?:\/(?:callback|link))?|mfa\/(?:challenge|enroll|verify)|passkeys(?:\/(?:register|authenticate)\/(?:options|verify)|\/[^/]+)?)\/?$/i.test(req.path);
+  const isPublicAdminAuthRoute = /^\/api\/admin\/auth\/(?:signup|login|refresh|logout|logout-all|password-reset\/(?:request|confirm)|mfa\/(?:setup|enable|verify|disable|recovery-codes))\/?$/i.test(req.path);
+  if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'UNAUTHORIZED',message:'Malformed credential headers.'}}); return; }
   if (isPublicAuthRoute || isPublicAdminAuthRoute) { next(); return; }
-  const authorization = req.headers.authorization;
-  const apiKey = (req.headers.apikey as string) || (req.headers['x-apikey'] as string);
+  const credential=selectRequestCredential(req.headers);
+  if(credential.kind==='invalid'){res.status(401).json({error:{code:'UNAUTHORIZED',message:'Malformed credential headers.'}});return;}
   try {
-    if (apiKey) {
-      const key = config.testMode ? db.resolveProjectPrincipal(apiKey) : await controlRepository.resolveProjectPrincipal(apiKey);
+    if (credential.kind==='api_key') {
+      const key = config.testMode ? db.resolveProjectPrincipal(credential.apiKey) : await controlRepository.resolveProjectPrincipal(credential.apiKey);
       if (!key) throw new Error('Invalid API key.');
       const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
       if (!project) throw new Error('API key project was not found.');
+      if (req.headers['x-organization-id'] !== undefined && req.headers['x-organization-id'] !== project.organization_id) throw new Error('API key organization scope does not match the requested organization.');
+      if (key.environment_id) {
+        const environment = config.testMode ? db.getEnvironmentsByProject(key.project_id).find(item=>item.id===key.environment_id) : await controlRepository.getEnvironment(key.environment_id);
+        if (!environment || environment.project_id !== key.project_id) throw new Error('API key environment is outside its project scope.');
+      }
       if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== key.project_id) || (key.environment_id && req.headers['x-environment-id'] && req.headers['x-environment-id'] !== key.environment_id)) throw new Error('API key scope does not match the requested project or environment.');
       req.user = { id: `api_key:${key.id}`, email: '', name: key.name, role: key.type === 'service' ? 'service' : key.type === 'secret' ? 'developer' : 'authenticated' };
       req.organizationId = project.organization_id;
@@ -103,8 +110,8 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
       next();
       return;
     }
-    if (authorization?.startsWith('Bearer ')) {
-      const rawToken = authorization.slice(7).trim();
+    if (credential.kind==='bearer') {
+      const rawToken = credential.bearerToken;
       const admin = await authenticateAdminToken(rawToken);
       if (admin) {
         req.user = { id: admin.user.id, email: admin.user.email, name: admin.user.name, role: admin.user.role };
@@ -115,14 +122,14 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
         next();
         return;
       }
-      const payload = verifyJwt(rawToken);
+      const payload = verifyJwt(rawToken); assertAccessToken(payload);
       const project = config.testMode ? db.getProjectById(payload.project_id) : await controlRepository.getProject(payload.project_id);
       if (!project || project.organization_id !== ((req.headers['x-organization-id'] as string) || project.organization_id)) throw new Error('JWT project scope is invalid.');
       if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== payload.project_id) || (req.headers['x-environment-id'] && req.headers['x-environment-id'] !== payload.environment_id)) throw new Error('JWT scope does not match the requested project or environment.');
       const session = config.testMode ? authDatabase.findSessionById(payload.session_id) : await realAuthRepository.findSession(payload.session_id);
       const user = config.testMode ? authDatabase.findUserById(payload.sub) : await realAuthRepository.findUserById(payload.sub);
-      if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id || !user || user.project_id !== payload.project_id || user.environment_id !== payload.environment_id || user.status === 'disabled' || user.status === 'banned') throw new Error('JWT session is no longer valid.');
-      req.user = { id: payload.sub, email: payload.email, name: payload.email, role: payload.role };
+      if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id || !user || user.project_id !== payload.project_id || user.environment_id !== payload.environment_id || user.status !== 'active') throw new Error('JWT session is no longer valid.');
+      req.user = { id: user.id, email: user.email, name: user.email, role: user.role };
       req.organizationId = project.organization_id;
       req.projectId = payload.project_id;
       req.environmentId = payload.environment_id;
@@ -141,7 +148,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
   }
   // The fixture is reserved for the explicit test/mock path. A running API must
   // never manufacture an owner when its identity provider is unavailable.
-  if (process.env.NODE_ENV === 'production' || (!config.testMode && process.env.VITE_DATA_SOURCE !== 'mock')) {
+  if (credential.kind!=='none' || process.env.NODE_ENV === 'production' || (!config.testMode && process.env.VITE_DATA_SOURCE !== 'mock')) {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Authentication is required.' } });
     return;
   }

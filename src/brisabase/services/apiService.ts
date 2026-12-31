@@ -45,11 +45,11 @@ export class MockApiService implements ApiService {
   }
 
   async createApiKey(name: string, type: 'public' | 'secret' | 'service'): Promise<ApiKeyItem & { fullSecretKey?: string }> {
-    const randomHex = Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
+    const randomHex = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
     const prefix = `bb_${type === 'public' ? 'pub' : 'sec'}_live_${randomHex.substring(0, 4)}`;
     const fullSecretKey = `${prefix}${randomHex}`;
     const newKey: ApiKeyItem & { fullSecretKey?: string } = {
-      id: `key_${Math.random().toString(36).substring(2, 9)}`,
+      id: `key_${crypto.randomUUID()}`,
       name,
       type,
       keyPrefix: prefix,
@@ -59,7 +59,8 @@ export class MockApiService implements ApiService {
       lastUsedAt: 'Nunca',
       status: 'active',
     };
-    this.apiKeys.unshift(newKey);
+    const { fullSecretKey: _oneTimeSecret, ...metadata } = newKey;
+    this.apiKeys.unshift(metadata);
     return newKey;
   }
 
@@ -106,7 +107,7 @@ export class MockApiService implements ApiService {
   async replayWebhookDelivery(deliveryId: string): Promise<WebhookDeliveryItem> {
     return { id:`replay_${deliveryId}`, webhookId:'mock', eventType:'webhook.test', status:'delivered', attemptCount:1, responseStatus:200, responseTimeMs:40, createdAt:new Date().toISOString() };
   }
-  async rotateWebhookSecret(): Promise<string> { return `whsec_${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`; }
+  async rotateWebhookSecret(): Promise<string> { return `whsec_${Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('')}`; }
 
   async executeApiExplorerRequest(params: {
     method: string;

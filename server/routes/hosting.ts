@@ -1,3 +1,4 @@
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { Router, raw } from 'express';
 import { rateLimit, type Store } from 'express-rate-limit';
@@ -204,6 +205,6 @@ hostingManagementRouter.delete('/api/hosting/sites/:siteId/deployments/:deployme
 });
 hostingManagementRouter.get('/api/hosting/sites/:siteId/domains',async(req,res)=>{try{return res.json(await hostingEngine.listDomains(context(req),req.params.siteId));}catch(e){return fail(res,e);}});
 hostingManagementRouter.post('/api/hosting/sites/:siteId/domains',async(req,res)=>{try{return res.status(201).json(await hostingEngine.addDomain(context(req),req.params.siteId,String(req.body?.hostname||'')));}catch(e){return fail(res,e);}});
-hostingManagementRouter.post('/api/hosting/sites/:siteId/domains/:domainId/verify',async(req,res)=>{try{return res.json(await hostingEngine.verifyDomain(context(req),req.params.siteId,req.params.domainId));}catch(e){return fail(res,e);}});
+hostingManagementRouter.post('/api/hosting/sites/:siteId/domains/:domainId/verify',rateLimit(routeLimitOptions('hosting-207', 120)), async(req,res)=>{try{return res.json(await hostingEngine.verifyDomain(context(req),req.params.siteId,req.params.domainId));}catch(e){return fail(res,e);}});
 hostingManagementRouter.delete('/api/hosting/sites/:siteId/domains/:domainId',async(req,res)=>{try{return await hostingEngine.removeDomain(context(req),req.params.siteId,req.params.domainId)?res.status(204).end():res.status(404).json({error:{code:'HOSTING_NOT_FOUND',message:'Hosting domain was not found.'}});}catch(e){return fail(res,e);}});
 hostingManagementRouter.delete('/api/hosting/sites/:siteId',async(req,res)=>{try{return await hostingEngine.disable(context(req),req.params.siteId)?res.status(204).end():res.status(404).json({error:{code:'HOSTING_NOT_FOUND',message:'Hosting site was not found.'}});}catch(e){return fail(res,e);}});

@@ -108,8 +108,8 @@ if(command==='recover-session-local'||command==='reconcile-sessions-local'||comm
   const identity=fstatSync(fd);let saved=false;
   try{
     const result=await call('enroll',{id:input.id,enrollmentToken:input.enrollmentToken});
-    if(!result||result.id!==input.id||!secretPattern.test(result.workerToken||''))throw new Error('Invalid enrollment response.');
-    writeFileSync(fd,JSON.stringify({id:result.id,workerToken:result.workerToken})+'\n');
+    if(!result||typeof result.id!=='string'||result.id!==input.id||typeof result.workerToken!=='string'||!secretPattern.test(result.workerToken))throw new Error('Invalid enrollment response.');
+    writeFileSync(fd,JSON.stringify({id:input.id,workerToken:result.workerToken})+'\n');
     fsyncSync(fd);saved=true;
   }catch{
     throw new Error('Enrollment was not saved. If the server consumed the token, an administrator must rotate it before retrying.');

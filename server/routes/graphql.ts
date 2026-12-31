@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { ApiGateway, ApiGatewayRequest } from '../apiEngine/apiGateway';
@@ -9,7 +11,7 @@ import { postgres } from '../db/postgres';
 import { parseGraphql, resolveGraphqlValue, GraphqlField, GraphqlOperation, GraphqlParseError } from '../graphql/parser';
 
 export const graphqlRouter = Router();
-graphqlRouter.use('/graphql/v1', ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
+graphqlRouter.use('/graphql/v1', rateLimit(routeLimitOptions('graphql-12', 6000)), ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
 
 type ApiFailure = Error & { code?: string };
 type ApiFilter = { field: string; operator: string; value: unknown };

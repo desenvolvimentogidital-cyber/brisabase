@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, rmdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, existsSync, statSync, openSync, fstatSync, closeSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /*
@@ -284,7 +284,9 @@ async function run(): Promise<void> {
     const invokeAt=(target:string,command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,target,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
     const invoke=(command:string,...args:string[])=>invokeAt(origin.origin,command,...args);
     try{
-      writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600});
+      const workerId:unknown=cliWorker.id,enrollmentToken:unknown=cliWorker.enrollmentToken;
+      if(typeof workerId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(workerId)||typeof enrollmentToken!=='string'||!/^[A-Za-z0-9_-]{32,512}$/.test(enrollmentToken))throw new Error('Invalid worker enrollment fixture receipt.');
+      writeFileSync(cliEnrollment,JSON.stringify({id:workerId,enrollmentToken}),{mode:0o600,flag:'wx'});
       const occupied=join(dir,'occupied.json'),linked=join(dir,'linked.json'),unsafe=join(dir,'unsafe.json'),replay=join(dir,'replay.json');
       writeFileSync(occupied,'preserve me',{mode:0o600});
       symlinkSync(cliEnrollment,linked);
@@ -457,8 +459,8 @@ async function run(): Promise<void> {
           assert.equal(finishPosts,1);assert.match(finishLease,/^[a-f0-9-]{36}$/);
           assert.equal(existsSync(join(dir,'release-'+lostFinish.id)),false);
           const receipt=join(dir,'recovered-'+lostFinish.id+'-'+finishLease+'.json');
-          assert.equal(statSync(receipt).mode&0o777,0o600);
-          assert.equal(JSON.parse(readFileSync(receipt,'utf8')).lease,finishLease);
+          const receiptFd=openSync(receipt,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+          try { assert.equal(fstatSync(receiptFd).mode&0o777,0o600); assert.equal(JSON.parse(readFileSync(receiptFd,'utf8')).lease,finishLease); } finally { closeSync(receiptFd); }
           assert.equal((await run('docker',['ps','-aq','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
           assert.equal((await run('docker',['network','ls','-q','--filter','label=io.brisabase.executor.qualification='+lostFinish.id])).stdout.trim(),'');
           const held=await expectStatus(await request(centralPath,{headers:controlHeaders}),200,'lost finish quota held');
@@ -647,6 +649,45 @@ async function run(): Promise<void> {
   assert.equal(migration.status, 'success');
   const sql = await jsonRequest('/api/database/sql/execute', 'POST', { query: `SELECT id FROM ${table} WHERE id = 'migration-row'` }, serviceHeaders);
   assert.equal(sql.rowCount, 1, 'SQL editor must query the real project schema');
+  const scopedPlan=await jsonRequest('/api/database/sql/explain','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`,analyze:false},serviceHeaders);
+  assert.ok(scopedPlan.plan,'EXPLAIN must remain functional for a scoped read');
+  for(const endpoint of ['/api/database/sql/execute','/api/database/sql/explain']){
+    for(const query of [`SELECT id FROM ${table}; SELECT 1`,`SELECT * FROM ${table}, pg_roles`,`SELECT * FROM ${table}, public.users`,{query:'SELECT 1'}]){
+      await jsonRequest(endpoint,'POST',{query},serviceHeaders,400);
+    }
+  }
+  const afterDeniedSql=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`},serviceHeaders);
+  assert.equal(afterDeniedSql.rowCount,1,'Rejected SQL must leave the project table unchanged');
+  const auditView=await jsonRequest('/api/database/objects/views','POST',{name:'view_'+runId,query:`SELECT id FROM ${table} WHERE id='migration-row'`},serviceHeaders,201);
+  assert.equal(auditView.name,'view_'+runId);
+  const auditMatView=await jsonRequest('/api/database/objects/materialized-views','POST',{name:'mat_'+runId,query:`SELECT id FROM ${table} WHERE id='migration-row'`},serviceHeaders,201);
+  assert.equal(auditMatView.name,'mat_'+runId);
+  const enumName='enum_'+runId;
+  const enumValues=['normal',"it's safe","back\\slash","x'); DROP TABLE proof; --",'ação','é'.repeat(31),'😀'];
+  const createdEnum=await jsonRequest('/api/database/objects/enums','POST',{name:enumName,values:enumValues},serviceHeaders,201);
+  assert.deepEqual(createdEnum.values,enumValues);
+  const enums=await expectStatus(await request('/api/database/objects/enums',{headers:controlHeaders}),200,'enum literal roundtrip');
+  assert.deepEqual(enums.find((item:any)=>item.name===enumName)?.values,enumValues);
+  for(const values of [[],['a',' a '],[''],['é'.repeat(32)],['x\u0000y'],['\uD800'],[{}],Array(1025).fill('a')]){
+    await jsonRequest('/api/database/objects/enums','POST',{name:'denied_'+enumName,values},serviceHeaders,400);
+  }
+  const tableAfterEnum=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`},serviceHeaders);
+  assert.equal(tableAfterEnum.rowCount,1,'Enum labels must never execute as SQL.');
+
+  for(const endpoint of ['/api/database/objects/views','/api/database/objects/materialized-views'])await jsonRequest(endpoint,'POST',{name:'denied_'+runId,query:'SELECT * FROM public.auth_users'},serviceHeaders,400);
+  await jsonRequest('/api/database/functions','POST',{name:'denied_fn_'+runId,returnType:'text',language:'sql',definition:'SELECT id FROM public.auth_users'},serviceHeaders,400);
+  await jsonRequest('/api/database/migrations','POST',{name:'denied-'+runId,sqlUp:'SELECT * FROM public.auth_users'},serviceHeaders,400);
+
+  const literalQuery=await jsonRequest('/api/database/sql/execute','POST',{query:"SELECT 'it''s safe; --' AS literal, 9007199254740993::text AS exact_number"},serviceHeaders);
+  assert.equal(literalQuery.rows[0].literal,"it's safe; --");
+  assert.equal(literalQuery.rows[0].exact_number,'9007199254740993');
+  const parameterized=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row' AND message = 'from migration'`,maxRows:1},serviceHeaders);
+  assert.equal(parameterized.rowCount,1,'Bound comparison values and independent result limit must coexist');
+  await jsonRequest('/api/database/sql/execute','POST',{query:`UPDATE ${table} SET message='it''s safe; --' WHERE id='migration-row'`},serviceHeaders);
+  const restoredLiteral=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT message FROM ${table} WHERE id='migration-row'`},serviceHeaders);
+  assert.equal(restoredLiteral.rows[0].message,"it's safe; --");
+  await jsonRequest('/api/database/sql/execute','POST',{query:`UPDATE ${table} SET message='from migration' WHERE id='migration-row'`},serviceHeaders);
+  for(const query of ["SELECT E'abc'","SELECT 'a' 'b'","SELECT 1 ## 2"])await jsonRequest('/api/database/sql/execute','POST',{query},serviceHeaders,400);
 
   // SECURITY/RLS: service bypass is explicit; users can only see their own row.
   for (const [operation, condition] of [

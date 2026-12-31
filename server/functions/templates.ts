@@ -5,10 +5,8 @@ export interface FunctionTemplate {
   code: string;
 }
 
-const simpleTemplate = (message: string) => `export default async (req, ctx) => ({ status: 200, body: { message: ${JSON.stringify(message)} } });`;
-
 export const functionTemplates: FunctionTemplate[] = [
-  { id: 'hello-world', name: 'Hello World', description: 'HTTP function with a JSON response.', code: simpleTemplate('Hello BrisaBase!') },
+  { id: 'hello-world', name: 'Hello World', description: 'HTTP function with a JSON response.', code: `export default async (req, ctx) => ({ status: 200, body: { message: 'Hello BrisaBase!' } });` },
   { id: 'database-query', name: 'Database Query', description: 'Queries a project-scoped table through ctx.database.', code: `export default async ({ database }) => ({ users: await database.from('users').select('*') });` },
   { id: 'send-email', name: 'Send Email', description: 'Queue an email payload for a background consumer.', code: `export default async (req, ctx) => ({ status: 202, body: await ctx.queue.enqueue('emails', await req.json()) });` },
   { id: 'stripe-webhook', name: 'Stripe Webhook', description: 'Safe starting point for an authenticated webhook.', code: `export default async (req, ctx) => { const event = await req.json(); ctx.logger.info('Stripe event received', event?.type); return { status: 200, body: { received: true } }; };` },

@@ -1,8 +1,11 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
+import { isSimpleEmail } from '../security/linearInput';
 import crypto from 'node:crypto';
 import { Request, Response, Router } from 'express';
 import { signJwt, verifyJwt } from '../auth/jwt';
-import { hashPasswordAsync, verifyPasswordAsync, hashToken, generateRandomToken, normalizeEmail } from '../auth/cryptoUtils';
-import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes } from '../auth/mfa';
+import { hashPasswordAsync, verifyPasswordAsync, hashToken, generateRandomToken, normalizeEmail, decryptSecret, sealAdminRefreshCookie, openAdminRefreshCookie } from '../auth/cryptoUtils';
+import { generateTotpSecret, verifyTotpCode, generateMfaRecoveryCodes, claimTotpLogin, parseMfaProof } from '../auth/mfa';
 import { adminAuthRepository, AdminUser } from '../auth/adminAuthRepository';
 import { redisClient } from '../redis';
 import { config } from '../config';
@@ -32,7 +35,7 @@ function bearer(req: Request): string | null {
   return value?.startsWith('Bearer ') ? value.slice(7).trim() : null;
 }
 
-async function issue(user: AdminUser, req: Request, authMethod = 'password', organizationId?: string) {
+async function issue(user: AdminUser, req: Request, authMethod = 'password', organizationId?: string, verifiedPasswordState?:AdminUser) {
   const expiresAt = new Date(Date.now() + config.auth.jwtRefreshTokenTtlSeconds * 1000).toISOString();
   const { session, refreshToken } = await adminAuthRepository.createSession({
     user_id: user.id,
@@ -41,7 +44,7 @@ async function issue(user: AdminUser, req: Request, authMethod = 'password', org
     user_agent: req.headers['user-agent'],
     auth_method: authMethod,
     organization_id: organizationId,
-  });
+  },verifiedPasswordState);
   const accessToken = signJwt({
     sub: user.id,
     project_id: CONTROL_PLANE_PROJECT,
@@ -64,7 +67,7 @@ function cookie(req: Request, name: string): string | null {
   return null;
 }
 function setRefreshCookie(res: Response, token: string): void {
-  res.cookie(REFRESH_COOKIE, token, { httpOnly: true, secure: config.cookies.secure, sameSite: config.cookies.sameSite as 'strict' | 'lax' | 'none', domain: config.cookies.domain, path: '/api/admin/auth', maxAge: config.auth.jwtRefreshTokenTtlSeconds * 1000 });
+  res.cookie(REFRESH_COOKIE, sealAdminRefreshCookie(token), { httpOnly: true, secure: config.cookies.secure, sameSite: config.cookies.sameSite as 'strict' | 'lax' | 'none', domain: config.cookies.domain, path: '/api/admin/auth', maxAge: config.auth.jwtRefreshTokenTtlSeconds * 1000 });
 }
 function clearRefreshCookie(res: Response): void {
   res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: config.cookies.secure, sameSite: config.cookies.sameSite as 'strict' | 'lax' | 'none', domain: config.cookies.domain, path: '/api/admin/auth' });
@@ -76,6 +79,15 @@ function verifyControlPlaneJwt(token: string) {
     throw new Error('Token is not an administrative session.');
   }
   return payload;
+}
+
+async function activeMfaAdmin(req:Request):Promise<AdminUser|null>{
+  const token=bearer(req);
+  if(!token)return null;
+  const payload=verifyControlPlaneJwt(token);
+  const [session,user]=await Promise.all([adminAuthRepository.findSession(payload.session_id),adminAuthRepository.findUserById(payload.sub)]);
+  if(!session||session.user_id!==payload.sub||!user||user.status!=='active')return null;
+  return user;
 }
 
 function validBootstrapToken(req: Request): boolean {
@@ -93,7 +105,7 @@ adminAuthRouter.post('/api/admin/auth/signup', async (req, res) => {
     const email = normalizeEmail(String(req.body?.email || ''));
     const password = String(req.body?.password || '');
     const name = String(req.body?.name || email.split('@')[0]);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, 'INVALID_EMAIL', 'A valid email is required.');
+    if (!isSimpleEmail(email)) return send(res, 400, 'INVALID_EMAIL', 'A valid email is required.');
     if (password.length < 12) return send(res, 400, 'PASSWORD_TOO_SHORT', 'Password must contain at least 12 characters.');
     const bootstrap = await adminAuthRepository.countPasswordUsers() === 0;
     if (bootstrap && !validBootstrapToken(req)) return send(res, 403, 'BOOTSTRAP_TOKEN_REQUIRED', 'A valid one-time bootstrap token is required to create the first owner.');
@@ -121,7 +133,7 @@ adminAuthRouter.post('/api/admin/auth/signup', async (req, res) => {
 });
 
 // POST /api/admin/auth/login — authenticate a BrisaBase admin user
-adminAuthRouter.post('/api/admin/auth/login', async (req, res) => {
+adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('adminAuth-125', 600)), async (req, res) => {
   try {
     const email = normalizeEmail(String(req.body?.email || ''));
     const password = String(req.body?.password || '');
@@ -129,25 +141,22 @@ adminAuthRouter.post('/api/admin/auth/login', async (req, res) => {
     if (!await rate(`login:${req.ip}:${email}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many login attempts.');
     const user = await adminAuthRepository.findUserByEmail(email);
     if (!user || !user.password_hash || !await verifyPasswordAsync(password, user.password_hash)) return send(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
-    if (user.status === 'blocked' || user.status === 'inactive') return send(res, 403, 'ACCOUNT_BLOCKED', 'This account is disabled.');
+    if (user.status !== 'active') return send(res, 403, 'ACCOUNT_BLOCKED', 'This account is disabled.');
     if (user.mfa_enabled) {
-      const totpCode = String(req.body?.totp_code || '');
-      if (!totpCode) {
-        return res.status(200).json({ mfa_required: true, message: 'MFA code is required.', user_id: user.id });
-      }
-      const secret = await adminAuthRepository.getMfaSecret(user.id);
-      let mfaValid = secret ? verifyTotpCode(secret, totpCode) : false;
-      if (!mfaValid) {
-        mfaValid = await adminAuthRepository.verifyAndConsumeRecoveryCode(user.id, hashToken(totpCode));
-      }
-      if (!mfaValid) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid MFA or recovery code.');
+      const supplied=req.body?.totp_code;
+      if(supplied===undefined||supplied==='')return res.status(200).json({mfa_required:true,message:'MFA code is required.',user_id:user.id});
+      const proof=parseMfaProof(supplied,undefined)||parseMfaProof(undefined,supplied);
+      if(!proof)return send(res,400,'INVALID_MFA_CODE','MFA proof must be a valid TOTP or recovery code.');
+      const secret=user.mfa_secret_encrypted?decryptSecret(user.mfa_secret_encrypted):null;
+      const verified=proof.kind==='totp' ? Boolean(secret&&await claimTotpLogin(secret,proof.value,'admin:'+user.id,(key,ttl)=>redisClient.claimOnce(key,ttl))) : await adminAuthRepository.verifyAndConsumeRecoveryCode(user.id,hashToken(proof.value));
+      if(!verified)return send(res,401,'INVALID_MFA_CODE','Invalid MFA or recovery code.');
     }
-    await adminAuthRepository.updateUser(user.id, { last_login_at: new Date().toISOString() });
-    const updated = (await adminAuthRepository.findUserById(user.id))!;
-    const session = await issue(updated, req);
+    // Session creation rechecks the exact password/MFA state under the user row lock.
+    const session = await issue(user,req,'password',undefined,user);
     setRefreshCookie(res, session.refresh_token);
     res.json(session);
   } catch (error: any) {
+    if(error?.code==='AUTH_STATE_CHANGED')return send(res,409,'AUTH_STATE_CHANGED','Authentication settings changed. Please sign in again.');
     send(res, 500, 'ADMIN_AUTH_ERROR', error?.message || 'Unable to sign in.');
   }
 });
@@ -172,7 +181,9 @@ adminAuthRouter.post('/api/admin/auth/sso/exchange', async (req, res) => {
 // POST /api/admin/auth/refresh — rotate refresh token
 adminAuthRouter.post('/api/admin/auth/refresh', async (req, res) => {
   try {
-    const refreshToken = String(req.body?.refresh_token || cookie(req, REFRESH_COOKIE) || '');
+    const supplied=req.body?.refresh_token;
+    if(supplied!==undefined&&supplied!==''&&(typeof supplied!=='string'||!/^[a-f0-9]{64}$/.test(supplied)))return send(res,400,'INVALID_INPUT','Invalid refresh token format.');
+    const refreshToken=typeof supplied==='string'&&supplied?supplied:openAdminRefreshCookie(cookie(req,REFRESH_COOKIE));
     if (!refreshToken) return send(res, 400, 'INVALID_INPUT', 'refresh_token is required.');
     const record = await adminAuthRepository.findRefreshToken(hashToken(refreshToken));
     if (!record) return send(res, 401, 'INVALID_REFRESH_TOKEN', 'Invalid or expired refresh token.');
@@ -180,7 +191,7 @@ adminAuthRouter.post('/api/admin/auth/refresh', async (req, res) => {
       adminAuthRepository.findSession(record.session_id),
       adminAuthRepository.findUserById(record.user_id),
     ]);
-    if (!session || !user || user.status !== 'active') return send(res, 401, 'SESSION_EXPIRED', 'Session is no longer active.');
+    if (!session || !user || session.user_id!==record.user_id || user.id!==record.user_id || user.status !== 'active') return send(res, 401, 'SESSION_EXPIRED', 'Session is no longer active.');
     await adminAuthRepository.revokeRefreshToken(record.id);
     await adminAuthRepository.revokeSession(session.id);
     const newSession = await adminAuthRepository.createSession({ user_id: user.id, expires_at: new Date(Date.now() + config.auth.jwtRefreshTokenTtlSeconds * 1000).toISOString(), ip_address: req.ip, user_agent: req.headers['user-agent'], auth_method: session.auth_method || 'password', organization_id: session.organization_id });
@@ -198,7 +209,7 @@ adminAuthRouter.post('/api/admin/auth/refresh', async (req, res) => {
 });
 
 // GET /api/admin/auth/me — current admin user
-adminAuthRouter.get('/api/admin/auth/me', async (req: AdminRequest, res) => {
+adminAuthRouter.get('/api/admin/auth/me', rateLimit(routeLimitOptions('adminAuth-202', 600)), async (req: AdminRequest, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
@@ -207,7 +218,7 @@ adminAuthRouter.get('/api/admin/auth/me', async (req: AdminRequest, res) => {
       adminAuthRepository.findSession(payload.session_id),
       adminAuthRepository.findUserById(payload.sub),
     ]);
-    if (!session) return send(res, 401, 'SESSION_REVOKED', 'Session is revoked or expired.');
+    if (!session || session.user_id !== payload.sub) return send(res, 401, 'SESSION_REVOKED', 'Session is revoked or expired.');
     if (!user || user.status === 'blocked' || user.status === 'inactive') return send(res, 403, 'USER_DISABLED', 'User is disabled.');
     await adminAuthRepository.touchSession(session.id);
     res.json(publicUser(user));
@@ -217,25 +228,25 @@ adminAuthRouter.get('/api/admin/auth/me', async (req: AdminRequest, res) => {
 });
 
 // POST /api/admin/auth/logout — revoke current session
-adminAuthRouter.post('/api/admin/auth/logout', async (req, res) => {
-  const token = bearer(req);
-  if (token) {
-    try {
-      const payload = verifyControlPlaneJwt(token);
-      await adminAuthRepository.revokeSession(payload.session_id);
-    } catch { /* logout remains idempotent */ }
-  }
+adminAuthRouter.post('/api/admin/auth/logout', rateLimit(routeLimitOptions('adminAuth-221', 600)), async (req, res) => {
+  try {
+    const payload = verifyControlPlaneJwt(bearer(req)??'');
+    const session = await adminAuthRepository.findSession(payload.session_id);
+    if (session?.user_id === payload.sub) await adminAuthRepository.revokeSession(session.id);
+  } catch { /* absent or invalid credentials cannot revoke a session; logout remains idempotent */ }
   clearRefreshCookie(res);
   res.json({ message: 'Session closed.' });
 });
 
 // POST /api/admin/auth/logout-all — revoke all sessions for the user
-adminAuthRouter.post('/api/admin/auth/logout-all', async (req, res) => {
+adminAuthRouter.post('/api/admin/auth/logout-all', rateLimit(routeLimitOptions('adminAuth-234', 600)), async (req, res) => {
   try {
     const token = bearer(req);
     if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
     const payload = verifyControlPlaneJwt(token);
-    const count = await adminAuthRepository.revokeUserSessions(payload.sub);
+    const session = await adminAuthRepository.findSession(payload.session_id);
+    if (!session || session.user_id !== payload.sub) return send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');
+    const count = await adminAuthRepository.revokeUserSessions(session.user_id);
     clearRefreshCookie(res);
     res.json({ message: `Revoked ${count} sessions.` });
   } catch {
@@ -283,13 +294,12 @@ adminAuthRouter.post('/api/admin/auth/password-reset/confirm', async (req, res) 
 });
 
 // POST /api/admin/auth/mfa/setup — generate TOTP secret
-adminAuthRouter.post('/api/admin/auth/mfa/setup', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/setup', rateLimit(routeLimitOptions('adminAuth-287', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
+    if (user.mfa_enabled) return send(res, 409, 'MFA_ALREADY_ENABLED', 'Disable MFA with current proof before enrolling a replacement.');
     const { secret, otpauthUrl } = generateTotpSecret();
     await adminAuthRepository.setMfaSecret(user.id, secret);
     res.json({ secret, otpauth_url: otpauthUrl });
@@ -299,19 +309,17 @@ adminAuthRouter.post('/api/admin/auth/mfa/setup', async (req: AdminRequest, res)
 });
 
 // POST /api/admin/auth/mfa/enable — verify TOTP and enable MFA
-adminAuthRouter.post('/api/admin/auth/mfa/enable', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/enable', rateLimit(routeLimitOptions('adminAuth-303', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
     const code = String(req.body?.totp_code || '');
     const secret = await adminAuthRepository.getMfaSecret(user.id);
     if (!secret || !verifyTotpCode(secret, code)) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid TOTP code.');
-    await adminAuthRepository.enableMfa(user.id);
+    if (user.mfa_enabled) return send(res, 409, 'MFA_ALREADY_ENABLED', 'MFA is already enabled.');
     const { rawCodes, hashedCodes } = generateMfaRecoveryCodes();
-    await adminAuthRepository.createRecoveryCodes(user.id, hashedCodes);
+    await adminAuthRepository.enableMfaWithRecoveryCodes(user.id, secret, hashedCodes);
     res.json({ message: 'MFA enabled.', recovery_codes: rawCodes });
   } catch {
     send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');
@@ -319,17 +327,15 @@ adminAuthRouter.post('/api/admin/auth/mfa/enable', async (req: AdminRequest, res
 });
 
 // POST /api/admin/auth/mfa/disable
-adminAuthRouter.post('/api/admin/auth/mfa/disable', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/disable', rateLimit(routeLimitOptions('adminAuth-323', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
     const code = String(req.body?.totp_code || '');
     const secret = await adminAuthRepository.getMfaSecret(user.id);
     if (!secret || !verifyTotpCode(secret, code)) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid TOTP code.');
-    await adminAuthRepository.disableMfa(user.id);
+    await adminAuthRepository.disableMfa(user.id,secret);
     res.json({ message: 'MFA disabled.' });
   } catch {
     send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');
@@ -337,15 +343,16 @@ adminAuthRouter.post('/api/admin/auth/mfa/disable', async (req: AdminRequest, re
 });
 
 // POST /api/admin/auth/mfa/recovery-codes — regenerate recovery codes
-adminAuthRouter.post('/api/admin/auth/mfa/recovery-codes', async (req: AdminRequest, res) => {
+adminAuthRouter.post('/api/admin/auth/mfa/recovery-codes', rateLimit(routeLimitOptions('adminAuth-341', 600)), async (req: AdminRequest, res) => {
   try {
-    const token = bearer(req);
-    if (!token) return send(res, 401, 'UNAUTHORIZED', 'Token is required.');
-    const payload = verifyControlPlaneJwt(token);
-    const user = await adminAuthRepository.findUserById(payload.sub);
-    if (!user) return send(res, 404, 'USER_NOT_FOUND', 'User not found.');
+    const user = await activeMfaAdmin(req);
+    if (!user) return send(res, 401, 'UNAUTHORIZED', 'An active administrative session is required.');
+    if (!await rate(`mfa-management:${user.id}:${req.ip}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many MFA attempts.');
+    const code = String(req.body?.totp_code || '');
+    const secret = user.mfa_enabled ? await adminAuthRepository.getMfaSecret(user.id) : null;
+    if (!secret || !verifyTotpCode(secret, code)) return send(res, 401, 'INVALID_MFA_CODE', 'A current TOTP code is required.');
     const { rawCodes, hashedCodes } = generateMfaRecoveryCodes();
-    await adminAuthRepository.createRecoveryCodes(user.id, hashedCodes);
+    await adminAuthRepository.createRecoveryCodes(user.id, hashedCodes, secret);
     res.json({ recovery_codes: rawCodes });
   } catch {
     send(res, 401, 'INVALID_TOKEN', 'Invalid or expired token.');

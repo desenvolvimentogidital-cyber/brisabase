@@ -216,6 +216,13 @@ services:
       FUNCTIONS_MAX_CONCURRENT_EXECUTIONS: ${FUNCTIONS_MAX_CONCURRENT_EXECUTIONS:-10}
       BACKUP_ENABLED: "true"
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY}
+      BACKUP_ENCRYPTION_KEY_PREVIOUS: ${BACKUP_ENCRYPTION_KEY_PREVIOUS:-}
+      BACKUP_REPLICA_ENABLED: ${BACKUP_REPLICA_ENABLED:-false}
+      BACKUP_REPLICA_ENDPOINT: ${BACKUP_REPLICA_ENDPOINT:-}
+      BACKUP_REPLICA_BUCKET: ${BACKUP_REPLICA_BUCKET:-}
+      BACKUP_REPLICA_ACCESS_KEY: ${BACKUP_REPLICA_ACCESS_KEY:-}
+      BACKUP_REPLICA_SECRET_KEY: ${BACKUP_REPLICA_SECRET_KEY:-}
+      BACKUP_REPLICA_REGION: ${BACKUP_REPLICA_REGION:-}
       BACKUP_STORAGE_BUCKET: ${BACKUP_STORAGE_BUCKET:-brisabase-backups}
       BACKUP_SCHEDULE: "${BACKUP_SCHEDULE:-0 3 * * *}"
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
@@ -248,7 +255,7 @@ services:
       timeout: 5s
       retries: 20
       start_period: 15s
-    networks: [backend, functions-plane]
+    networks: [backend, functions-plane, public-edge]
 
   reverse-proxy:
     image: ${CADDY_IMAGE:?Set CADDY_IMAGE to an immutable digest-pinned image}
@@ -269,7 +276,7 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [backend]
+    networks: [public-edge]
 
 networks:
   backend:
@@ -277,6 +284,8 @@ networks:
   functions-plane:
     driver: bridge
     internal: true
+  public-edge:
+    driver: bridge
 
 volumes:
   postgres_data:

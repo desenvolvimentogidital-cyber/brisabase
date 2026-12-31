@@ -23,7 +23,7 @@ const useProcessEnvironment = file === '--environment';
 let parsed = {};
 if (!useProcessEnvironment) {
   try { parsed = parseEnvFile(path.resolve(file)); }
-  catch { console.error(`[BRISABASE CONFIGURATION ERROR] Cannot read ${file}.`); process.exit(1); }
+  catch { console.error('[BRISABASE CONFIGURATION ERROR] Cannot read configuration file.'); process.exit(1); }
 }
 const env = { ...process.env, ...parsed };
 const failures = [];
@@ -148,6 +148,10 @@ if (backupEnabled) {
   for (const name of ['BACKUP_ENCRYPTION_KEY','BACKUP_STORAGE_BUCKET']) required(name);
   if (weak(env.BACKUP_ENCRYPTION_KEY)) failures.push('BACKUP_ENCRYPTION_KEY must be at least 32 bytes of non-placeholder random material');
   if ([env.JWT_SECRET, env.AUTH_ENCRYPTION_KEY, env.ADMIN_BOOTSTRAP_TOKEN, env.FUNCTIONS_EXECUTOR_TOKEN].filter(Boolean).includes(env.BACKUP_ENCRYPTION_KEY)) failures.push('BACKUP_ENCRYPTION_KEY must be distinct from authentication/executor secrets');
+  if (env.BACKUP_ENCRYPTION_KEY_PREVIOUS) {
+    if (weak(env.BACKUP_ENCRYPTION_KEY_PREVIOUS)) failures.push('BACKUP_ENCRYPTION_KEY_PREVIOUS must be at least 32 bytes of non-placeholder random material');
+    if ([env.BACKUP_ENCRYPTION_KEY,env.JWT_SECRET,env.JWT_SECRET_PREVIOUS,env.AUTH_ENCRYPTION_KEY,env.AUTH_ENCRYPTION_KEY_PREVIOUS,env.ADMIN_BOOTSTRAP_TOKEN,env.FUNCTIONS_EXECUTOR_TOKEN,env.BRISABASE_OPERATIONS_TOKEN,env.BRISABASE_PITR_OPERATOR_TOKEN].filter(Boolean).includes(env.BACKUP_ENCRYPTION_KEY_PREVIOUS)) failures.push('BACKUP_ENCRYPTION_KEY_PREVIOUS must be distinct from current and other platform secrets');
+  }
 }
 if (pitrEnabled) {
   if ((env.PITR_PROVIDER || '') !== 'neon') failures.push('PITR_PROVIDER must be neon when PITR_ENABLED=true');
@@ -185,7 +189,7 @@ if (!['sandbox','live'].includes(paddleEnvironment)) failures.push('PADDLE_ENVIR
 if (billingProvider === 'paddle') {
   for (const name of ['PADDLE_API_KEY','PADDLE_WEBHOOK_SECRET','PADDLE_PRICE_PRO','PADDLE_PRICE_TEAM']) required(name);
   const expectedPrefix = paddleEnvironment === 'live' ? 'pdl_live_apikey_' : 'pdl_sdbx_apikey_';
-  if (!String(env.PADDLE_API_KEY || '').startsWith(expectedPrefix) || weak(env.PADDLE_API_KEY)) failures.push(`PADDLE_API_KEY must be a non-placeholder ${paddleEnvironment} Paddle API key with at least 32 bytes`);
+  if (!String(env.PADDLE_API_KEY || '').startsWith(expectedPrefix) || weak(env.PADDLE_API_KEY)) failures.push('PADDLE_API_KEY must be a non-placeholder Paddle API key matching the configured environment with at least 32 bytes');
   if (!String(env.PADDLE_WEBHOOK_SECRET || '').startsWith('pdl_ntfset_') || weak(env.PADDLE_WEBHOOK_SECRET)) failures.push('PADDLE_WEBHOOK_SECRET must be a non-placeholder Paddle notification destination secret with at least 32 bytes');
   if (env.PADDLE_PRICE_PRO && !String(env.PADDLE_PRICE_PRO).startsWith('pri_')) failures.push('PADDLE_PRICE_PRO must be a Paddle price id');
   if (env.PADDLE_PRICE_TEAM && !String(env.PADDLE_PRICE_TEAM).startsWith('pri_')) failures.push('PADDLE_PRICE_TEAM must be a Paddle price id');
@@ -235,4 +239,6 @@ if (mode === 'managed') {
 }
 
 if (failures.length) { console.error('[BRISABASE CONFIGURATION ERROR]'); for (const failure of failures) console.error(`- ${failure}`); process.exit(1); }
-console.log(`[BRISABASE] production environment validation passed (${mode}).`);
+// Emit only fixed labels, never an interpolated environment value.
+if (mode === 'managed') console.log('[BRISABASE] production environment validation passed (managed).');
+else console.log('[BRISABASE] production environment validation passed (self-hosted).');

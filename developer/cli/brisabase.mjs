@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { access, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, unlink, writeFile, open, rename, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 
 const VERSION = '1.0.1-beta.1';
 const cwd = process.cwd();
@@ -26,25 +28,88 @@ async function config(required = true) {
     if (required) throw new Error('brisabase.json was not found. Run "brisabase init" first.');
     return {};
   }
-  return JSON.parse(await readFile(configPath, 'utf8'));
+  const handle=await open(configPath,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+  try{
+    const info=await handle.stat(),limit=65536;
+    if(!info.isFile()||info.size>limit)throw new Error('Invalid BrisaBase configuration file.');
+    const data=Buffer.alloc(limit+1);let length=0;
+    while(length<data.length){const part=await handle.read(data,length,data.length-length,null);if(!part.bytesRead)break;length+=part.bytesRead;}
+    if(length!==info.size||length>limit)throw new Error('Configuration changed during read.');
+    const value=JSON.parse(data.subarray(0,length).toString('utf8'));
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid BrisaBase configuration.');
+    for(const field of ['organizationId','projectId','environmentId','environment']){
+      if(value[field]!==undefined&&(typeof value[field]!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(value[field])))throw new Error('Invalid configured scope identifier.');
+    }
+    if(value.url!==undefined&&(typeof value.url!=='string'||value.url.length>2048))throw new Error('Invalid configured API origin.');
+    return value;
+  }finally{await handle.close();}
 }
-async function session() { return (await exists(sessionPath)) ? JSON.parse(await readFile(sessionPath, 'utf8')) : {}; }
+async function session() {
+  let handle;
+  try { handle=await open(sessionPath,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0)); }
+  catch(error){if(error.code==='ENOENT')return {};throw error;}
+  try {
+    const info=await handle.stat(),limit=65536;
+    if(!info.isFile()||info.size>limit||(process.platform!=='win32'&&((info.mode&0o077)!==0||info.uid!==process.getuid?.())))throw new Error('Session file must be private and bounded. Log in again to replace it.');
+    const bytes=Buffer.alloc(limit+1);let size=0;
+    while(size<bytes.length){const part=await handle.read(bytes,size,bytes.length-size,null);if(!part.bytesRead)break;size+=part.bytesRead;}
+    if(size!==info.size||size>limit)throw new Error('Session file changed during read.');
+    const value=JSON.parse(bytes.subarray(0,size).toString('utf8'));
+    if(!value||typeof value.token!=='string'||value.token.length>32768||typeof value.origin!=='string')throw new Error('Invalid saved session. Log in again.');
+    return value;
+  } finally {await handle.close();}
+}
+function apiOrigin(cfg) {
+  const endpoint=new URL(process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000');
+  const local=['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname);
+  if ((endpoint.protocol!=='https:' && !(local && endpoint.protocol==='http:')) || endpoint.username || endpoint.password || endpoint.pathname!=='/' || endpoint.search || endpoint.hash) throw new Error('Use an HTTPS API origin or local HTTP loopback.');
+  return endpoint.origin;
+}
+function sessionToken(auth, origin) {
+  if (process.env.BRISABASE_TOKEN) return process.env.BRISABASE_TOKEN;
+  if (auth.token && auth.origin!==origin) throw new Error('Saved session is not bound to this API origin. Log in again for this origin.');
+  return auth.token;
+}
+async function saveDownload(response,target,force) {
+  if(!response.body)throw new Error('Download body missing.');
+  const limit=512*1024*1024;
+  const declared=response.headers.get('content-length');
+  if(declared!==null && (!Number.isSafeInteger(Number(declared)) || Number(declared)<0 || Number(declared)>limit))throw new Error('Download exceeds CLI limit.');
+  const scratch=force?path.join(path.dirname(path.resolve(target)),'.bb-download-'+randomUUID()):target;
+  const fd=await open(scratch,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|(constants.O_NOFOLLOW||0),0o600);
+  let bytes=0,completed=false;
+  try {
+    // Read one chunk at a time; avoid buffering an untrusted response.
+    const meter=Readable.fromWeb(response.body);
+    try {
+      for await(const chunk of meter){bytes+=chunk.length;if(bytes>limit)throw new Error('Download exceeds CLI limit.');await fd.writeFile(chunk);}
+    } finally { meter.destroy(); }
+    if(declared!==null && !response.headers.get('content-encoding') && bytes!==Number(declared))throw new Error('Incomplete download.');
+    await fd.sync();
+    completed=true;
+  } finally { await fd.close(); if(!completed)await rm(scratch,{force:true}); }
+  if(force){try{await rename(scratch,target);}catch(error){await rm(scratch,{force:true});throw error;}}
+}
 
 async function request(method, apiPath, body, options = {}) {
   const cfg = await config(options.configRequired !== false);
   const auth = await session();
+  const origin = apiOrigin(cfg), token = sessionToken(auth, origin);
   const envId = environmentId(cfg);
   const headers = {
     ...(body === undefined || options.rawBody ? {} : { 'Content-Type': 'application/json' }),
     ...(options.contentType ? { 'Content-Type': options.contentType } : {}),
-    ...((process.env.BRISABASE_TOKEN || auth.token) ? { Authorization: `Bearer ${process.env.BRISABASE_TOKEN || auth.token}` } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(cfg.organizationId ? { 'x-organization-id': cfg.organizationId } : {}),
     ...(cfg.projectId ? { 'x-project-id': cfg.projectId } : {}),
     ...(envId ? { 'x-environment-id': envId } : {}),
     ...(options.headers || {}),
   };
-  const response = await fetch(`${process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000'}${apiPath}`, {
-    method,
+  if(typeof apiPath!=='string'||!apiPath.startsWith('/')||apiPath.startsWith('//')||apiPath.includes('\\'))throw new Error('Invalid API path.');
+  const destination=new URL(apiPath,origin);
+  if(destination.origin!==origin||destination.hash||!(destination.pathname==='/health'||destination.pathname.startsWith('/api/')))throw new Error('API path escaped the configured API boundary.');
+  const response = await fetch(destination, {
+    method, redirect:'error',
     headers,
     ...(body === undefined ? {} : { body: options.rawBody ? body : JSON.stringify(body) }),
   });
@@ -151,7 +216,7 @@ async function functions(action, rest) {
   if (action === 'health') return print(await request('GET', '/api/functions/health'));
   if (action === 'create') {
     const name = rest[0]; if (!name) throw new Error('Function name is required.');
-    const code = rest[1] ? await readFile(path.resolve(rest[1]), 'utf8') : `export default async (_req, ctx) => ctx.response.json({ ok: true, function: ${JSON.stringify(name)} });`;
+    const code = rest[1] ? await readFile(path.resolve(rest[1]), 'utf8') : `export default async (_req, ctx) => ctx.response.json({ ok: true });`;
     return print(await request('POST', '/api/functions', { name, code, access: 'authenticated' }));
   }
   if (action === 'deploy') return print(await request('POST', `/api/functions/${encodeURIComponent(rest[0] || '')}/deploy`, rest[1] ? { version: Number(rest[1]) } : {}));
@@ -169,22 +234,36 @@ async function functions(action, rest) {
   throw new Error('Unknown functions command. Run "brisabase help".');
 }
 
+async function readStorageUpload(source) {
+  const handle=await open(source,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+  try{
+    const info=await handle.stat(),limit=100*1024*1024;
+    if(!info.isFile()||info.size>limit)throw new Error('Storage upload requires a regular file of at most 100 MiB.');
+    const bytes=Buffer.alloc(info.size);let size=0;
+    while(size<bytes.length){const part=await handle.read(bytes,size,bytes.length-size,null);if(!part.bytesRead)break;size+=part.bytesRead;}
+    const extra=Buffer.alloc(1),last=await handle.read(extra,0,1,null);
+    if(size!==info.size||last.bytesRead!==0)throw new Error('Upload source changed during read.');
+    return bytes;
+  }finally{await handle.close();}
+}
+
 async function storage(args) {
   const [action, bucket, source, target] = args;
   if (!bucket || !source || !target) throw new Error(`Usage: brisabase storage ${action} <bucket> <source> <target>.`);
   const cfg = await config(); const auth = await session(); const envId = environmentId(cfg);
-  const headers = { ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}), 'x-project-id': cfg.projectId, 'x-environment-id': envId };
+  const origin=apiOrigin(cfg), token=sessionToken(auth,origin);
+  const headers = { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'x-project-id': cfg.projectId, 'x-environment-id': envId };
   if (action === 'upload') {
-    const content = await readFile(source);
-    const response = await fetch(`${process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000'}/storage/v1/object/${encodeURIComponent(bucket)}/${target.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: content });
+    const content = await readStorageUpload(source);
+    const response = await fetch(`${origin}/storage/v1/object/${encodeURIComponent(bucket)}/${target.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', redirect:'error', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: content });
     if (!response.ok) throw new Error(`Storage upload failed (${response.status}).`);
     return print(await response.json());
   }
   if (action === 'download') {
     if (await exists(target) && !args.includes('--force')) throw new Error(`Refusing to overwrite ${target}; pass --force to allow it.`);
-    const response = await fetch(`${process.env.BRISABASE_URL || cfg.url || 'http://localhost:3000'}/storage/v1/object/${encodeURIComponent(bucket)}/${source.split('/').map(encodeURIComponent).join('/')}`, { headers });
+    const response = await fetch(`${origin}/storage/v1/object/${encodeURIComponent(bucket)}/${source.split('/').map(encodeURIComponent).join('/')}`, { headers, redirect:'error' });
     if (!response.ok) throw new Error(`Storage download failed (${response.status}).`);
-    await writeFile(target, Buffer.from(await response.arrayBuffer())); return print({ downloaded: target });
+    await saveDownload(response,target,args.includes('--force')); return print({ downloaded: target });
   }
   throw new Error('Storage action must be upload or download.');
 }
@@ -259,8 +338,10 @@ async function command(args) {
   if (group === 'login') {
     const token = action === '--token' ? rest[0] : flag(args.slice(1), '--token');
     if (!token) throw new Error('Use "brisabase login --token <jwt>"; passwords are never accepted by the CLI.');
-    await mkdir(path.dirname(sessionPath), { recursive: true });
-    await writeFile(sessionPath, JSON.stringify({ token, updatedAt: new Date().toISOString() }), { mode: 0o600 });
+    await mkdir(path.dirname(sessionPath), { recursive: true, mode:0o700 });
+    const origin=apiOrigin(await config(false));
+    const temporary=sessionPath+'.'+randomUUID()+'.tmp';
+    try { await writeFile(temporary, JSON.stringify({ token, origin, updatedAt: new Date().toISOString() }), { mode: 0o600, flag:'wx' }); await rename(temporary,sessionPath); } finally { await rm(temporary,{force:true}); }
     return print({ loggedIn: true });
   }
   if (group === 'logout') { if (await exists(sessionPath)) await unlink(sessionPath).catch(() => undefined); return print({ loggedOut: true }); }

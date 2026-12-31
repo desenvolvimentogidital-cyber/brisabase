@@ -75,12 +75,12 @@ export function signJwt(payload: Omit<JwtPayload, 'iat' | 'exp'>, expiresInSecon
 
 export function verifyJwt(token: string): JwtPayload {
   if (!JWT_SECRET) throw new Error('[BRISABASE SECURITY ERROR] JWT_SECRET is required.');
-  if (!token || typeof token !== 'string') {
+  if (!token || typeof token !== 'string' || token.length > 65536) {
     throw new Error('Token não fornecido');
   }
 
   const parts = token.split('.');
-  if (parts.length !== 3) {
+  if (parts.length !== 3 || parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) {
     throw new Error('Formato JWT inválido');
   }
 
@@ -91,7 +91,7 @@ export function verifyJwt(token: string): JwtPayload {
   } catch {
     throw new Error('Cabeçalho JWT inválido');
   }
-  if (header.typ !== 'JWT' || header.alg !== 'HS256') {
+  if (!header || header.typ !== 'JWT' || header.alg !== 'HS256') {
     throw new Error('Algoritmo JWT não permitido');
   }
 
@@ -107,7 +107,7 @@ export function verifyJwt(token: string): JwtPayload {
   const payload: JwtPayload = JSON.parse(base64UrlDecode(encodedPayload));
   const now = Math.floor(Date.now() / 1000);
 
-  if (!payload.sub || !payload.project_id || !payload.environment_id || !payload.session_id) {
+  if (!payload || [payload.sub,payload.project_id,payload.environment_id,payload.session_id,payload.role,payload.email].some(value => typeof value !== 'string' || !value || value.length > 1024)) {
     throw new Error('Claims JWT obrigatórios ausentes');
   }
   if (payload.iss !== DEFAULT_ISSUER || payload.aud !== DEFAULT_AUDIENCE) {
@@ -121,6 +121,15 @@ export function verifyJwt(token: string): JwtPayload {
   }
 
   return payload;
+}
+
+/** Require an access credential, never an MFA/preauthentication or control-plane ticket.
+ * Legacy access tokens omitted token_use; the real gateway must still verify the session.
+ */
+export function assertAccessToken(payload: JwtPayload): void {
+  if ((payload.token_use !== undefined && payload.token_use !== 'access') || payload.session_id === 'preauth') {
+    throw new Error('JWT is not an access credential.');
+  }
 }
 
 export function decodeJwt(token: string): JwtPayload | null {

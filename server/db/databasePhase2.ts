@@ -1,7 +1,9 @@
+import { escapeIdentifier, escapeLiteral } from 'pg';
+import type { QueryConfig } from 'pg';
 import { postgres } from './postgres';
 import { realProjectDatabase } from './realProjectDatabase';
 import { ColumnDef, TableDef } from './projectDatabase';
-import { prepareScopedSql } from './scopedSql';
+import { compileScopedStoredQuery, scopedColumnDefault } from './scopedSql';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
 
@@ -26,21 +28,17 @@ const PHYSICAL_TYPE: Record<ColumnDef['type'], string> = {
 };
 
 function quote(name: string): string {
-  if (!IDENTIFIER.test(name)) throw new Error(`Invalid PostgreSQL identifier: ${name}`);
-  return `"${name}"`;
+  if (typeof name!=='string'||name.length>63||!IDENTIFIER.test(name)) throw new Error('Invalid PostgreSQL identifier.');
+  return escapeIdentifier(name);
 }
 
 function safeDefault(value?: string | null): string | null {
-  if (value === undefined || value === null || value.trim() === '') return null;
-  const normalized = value.trim();
-  if (/^(?:now\(\)|current_timestamp|gen_random_uuid\(\)|true|false|null|-?\d+(?:\.\d+)?|'(?:''|[^'])*')$/i.test(normalized)) return normalized;
-  throw new Error('Unsupported column default expression. Use a literal, now(), current_timestamp, or gen_random_uuid().');
+  return scopedColumnDefault(value);
 }
 
 function assertColumnType(type: ColumnDef['type']): string {
-  const physical = PHYSICAL_TYPE[type];
-  if (!physical) throw new Error(`Unsupported PostgreSQL column type '${String(type)}'.`);
-  return physical;
+  if (typeof type !== 'string' || !Object.hasOwn(PHYSICAL_TYPE, type)) throw new Error(`Unsupported PostgreSQL column type '${String(type)}'.`);
+  return PHYSICAL_TYPE[type];
 }
 
 function csvCell(value: unknown): string {
@@ -243,12 +241,12 @@ export class DatabasePhase2Engine {
 
   public async createView(scope: Scope, name: string, query: string, replace = false): Promise<{ name: string; definition: string }> {
     if (!IDENTIFIER.test(name)) throw new Error('A valid view name is required.');
-    const prepared = prepareScopedSql(query);
-    if (!prepared.readOnly) throw new Error('A view definition must be a read-only SELECT/VALUES query.');
+    const definition=compileScopedStoredQuery(query);
     const schema = await realProjectDatabase.getSchemaName(scope);
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
-      await client.query(`CREATE ${replace ? 'OR REPLACE ' : ''}VIEW ${quote(schema)}.${quote(name)} AS ${prepared.sql}`);
+      await realProjectDatabase.bindScope(client,schema);
+      await client.query(`CREATE ${replace ? 'OR REPLACE ' : ''}VIEW ${quote(schema)}.${quote(name)} WITH (security_invoker=true) AS ${definition}`);
     });
     return (await this.listViews(scope)).find((view) => view.name === name)!;
   }
@@ -270,13 +268,13 @@ export class DatabasePhase2Engine {
 
   public async createMaterializedView(scope: Scope, name: string, query: string, withData = true): Promise<{ name: string; definition: string; populated: boolean }> {
     if (!IDENTIFIER.test(name)) throw new Error('A valid materialized view name is required.');
-    const prepared = prepareScopedSql(query);
-    if (!prepared.readOnly) throw new Error('A materialized view definition must be a read-only SELECT/VALUES query.');
+    const definition=compileScopedStoredQuery(query);
     const schema = await realProjectDatabase.getSchemaName(scope);
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
       await client.query("SET LOCAL statement_timeout = '30000ms'");
-      await client.query(`CREATE MATERIALIZED VIEW ${quote(schema)}.${quote(name)} AS ${prepared.sql} ${withData ? 'WITH DATA' : 'WITH NO DATA'}`);
+      await realProjectDatabase.bindScope(client,schema);
+      await client.query(`CREATE MATERIALIZED VIEW ${quote(schema)}.${quote(name)} AS ${definition} ${withData ? 'WITH DATA' : 'WITH NO DATA'}`);
     });
     return (await this.listMaterializedViews(scope)).find((view) => view.name === name)!;
   }
@@ -287,6 +285,7 @@ export class DatabasePhase2Engine {
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
       await client.query("SET LOCAL statement_timeout = '30000ms'");
+      await realProjectDatabase.bindScope(client,schema);
       await client.query(`REFRESH MATERIALIZED VIEW ${quote(schema)}.${quote(name)}`);
     });
     return (await this.listMaterializedViews(scope)).find((view) => view.name === name)!;
@@ -309,12 +308,21 @@ export class DatabasePhase2Engine {
   }
 
   public async createEnum(scope: Scope, name: string, values: string[]): Promise<{ name: string; values: string[] }> {
-    if (!IDENTIFIER.test(name)) throw new Error('A valid enum name is required.');
-    const cleaned = values.map((value) => String(value).trim()).filter(Boolean);
-    if (!cleaned.length || new Set(cleaned).size !== cleaned.length || cleaned.some((value) => value.length > 120)) throw new Error('Enum values must be non-empty, unique strings up to 120 characters.');
-    const schema = await realProjectDatabase.getSchemaName(scope);
-    const escaped = cleaned.map((value) => `'${value.replaceAll("'", "''")}'`).join(', ');
-    await postgres.execute(`CREATE TYPE ${quote(schema)}.${quote(name)} AS ENUM (${escaped})`);
+    if (typeof name!=='string'||name.length>63||!IDENTIFIER.test(name)) throw new Error('A valid enum name is required.');
+    if(!Array.isArray(values)||values.length===0||values.length>1024||values.some(value=>typeof value!=='string'||value.length>1024))throw new Error('Enum values must be a bounded array of strings.');
+    const cleaned=values.map(value=>value.trim());
+    if(new Set(cleaned).size!==cleaned.length||cleaned.some(value=>!value||value.includes('\u0000')||/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)||Buffer.byteLength(value,'utf8')>63))throw new Error('Enum values must be non-empty, unique UTF-8 labels up to 63 bytes.');
+    const schema=await realProjectDatabase.getSchemaName(scope);
+    // PostgreSQL CREATE TYPE does not accept bind parameters in the enum list.
+    // Use the driver's literal encoder, not manual quote replacement, with
+    // standard_conforming_strings enabled by postgres.transaction.
+    const escaped=cleaned.map(value=>escapeLiteral(value)).join(', ');
+    await postgres.transaction(async client=>{
+      await client.query("SET LOCAL statement_timeout = '10000ms'");
+      await client.query("SET LOCAL lock_timeout = '3000ms'");
+      const statement:QueryConfig & {queryMode:'extended'}={text:`CREATE TYPE ${quote(schema)}.${quote(name)} AS ENUM (${escaped})`,queryMode:'extended',values:[]};
+      await client.query(statement);
+    });
     return { name, values: cleaned };
   }
 
@@ -466,7 +474,7 @@ export class DatabasePhase2Engine {
     compareNamed('indexes',(item)=>String(item.name),(item)=>({tableName:item.tableName,columns:item.columns,type:item.type,isUnique:Boolean(item.isUnique)}),(item)=>`CREATE ${item.isUnique?'UNIQUE ':''}INDEX ${quote(item.name)} ON ${quote(item.tableName)} USING ${String(item.type||'btree').toUpperCase()} (${(item.columns||[]).map((column:string)=>quote(column)).join(', ')});`);
     compareNamed('views',(item)=>String(item.name),(item)=>({definition:String(item.definition||'').trim()}),(item)=>`CREATE VIEW ${quote(item.name)} AS ${String(item.definition||'').trim()};`);
     compareNamed('materializedViews',(item)=>String(item.name),(item)=>({definition:String(item.definition||'').trim(),populated:Boolean(item.populated)}),(item)=>`CREATE MATERIALIZED VIEW ${quote(item.name)} AS ${String(item.definition||'').trim()} ${item.populated?'WITH DATA':'WITH NO DATA'};`);
-    compareNamed('enums',(item)=>String(item.name),(item)=>({values:item.values||[]}),(item)=>`CREATE TYPE ${quote(item.name)} AS ENUM (${(item.values||[]).map((value:string)=>`'${String(value).replaceAll("'","''")}'`).join(', ')});`);
+    compareNamed('enums',(item)=>String(item.name),(item)=>({values:item.values||[]}),(item)=>`CREATE TYPE ${quote(item.name)} AS ENUM (${(item.values||[]).map((value:string)=>escapeLiteral(String(value))).join(', ')});`);
     compareNamed('sequences',(item)=>String(item.name),(item)=>({startValue:Number(item.startValue||1),increment:Number(item.increment||1),cycle:Boolean(item.cycle)}),(item)=>`CREATE SEQUENCE ${quote(item.name)} START WITH ${Number(item.startValue||1)} INCREMENT BY ${Number(item.increment||1)} ${item.cycle?'CYCLE':'NO CYCLE'};`);
 
     const relIdentity=(item:any)=>String(item.id||`${item.fromTable}.${item.fromColumn}->${item.toTable}.${item.toColumn}`);

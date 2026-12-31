@@ -334,6 +334,10 @@ export const config = {
       secureSecret('BACKUP_ENCRYPTION_KEY', process.env.BACKUP_ENCRYPTION_KEY);
       if (config.backup.pitrEnabled && config.backup.pitrProvider !== 'neon') throw new Error('[BRISABASE CONFIGURATION ERROR] PITR_PROVIDER must be neon when PITR_ENABLED=true in this release.');
       if ([process.env.JWT_SECRET, process.env.AUTH_ENCRYPTION_KEY, process.env.ADMIN_BOOTSTRAP_TOKEN, process.env.FUNCTIONS_EXECUTOR_TOKEN].includes(process.env.BACKUP_ENCRYPTION_KEY)) throw new Error('[BRISABASE CONFIGURATION ERROR] BACKUP_ENCRYPTION_KEY must be distinct from authentication/executor secrets.');
+      if (process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS) {
+        secureSecret('BACKUP_ENCRYPTION_KEY_PREVIOUS', process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS);
+        if ([process.env.BACKUP_ENCRYPTION_KEY, process.env.JWT_SECRET, process.env.JWT_SECRET_PREVIOUS, process.env.AUTH_ENCRYPTION_KEY, process.env.AUTH_ENCRYPTION_KEY_PREVIOUS, process.env.ADMIN_BOOTSTRAP_TOKEN, process.env.FUNCTIONS_EXECUTOR_TOKEN, process.env.BRISABASE_OPERATIONS_TOKEN, process.env.BRISABASE_PITR_OPERATOR_TOKEN].includes(process.env.BACKUP_ENCRYPTION_KEY_PREVIOUS)) throw new Error('[BRISABASE CONFIGURATION ERROR] BACKUP_ENCRYPTION_KEY_PREVIOUS must be distinct from current and other platform secrets.');
+      }
     }
     if (config.infrastructure.productionTier === 'ha' && config.deploymentMode !== 'managed') throw new Error('[BRISABASE CONFIGURATION ERROR] BRISABASE_PRODUCTION_TIER=ha requires BRISABASE_DEPLOYMENT_MODE=managed; the bundled self-hosted Compose is intentionally single-host.');
         if (config.infrastructure.previewEnabled) throw new Error('[BRISABASE CONFIGURATION ERROR] INFRASTRUCTURE_PREVIEW_ENABLED=true is forbidden in production because the embedded infrastructure engine is a simulator.');

@@ -16,6 +16,7 @@ function destructiveMigration(sql: string): boolean {
 export class PostgresRuntime {
   private pool: Pool | null = null;
   private initialized = false;
+  private isolatedEditorConnections = 0;
 
   private requirePool(): Pool {
     if (!this.pool) throw new Error('[BRISABASE DATABASE ERROR] PostgreSQL has not been initialized.');
@@ -67,6 +68,7 @@ export class PostgresRuntime {
     let discard = false;
     try {
       await client.query('BEGIN');
+      await client.query('SET LOCAL standard_conforming_strings = on');
       const result = await callback(client);
       await client.query('COMMIT');
       return result;
@@ -77,6 +79,94 @@ export class PostgresRuntime {
     } finally {
       // A broken transaction must never return an uncertain connection to the pool.
       client.release(discard);
+    }
+  }
+
+  /** Dedicated credentials are provisioned by an operator, never by the API.
+   * When configured, missing or unsafe credentials fail closed. No owner fallback.
+   */
+  public sqlEditorIsolationEnabled():boolean {
+    return process.env.BRISABASE_SQL_EDITOR_ISOLATION==='true';
+  }
+
+  private editorConnectionString(schema:string):{url:string;role:string}{
+    if(!/^bb_[a-f0-9]{24}$/.test(schema))throw new Error('Invalid restricted SQL editor scope.');
+    const role='bb_sql_'+schema.slice(3);
+    let value:unknown;
+    try{
+      const entries=JSON.parse(process.env.BRISABASE_SQL_EDITOR_CONNECTIONS||'{}');
+      if(!entries||typeof entries!=='object'||Array.isArray(entries)||!Object.hasOwn(entries,schema))throw new Error();
+      value=entries[schema];
+      if(typeof value!=='string'||value.length>4096)throw new Error();
+      const target=new URL(value), runtime=new URL(config.databaseUrl);
+      if(!['postgres:','postgresql:'].includes(target.protocol)||target.host!==runtime.host||target.pathname!==runtime.pathname||target.hash||decodeURIComponent(target.username)!==role||!target.password||target.search)throw new Error();
+      // TLS is inherited from the runtime configuration, never downgraded by a tenant URL.
+      if(decodeURIComponent(runtime.username)===role)throw new Error();
+      return {url:value,role};
+    }catch{throw new Error('Restricted SQL editor credentials are missing or invalid for this environment.');}
+  }
+
+  /** PostgreSQL itself verifies the dedicated login's privileges before any user SQL.
+   * The role cannot create objects, change identities or use another tenant namespace.
+   * Provisioners must also review trusted schema definitions and dependencies.
+   */
+  private async verifyEditorRole(client:PoolClient,schema:string,role:string):Promise<void>{
+    const check=await client.query<{safe:boolean}>(`
+      SELECT current_user=$2 AND session_user=$2 AND r.rolcanlogin
+        AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+        AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+        AND NOT pg_catalog.has_database_privilege(current_user,current_database(),'CREATE')
+        AND NOT pg_catalog.has_database_privilege(current_user,current_database(),'TEMP')
+        AND NOT pg_catalog.pg_has_role(current_user,d.datdba,'MEMBER')
+        AND pg_catalog.has_schema_privilege(current_user,$1,'USAGE')
+        AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace n
+          WHERE pg_catalog.has_schema_privilege(current_user,n.oid,'CREATE')
+            OR (n.nspname<>$1 AND n.nspname NOT IN ('pg_catalog','information_schema')
+              AND pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE')))
+        AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+          WHERE n.nspname=$1 AND (c.relowner=r.oid OR c.relkind='f'
+            OR (c.relkind='v' AND NOT COALESCE('security_invoker=true'=ANY(c.reloptions),false))))
+        AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+          WHERE n.nspname=$1 AND (p.prosecdef OR p.proowner=r.oid))
+        AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+          WHERE n.nspname=$1 AND p.prosecdef)
+        AS safe
+      FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+      WHERE r.rolname=current_user`,[schema,role]);
+    if(check.rows[0]?.safe!==true)throw new Error('Restricted SQL editor role failed the least-privilege checks.');
+  }
+
+  /** A separate authenticated connection, not SET ROLE on the shared runtime pool.
+   * Bounded disposable pools ensure that connection state cannot cross projects.
+   */
+  public async sqlEditorTransaction<T>(schema:string,isolated:boolean,callback:(client:PoolClient)=>Promise<T>):Promise<T>{
+    if(!isolated){
+      if(this.sqlEditorIsolationEnabled())throw new Error('Restricted SQL editor mode cannot fall back to the runtime role.');
+      return this.transaction(callback);
+    }
+    const {url,role}=this.editorConnectionString(schema);
+    if(this.isolatedEditorConnections>=8)throw new Error('Restricted SQL editor connection limit reached.');
+    this.isolatedEditorConnections++;
+    let pool:Pool|undefined,client:PoolClient|undefined;
+    try{
+      try{
+        pool=new Pool({connectionString:url,ssl:pgSslOptionsFromEnv(config.databaseUrl),max:1,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
+        client=await pool.connect();
+      }catch{throw new Error('Restricted SQL editor connection unavailable.');}
+      await client.query('BEGIN');
+      await client.query('SET LOCAL standard_conforming_strings = on');
+      await client.query("SET LOCAL statement_timeout = '5000ms'");
+      await this.verifyEditorRole(client,schema,role);
+      const result=await callback(client);
+      await client.query('COMMIT');
+      return result;
+    }catch(error){
+      if(client)await client.query('ROLLBACK').catch(()=>undefined);
+      throw error;
+    }finally{
+      try{if(client)client.release(true);if(pool)await pool.end();}
+      finally{this.isolatedEditorConnections--;}
     }
   }
 

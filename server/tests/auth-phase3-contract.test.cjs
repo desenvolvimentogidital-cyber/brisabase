@@ -3,7 +3,7 @@ console.log('AUTH PHASE 3 CONTRACT');
 const route=read('server/routes/realAuth.ts');
 assert.match(route,/findRefreshTokenAny/);assert.match(route,/revokeRefreshFamily/);assert.match(route,/auth\.refresh_reuse_detected/);console.log('✓ refresh-token replay revokes the token family');
 assert.match(route,/ACCOUNT_LINK_REQUIRED/);assert.match(route,/oauth\/:provider\/link/);assert.match(route,/linkSessionId/);console.log('✓ OAuth account linking is explicit and bound to an active authenticated session');
-assert.match(route,/deletePendingMfaFactors/);assert.match(route,/deleteOtherMfaFactors/);assert.match(route,/revokeUserSessionsExcept\(auth\.user\.id,auth\.payload\.session_id\)/);console.log('✓ MFA replacement and password changes preserve the current session safely');
+assert.match(route,/beginMfaEnrollment/);assert.match(route,/completeMfaEnrollment/);assert.match(route,/disableVerifiedMfa/);assert.match(route,/revokeUserSessionsExcept\(auth\.user\.id,auth\.payload\.session_id\)/);const mfaRepo=read('server/auth/realAuthRepository.ts');assert.ok(mfaRepo.includes("status='active' FOR UPDATE")&&mfaRepo.includes('secret_encrypted=$5 AND verified_at IS NULL')&&mfaRepo.includes('verified_at IS NOT NULL FOR UPDATE'));console.log('✓ Transactional MFA enrollment, replacement refusal and scoped disable');
 assert.match(route,/passwordlessResult/);assert.doesNotMatch(route,/issue\([^\n]*settings\.require_mfa/);console.log('✓ passwordless login cannot falsely assert MFA');
 const webauthn=read('server/auth/webauthn.ts');for(const token of ['data.challenge!==challenge','expectedOrigins().includes(data.origin)','timingSafeEqual(authData.subarray(0,32),expected)','flags&0x04','crypto.verify','counter<=stored.signCount'])assert.ok(webauthn.includes(token),`missing WebAuthn control: ${token}`);console.log('✓ passkeys verify challenge, origin, RP, UV, signature and counter');
 const callback=route.split('\n').find(line=>line.startsWith("realAuthRouter.get('/api/auth/oauth/:provider/callback'"));
@@ -19,3 +19,34 @@ console.log('✓ OAuth callback rate limiting, one-time state, account scope and
 const oauth=read('server/auth/oauth.ts');for(const provider of ['google','github','microsoft','discord','apple'])assert.ok(oauth.includes(`case'${provider}'`));assert.match(oauth,/verifier\.verify/);console.log('✓ all five OAuth providers are implemented and Apple tokens are signature-checked');
 const migrationNames=fs.readdirSync(path.join(root,'server/db/migrations')).filter(f=>/^\d+_.*\.sql$/.test(f));const prefixes=migrationNames.map(f=>f.split('_')[0]);assert.equal(new Set(prefixes).size,prefixes.length,'migration prefixes must be unique');console.log('✓ migration sequence has unique numeric prefixes');
 console.log('AUTH PHASE 3 CONTRACT PASS');
+
+const adminRoute=read('server/routes/adminAuth.ts');
+const adminRepo=read('server/auth/adminAuthRepository.ts');
+assert.ok(adminRoute.includes('activeMfaAdmin(req)')&&adminRoute.includes('session.user_id!==payload.sub'));
+assert.ok(adminRoute.includes('MFA_ALREADY_ENABLED')&&adminRoute.includes('A current TOTP code is required.'));
+assert.ok(adminRepo.includes('SELECT * FROM users WHERE id=$1 FOR UPDATE'));
+assert.ok(adminRepo.includes('DELETE FROM admin_mfa_recovery_codes WHERE user_id=$1'));
+assert.ok(read('server/auth/realAuthRepository.ts').includes("status IN ('active','pending')"));
+assert.ok(read('server/auth/realAuthRepository.ts').includes('AND (($2=0 AND sign_count=0) OR $2>sign_count)'));
+console.log('✓ active admin MFA sessions, transactional recovery replacement and monotonic passkey counter contracts');
+
+assert.ok(route.includes('selectMfaEnrollmentCredential(req.headers.authorization,req.body?.mfa_ticket)'));
+const verifyEnrollment=route.split('\n').find(line=>line.startsWith("realAuthRouter.post('/api/auth/mfa/verify'"));
+assert.ok(verifyEnrollment&&verifyEnrollment.includes('parseMfaProof(req.body?.code,req.body?.recovery_code)')&&verifyEnrollment.includes("proof?.kind!=='totp'"));
+
+// Password login must create both session records only after a locked recheck of the verified MFA/password state.
+assert.ok(adminRoute.includes("issue(user,req,'password',undefined,user)")&&adminRoute.includes('parseMfaProof(supplied,undefined)'));
+const createAdminSession=adminRepo.slice(adminRepo.indexOf('public async createSession('),adminRepo.indexOf('public async findSession('));
+for(const token of ['postgres.transaction(', 'SELECT * FROM users WHERE id=$1 FOR UPDATE','current.password_hash!==verifiedPasswordState.password_hash','current.mfa_enabled!==verifiedPasswordState.mfa_enabled','current.mfa_secret_encrypted??null','INSERT INTO admin_sessions','INSERT INTO admin_refresh_tokens','UPDATE users SET last_login_at=now()'])assert.ok(createAdminSession.includes(token),'Missing admin session consistency control: '+token);
+assert.ok(!adminRoute.includes("updateUser(user.id, { last_login_at: new Date().toISOString() });")||adminRoute.includes('sso/exchange'));
+
+// MFA ticket material is resolved into a fresh scoped identity without fetching password_hash.
+const scopedMfaRead=mfaRepo.slice(mfaRepo.indexOf('public async findActiveMfaIdentity('),mfaRepo.indexOf('public async activateVerifiedIdentity('));
+assert.ok(scopedMfaRead.includes("WHERE id=$1 AND project_id=$2 AND environment_id=$3 AND status='active'"));
+assert.doesNotMatch(scopedMfaRead,/password_hash|SELECT \*/);
+assert.ok(route.includes('resolveMfaIdentity(ticket,')&&route.includes('findActiveMfaIdentity(ticket.record.userId,ticket.record.projectId,ticket.record.environmentId)'));
+const mfaSession=mfaRepo.slice(mfaRepo.indexOf('public async createVerifiedMfaSession('),mfaRepo.indexOf('public async beginMfaEnrollment('));
+for(const token of ['postgres.transaction(', 'this.lockMfaActor(', 'secret_encrypted=$5 AND verified_at IS NOT NULL FOR UPDATE','INSERT INTO auth_sessions','INSERT INTO auth_refresh_tokens','UPDATE auth_users SET last_sign_in_at=now()'])assert.ok(mfaSession.includes(token),'Missing atomic MFA session control: '+token);
+const challengeRoute=route.split('\n').find(line=>line.startsWith("realAuthRouter.post('/api/auth/mfa/challenge'"));
+for(const endpoint of [challengeRoute,verifyEnrollment]){assert.ok(endpoint);assert.ok(endpoint.includes('finishMfaActor(auth,')&&endpoint.includes('issueVerifiedMfa(auth.user,settings,factor,req,res)'));assert.ok(endpoint.indexOf('finishMfaActor(auth,')<endpoint.indexOf('issueVerifiedMfa('));assert.doesNotMatch(endpoint,/\|\|auth\.user/);}
+assert.ok(route.includes('jwtFor(result.user,result.session.id,settings'));

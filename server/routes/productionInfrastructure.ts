@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { config } from '../config';
@@ -36,11 +38,11 @@ function platformOperatorAuthorized(req:any): boolean {
   return crypto.timingSafeEqual(a,b);
 }
 
-publicStatusRouter.post('/internal/infrastructure/incidents', async(req,res)=>{
+publicStatusRouter.post('/internal/infrastructure/incidents', rateLimit(routeLimitOptions('productionInfrastructure-39', 60)), async(req,res)=>{
   if(!platformOperatorAuthorized(req)) return res.status(401).json({error:{code:'OPERATIONS_OPERATOR_UNAUTHORIZED',message:'Operations operator authentication failed.'}});
   try{return res.status(201).json(await productionInfrastructureEngine.createPlatformIncident(req.body||{}));}catch(e){return fail(res,e);}
 });
-publicStatusRouter.patch('/internal/infrastructure/incidents/:id', async(req,res)=>{
+publicStatusRouter.patch('/internal/infrastructure/incidents/:id', rateLimit(routeLimitOptions('productionInfrastructure-43', 60)), async(req,res)=>{
   if(!platformOperatorAuthorized(req)) return res.status(401).json({error:{code:'OPERATIONS_OPERATOR_UNAUTHORIZED',message:'Operations operator authentication failed.'}});
   try{return res.json(await productionInfrastructureEngine.updatePlatformIncident(req.params.id,req.body||{}));}catch(e){return fail(res,e);}
 });

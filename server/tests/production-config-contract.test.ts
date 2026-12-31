@@ -48,6 +48,10 @@ assert.match(managedRuntime.stdout, /DATABASE_SSL=true/, 'Neon sslmode=require m
 
 const selfHostedResult = validate(selfHosted);
 assert.equal(selfHostedResult.status, 0, selfHostedResult.stderr);
+assert.match(selfHostedResult.stdout, /passed \(self-hosted\)/i);
+const unsafeMode = validate(managed, { BRISABASE_DEPLOYMENT_MODE: 'DoNotLogThisMode_2026' });
+assert.notEqual(unsafeMode.status, 0);
+assert.doesNotMatch(unsafeMode.stdout + unsafeMode.stderr, /DoNotLogThisMode_2026/);
 assert.equal(runtime(selfHosted).status, 0, 'Self-hosted runtime rejected the existing Compose-compatible configuration.');
 assert.notEqual(validate(selfHosted, { S3_ACCESS_KEY: selfHosted.MINIO_ROOT_USER, S3_SECRET_KEY: selfHosted.MINIO_ROOT_PASSWORD }).status, 0, 'Bundled MinIO must reject root credentials reused by the application.');
 

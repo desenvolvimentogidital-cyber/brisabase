@@ -1,3 +1,4 @@
+import { trimHyphens, isSimpleEmail } from './security/linearInput';
 export class ValidationError extends Error {
   public code: string;
   public statusCode: number;
@@ -14,8 +15,7 @@ export function validateEmail(email: string): string {
   if (!email || typeof email !== 'string') {
     throw new ValidationError('Email é obrigatório.', 'INVALID_EMAIL');
   }
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(email.trim())) {
+  if (!isSimpleEmail(email.trim())) {
     throw new ValidationError('Formato de e-mail inválido.', 'INVALID_EMAIL');
   }
   return email.trim().toLowerCase();
@@ -33,7 +33,7 @@ export function validateProjectName(name: string): string {
 
 export function validateSlug(slug: string): string {
   if (!slug || typeof slug !== 'string') return '';
-  const cleaned = slug.toLowerCase().trim().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  const cleaned = trimHyphens(slug.toLowerCase().trim().replace(/[^a-z0-9-]+/g, '-'));
   if (cleaned.length < 2) {
     throw new ValidationError('O slug deve conter pelo menos 2 caracteres válidos (a-z, 0-9).', 'INVALID_SLUG');
   }

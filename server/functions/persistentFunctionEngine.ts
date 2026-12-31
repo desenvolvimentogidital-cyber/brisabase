@@ -1,3 +1,4 @@
+import { trimHyphens } from '../security/linearInput';
 import { createHash, randomUUID } from 'node:crypto';
 import { postgres } from '../db/postgres';
 import { controlRepository } from '../db/controlRepository';
@@ -29,7 +30,7 @@ const json = <T>(value: unknown, fallback: T): T => {
   if (typeof value === 'string') { try { return JSON.parse(value) as T; } catch { return fallback; } }
   return value as T;
 };
-const normaliseSlug = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const normaliseSlug = (value: string) => trimHyphens(value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'));
 const defaultCode = (name: string) => `export default async (req, ctx) => ({ status: 200, body: { message: "Hello from ${name}" } });`;
 
 function definition(row: any): FunctionDefinition {

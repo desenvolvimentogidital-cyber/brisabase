@@ -209,3 +209,27 @@ assert.match(deploymentDocs, /FUNCTIONS_ENABLED=false/);
 assert.match(deploymentDocs, /plan vs deployment profile/i);
 
 console.log('deployment-profile-contract.test.cjs: ok');
+
+// Cloud phase 07: only the edge may publish production host ports. The edge
+// is not a peer of PostgreSQL, Redis, object storage or the function executor.
+const productionServices = production.slice(production.indexOf('services:'), production.indexOf('\nnetworks:'));
+const sections = [...productionServices.matchAll(/^  ([a-z][a-z0-9-]*):\s*\n([\s\S]*?)(?=^  [a-z][a-z0-9-]*:\s*$|(?![\s\S]))/gm)];
+assert.ok(sections.length >= 7, 'Production services must be parsed for perimeter validation');
+for (const [, name, section] of sections) {
+  if (name !== 'reverse-proxy') assert.doesNotMatch(section, /^    ports:/m, name + ' must not publish host ports');
+  assert.doesNotMatch(section, /docker\.sock|\/var\/run\/docker|privileged:\s*true|network_mode:\s*host/, name + ' must not access the host Docker control plane');
+}
+const sectionFor = (name) => {
+  const section = sections.find(item => item[1] === name);
+  assert.ok(section, name + ' must exist');
+  return section[2];
+};
+assert.match(sectionFor('reverse-proxy'), /networks:\s*\[public-edge\]/);
+assert.match(sectionFor('brisabase'), /networks:\s*\[backend, functions-plane, public-edge\]/);
+for (const name of ['postgres','redis','minio','minio-init']) assert.match(sectionFor(name), /networks:\s*\[backend\]/);
+assert.match(sectionFor('functions-executor'), /networks:\s*\[functions-plane\]/);
+assert.match(production, /functions-plane:\s*\n\s*driver: bridge\s*\n\s*internal: true/);
+assert.match(production, /public-edge:\s*\n\s*driver: bridge/);
+const published = [...sectionFor('reverse-proxy').matchAll(/^      - "(\d+:\d+(?:\/udp)?)"$/gm)].map(item => item[1]).sort();
+assert.deepEqual(published, ['443:443','443:443/udp','80:80'].sort());
+console.log('Cloud phase 07 perimeter topology: isolated edge, restricted host ports, no host Docker socket PASS');

@@ -112,3 +112,9 @@ Named CLI targets contain endpoint URLs only and are kept in `brisabase.targets.
 ## Security claims
 
 Do not publish benchmark, compliance, penetration-test or availability claims unless the corresponding evidence exists and is reproducible. The Compliance Center and automated security gates produce technical evidence; they are not substitutes for SOC 2, ISO 27001, GDPR/LGPD legal analysis or an independent audit.
+
+## Cloud phase 07 — network perimeter
+
+The bundled production topology isolates Caddy on `public-edge`; BrisaBase is the only service joining `public-edge`, `backend` and the internal `functions-plane`. PostgreSQL, Redis and RustFS remain on `backend`; the executor remains exclusively on `functions-plane`. Only Caddy publishes TCP 80/443 and UDP 443. The deployment contract rejects host networking, privileged containers and Docker socket mounts in this topology. Homologation overrides intentionally expose the API on loopback only. This is network segmentation, not a host firewall audit or a claim of complete isolation from an application compromise.
+
+Before VPS deployment, use a provider firewall plus a host firewall compatible with Docker forwarding; allow public TCP 80/443 (UDP 443 only if HTTP/3 is required), restrict SSH to an operator-approved source/VPN, deny other ingress, and independently verify from an external test host. Do not change firewall rules remotely without a verified recovery console and rollback plan. Managed/enterprise ingress requires separate validation. Public DNS/ACME and real server rules remain operational certification items.

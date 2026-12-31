@@ -1,8 +1,10 @@
+import { rateLimit } from 'express-rate-limit';
 import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fork, ChildProcess } from 'node:child_process';
 import { transform } from 'esbuild';
+import { resolveExecutorRpcCallback } from './rpcCallback';
 
 const PORT = Number(process.env.PORT || process.env.FUNCTIONS_EXECUTOR_PORT || 3100);
 const EXECUTOR_TOKEN = process.env.FUNCTIONS_EXECUTOR_TOKEN || '';
@@ -40,21 +42,13 @@ function authorize(req: express.Request): boolean {
   return auth.startsWith('Bearer ') && Buffer.byteLength(EXECUTOR_TOKEN, 'utf8') >= 32 && equalSecret(auth.slice(7).trim(), EXECUTOR_TOKEN);
 }
 
-function validCallback(raw: string): URL {
-  const callback = new URL(raw);
-  const expected = new URL(API_ORIGIN);
-  if (callback.origin !== expected.origin || !callback.pathname.startsWith('/internal/functions/rpc/') || callback.search || callback.hash || callback.username || callback.password) {
-    throw new Error('Function RPC callback is outside the configured API origin.');
-  }
-  return callback;
-}
-
 function childPath(): string {
   return process.env.FUNCTIONS_EXECUTOR_CHILD_PATH || path.join(process.cwd(), 'dist', 'server', 'functions-executor-child.cjs');
 }
 
-async function rpc(callback: URL, capability: string, action: string, args: unknown): Promise<unknown> {
-  const response = await fetch(callback, {
+async function rpc(sessionId: string, capability: string, action: string, args: unknown): Promise<unknown> {
+  // The network destination is configuration-only; session data travels in the body.
+  const response = await fetch(new URL('/internal/functions/rpc/invoke', API_ORIGIN), {
     method: 'POST',
     redirect: 'error',
     headers: {
@@ -62,7 +56,7 @@ async function rpc(callback: URL, capability: string, action: string, args: unkn
       'X-Function-RPC-Token': capability,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ action, args }),
+    body: JSON.stringify({ sessionId, action, args }),
     signal: AbortSignal.timeout(10_000),
   });
   const payload = await response.json().catch(() => null) as any;
@@ -73,9 +67,13 @@ async function rpc(callback: URL, capability: string, action: string, args: unkn
 async function execute(body: any): Promise<ExecutorEnvelope> {
   const source = String(body?.code || '');
   if (!source || Buffer.byteLength(source, 'utf8') > MAX_SOURCE_BYTES) throw Object.assign(new Error('Function source is empty or exceeds the 256 KB limit.'), { status: 400 });
-  const timeoutMs = Math.min(Math.max(Number(body?.limits?.timeoutMs || 30_000), 1_000), 60_000);
-  const memoryMb = Math.min(Math.max(Number(body?.limits?.memoryMb || 256), 128), 1024);
-  const callback = validCallback(String(body?.rpc?.url || ''));
+  const requestedTimeout = Number(body?.limits?.timeoutMs ?? 30_000);
+  const requestedMemory = Number(body?.limits?.memoryMb ?? 256);
+  if (!Number.isSafeInteger(requestedTimeout) || requestedTimeout < 1_000 || requestedTimeout > 60_000 ||
+      !Number.isSafeInteger(requestedMemory) || requestedMemory < 128 || requestedMemory > 1024) throw Object.assign(new Error('Invalid function resource limits.'), { status: 400 });
+  const timeoutMs = requestedTimeout;
+  const memoryMb = requestedMemory;
+  const sessionId = resolveExecutorRpcCallback(body?.rpc?.url, API_ORIGIN).pathname.split('/').pop()!;
   const capability = String(body?.rpc?.token || '');
   if (Buffer.byteLength(capability, 'utf8') < 32) throw Object.assign(new Error('Function RPC capability is invalid.'), { status: 400 });
 
@@ -112,7 +110,7 @@ async function execute(body: any): Promise<ExecutorEnvelope> {
 
     child.on('message', (message: any) => {
       if (message?.type === 'rpc') {
-        void rpc(callback, capability, String(message.action || ''), message.args)
+        void rpc(sessionId, capability, String(message.action || ''), message.args)
           .then((data) => child.connected && child.send({ type: 'rpc_result', id: message.id, data }))
           .catch((error) => child.connected && child.send({ type: 'rpc_result', id: message.id, error: error instanceof Error ? error.message : String(error) }));
         return;
@@ -153,7 +151,7 @@ app.get('/healthz', (_req, res) => {
   res.json({ status: 'ok', service: 'brisabase-functions-executor', active, maxConcurrency: MAX_CONCURRENCY });
 });
 
-app.post('/invoke', async (req, res) => {
+app.post('/invoke', rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: 'draft-8', legacyHeaders: false, message: {error:{code:'RATE_LIMIT_EXCEEDED',message:'Too many executor requests.'}} }), async (req, res) => {
   if (!authorize(req)) return res.status(401).json({ error: { code: 'EXECUTOR_UNAUTHORIZED', message: 'Executor authentication failed.' } });
   if (active >= MAX_CONCURRENCY) return res.status(429).json({ error: { code: 'EXECUTOR_BUSY', message: 'Function executor concurrency limit reached.' } });
   active += 1;

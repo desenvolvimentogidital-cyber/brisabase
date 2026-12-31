@@ -1,3 +1,5 @@
+import { rateLimit } from 'express-rate-limit';
+import { routeLimitOptions } from '../security/httpRateLimit';
 import { Response, Router } from 'express';
 import { ApiGateway, ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { ApiResource } from '../apiEngine/schemaIntrospection';
@@ -9,7 +11,7 @@ import { postgresCdc } from '../realtime/postgresCdc';
 import { logger } from '../logger';
 
 export const realRestApiRouter = Router();
-realRestApiRouter.use('/rest/v1', ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
+realRestApiRouter.use('/rest/v1', rateLimit(routeLimitOptions('realRestApi-12', 6000)), ApiGateway.corsAndHeadersMiddleware, ApiGateway.gatewayMiddleware);
 
 const RESOURCE_CACHE_TTL_MS = 1_000;
 type ResourceCacheEntry = { expiresAt: number; value: Promise<ApiResource | null> };

@@ -165,3 +165,19 @@ Keep the same project IDs, migrations, REST/GraphQL contracts and SDK. Move infr
 ## Important distinction: plan vs deployment profile
 
 Commercial tiers (Free/Pro/Team/Enterprise) are billing/entitlement concepts. Deployment profiles (Hobby/Self-Hosted/Enterprise) describe infrastructure topology. Do not infer a commercial entitlement only from the Compose file a customer runs.
+
+## Independent encrypted backup replica (Cloud phase 07)
+
+The optional `BACKUP_REPLICA_ENABLED=true` mode writes a second encrypted artifact to a separate S3-compatible endpoint, using `BACKUP_REPLICA_ENDPOINT`, `BACKUP_REPLICA_BUCKET`, `BACKUP_REPLICA_ACCESS_KEY`, `BACKUP_REPLICA_SECRET_KEY` and optional `BACKUP_REPLICA_REGION`. Provision the bucket and a narrowly scoped read/write identity in advance. Use HTTPS; only isolated integration fixtures may use HTTP. Do not reuse the primary endpoint, bucket or credentials. Configure on the application service, not the function executor. Do not commit secrets.
+
+A new backup is not recorded as completed until the replica write and byte-for-byte read-back succeed. The original backup remains compatible. Reads fall back to the replica if the primary artifact is missing or unavailable; existing artifacts must be separately copied and verified before claiming coverage. The fallback still requires the control database catalog and the original encryption key; it is not a complete disaster-recovery solution. Primary retention/deletion never deletes the replica. The operator must manage replica retention and preserve all referenced incremental bases. A failed write or catalog transaction can leave an orphan artifact; inventory and reconcile it before disposal.
+
+Different hostnames and credentials do not prove separate physical media. An independent host/media, offline key escrow, catalog recovery, backup-size bounds, a real loss-and-restore drill and measured RPO/RTO are still required for certification. No external provider or purchase is assumed. Disabling the option preserves legacy operation but does not qualify as independent backup.
+
+### Disposable independent-recovery gate
+
+The phase 07 S3 qualification additionally runs `scripts/qualify-backup-replica.sh` with explicit disposable opt-in. Three fresh RustFS containers and two fresh PostgreSQL instances use unique volumes and generated fixture credentials; source containers are stopped before recovery. The test recovers an authenticated encrypted component artifact from the replica, checks corruption/wrong key/scope mismatch, restores an actual PostgreSQL dump and verifies an object in an empty target bucket. RPO/RTO are fixture measurements only. The catalog metadata and encryption key remain available on the runner. This is a component drill, not yet the full BackupEngine API workflow or a different physical failure domain.
+
+### Backup operation coordination
+
+Cloud phase 07 adds a durable PostgreSQL claim per organization/project/environment for create, verify, restore, delete and retention. A conflicting operation fails closed; unrelated scopes can proceed. The claim is released only by its owner token, including on ordinary exceptions. A crash or uncertain database response may intentionally leave a claim; no TTL or automatic takeover is allowed because a prior worker might still be mutating data. An operator must stop/fence the prior worker, check active restore processes and PostgreSQL/Storage consistency, preserve audit evidence, then reconcile the specific claim in a controlled maintenance window. Do not delete all claims or clear an active claim. This coordinates backup operations, not normal application writes, nor external PITR operators. All API replicas must use the same migrated version before relying on the control.

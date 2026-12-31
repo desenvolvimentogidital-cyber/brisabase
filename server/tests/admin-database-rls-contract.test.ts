@@ -75,10 +75,10 @@ assert.match(restRouter, /securityEngine\.evaluate\(ApiGateway\.toSecurityContex
 
 // Database control-plane routes must stay behind both authentication and tenant
 // authorization. Data-plane credentials must not be able to reach them.
-const authIndex = server.indexOf('app.use(authMiddleware);');
+const authIndex = server.indexOf("app.use(rateLimit(routeLimitOptions('control-plane-entry', 6000)), authMiddleware);");
 const controlPlaneIndex = server.indexOf('app.use(controlPlaneAuthorizationMiddleware);');
 const databaseIndex = server.indexOf('app.use(config.testMode ? databaseRouter : realDatabaseRouter);');
-assert.ok(authIndex >= 0 && controlPlaneIndex > authIndex && databaseIndex > controlPlaneIndex, 'Database management routes must remain behind authMiddleware and controlPlaneAuthorizationMiddleware.');
+assert.ok(authIndex >= 0 && controlPlaneIndex > authIndex && databaseIndex > controlPlaneIndex, 'Database management routes must remain behind the rate limiter, authMiddleware and controlPlaneAuthorizationMiddleware, in that order.');
 assert.match(authMiddleware, /if \(req\.authKind !== 'admin' \|\| !req\.user\)/, 'Control-plane authorization must require an admin credential.');
 assert.match(
   authMiddleware,
@@ -90,3 +90,37 @@ console.log('  ✅ PASS: Database Editor bypass is scoped to authorized admin se
 console.log('  ✅ PASS: Database write tools remain restricted to owner/admin.');
 console.log('  ✅ PASS: Public REST data plane remains protected by RLS.');
 console.log('  ✅ PASS: Database management remains behind control-plane authorization.');
+const viewSource=readFileSync(path.join(root,'server/db/databasePhase2.ts'),'utf8');
+for(const name of ['createView','createMaterializedView','refreshMaterializedView']){
+  const start=viewSource.indexOf('public async '+name+'(');
+  const end=viewSource.indexOf('\n  public async ',start+1);
+  const method=viewSource.slice(start,end<0?undefined:end);
+  assert.ok(start>=0&&method.includes('await realProjectDatabase.bindScope(client,schema);'),name+' must bind tenant scope before executing the view statement.');
+}
+
+const sqlSource=readFileSync(path.join(root,'server/db/realProjectDatabase.ts'),'utf8');
+const sqlScope=sqlSource.slice(sqlSource.indexOf('private async bindSqlEditorScope('),sqlSource.indexOf('public async executeSql('));
+for(const token of ['pg_catalog.pg_my_temp_schema()','pg_catalog.pg_type','unsafe!==false',"pg_catalog.set_config('search_path',$1,true)",'await this.bindScope(client,schema)'])assert.ok(sqlScope.includes(token),'Missing scoped editor isolation check: '+token);
+for(const method of ['executeSql','explainSql']){
+  const start=sqlSource.indexOf('public async '+method+'(');
+  const end=sqlSource.indexOf('\n  public async ',start+1);
+  const body=sqlSource.slice(start,end<0?undefined:end);
+  assert.ok(body.includes('await this.bindSqlEditorScope(client,schema)')&&body.includes('singleStatementQuery('),'SQL editor must bind a clean tenant scope before extended-protocol execution: '+method);
+}
+
+const pgRuntime=readFileSync(path.join(root,'server/db/postgres.ts'),'utf8');
+for(const token of ['BRISABASE_SQL_EDITOR_ISOLATION','BRISABASE_SQL_EDITOR_CONNECTIONS','current_user=$2 AND session_user=$2','m.member=r.oid','r.rolbypassrls','verifyEditorRole(client,schema,role)','Restricted SQL editor mode cannot fall back','client.release(true)'])assert.ok(pgRuntime.includes(token),'Missing dedicated SQL editor boundary: '+token);
+for(const method of ['executeSql','explainSql']){
+  const start=sqlSource.indexOf('public async '+method+'(');
+  const end=sqlSource.indexOf('\n  public async ',start+1);
+  assert.ok(sqlSource.slice(start,end).includes('postgres.sqlEditorTransaction(schema,isolated,'),method+' must use the configured isolated transaction.');
+}
+
+for(const method of ['executeSql','explainSql']){
+  const start=sqlSource.indexOf('public async '+method+'(');
+  const end=sqlSource.indexOf('\n  public async ',start+1);
+  const body=sqlSource.slice(start,end);
+  assert.ok(body.includes('compileScopedEditorSql(sql)')&&body.includes('prepared.text')&&!body.includes('prepared.sql'),'Raw editor must only execute reconstructed statements: '+method);
+}
+const scopedCompiler=readFileSync(path.join(root,'server/db/scopedSql.ts'),'utf8');
+for(const token of ['EDITOR_KEYWORDS.get(','EDITOR_OPERATORS.get(','escapeIdentifier(name','escapeLiteral(value)','EDITOR_BOUND_COMPARISONS.has(previous)','prepareScopedSql(validation.join('])assert.ok(scopedCompiler.includes(token),'Missing compiler boundary: '+token);
