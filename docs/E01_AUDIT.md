@@ -266,3 +266,83 @@ Inspeção estática no SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`. 88 IDs a
 | 24-08 | Parcial — externo adiado | server/platform/advancedPlatformEngine.ts:221–224: latency_ms persistida e agregada; escopo FUTURO, sem chamadas; comprovar bloqueio independente. |
 
 Próximo lote: completar itens restantes, especialmente SDK/Android, migração, segurança, recuperação, infraestrutura, billing e lacunas de módulos anteriores. Regressão e perfil independente continuam pendentes. E02 permanece bloqueada.
+
+## Lote E01-D — recuperação, segurança, ferramentas, infraestrutura e billing (31/12/2026)
+
+Inspeção estática no SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`: 71 IDs adicionais, acumulado 259/411, restantes 152. Nenhum item homologado individualmente. Evidências históricas de F09 não foram reexecutadas. Rotas montadas conforme server.ts:107,112–113,134–135,174,177,181,183,191–200. Docker Compose de produção contém componentes locais, mas não MTA local; Compose local contém Mailpit (porta/entrega local a testar). Perfil Enterprise externo é opcional. Não executar provisionamento, SSO externo, SIEM, Paddle, restore real ou alterações de infraestrutura. O manifesto foi recalculado para os arquivos documentais modificados; validação completa por CI continua pendente.
+
+| ID | Estado preliminar | Evidência e lacuna |
+|---|---|---|
+| 01-13 | Parcial — estático | server/db/realProjectDatabase.ts:111–112 e server/db/migrations/030_cloud_auth_provider_rls.sql:3–5: ENABLE/FORCE RLS e política nativa; comprovar negativos por projeto e ambiente. |
+| 03-18 | Parcial — estático | server/routes/enterprise.ts:19–22,41 e server/enterprise/enterpriseEngine.ts:29–31,53–54: conexões SSO e fluxo start/finish; IdP real e integração independente pendentes. |
+| 04-02 | Parcial — estático | server/storage/s3StorageAdapter.ts:14–18,83–97: adaptador compatível e streaming; gate S3 F09 histórico, não retestado. |
+| 04-09 | Parcial — estático | server/apiEngine/apiGateway.ts:81–82: CORS no gateway; cobertura específica de Storage e configurações por bucket pendentes. |
+| 05-06 | Parcial — estático | server/realtime/authorization.ts:191–197,241–248: autenticação exigida em canais/broadcast/presence; política fina de canais privados e negativos pendentes. |
+| 05-08 | Parcial — estático | developer/sdk/client.ts:416–437,466: reconexão com backoff e subscription; testar perda de rede e replay. |
+| 08-04 | Parcial — estático | server/routes/apiKeys.ts:9–55 e server/apiEngine/apiGateway.ts:132: emissão/revogação e resolução de principal; testes pendentes. |
+| 08-05 | Parcial — estático | server/apiEngine/apiGateway.ts:176–208: JWT e validações de escopo; executar negativos e revogação. |
+| 08-06 | Parcial — estático | server/routes/realRestApi.ts:141–149: SafeQueryBuilder, limit/offset/filtros; limites/isolamento e testes pendentes. |
+| 08-08 | Parcial — estático | server/routes/developer.ts:112: endpoint OpenAPI; testar schema e contrato de geração. |
+| 12-02 | Parcial — estático | server/storage/realStorageEngine.ts:410: Sharp rotate/resize crop/position; testar orientação e limites. |
+| 12-04 | Parcial — estático | server/storage/realStorageEngine.ts:410: qualidade 1–100 em conversão; medir compressão e memória. |
+| 25-01 | Parcial — estático | developer/sdk/package.json:2–3,12–17 e developer/sdk/client.ts:171,399–466: pacote @brisabase/js 1.0.1-beta.1 e cliente; build e contrato ainda pendentes. |
+| 25-02 | Parcial — estático | developer/cli/brisabase.mjs:130,150–198: init e migrations; CLI candidato, não publicado; validar build/contrato. |
+| 25-03 | Parcial — estático | server/routes/developer.ts:124: geração TypeScript exposta; validar arquivo gerado e compilação. |
+| 25-04 | Parcial — estático | server/routes/developer.ts:112: OpenAPI; validar consistência com rotas reais. |
+| 25-05 | Parcial — estático | developer/cli/brisabase.mjs:150–198: leitura/aplicação de migrações; testar em banco descartável. |
+| 25-06 | Parcial — estático | developer/cli/brisabase.mjs:130,198: comandos init/migration; teste de CLI pendente. |
+| 25-07 | Parcial — estático | docker-compose.local.yml:4–100,114–146,217–221: Postgres, Redis, RustFS, Mailpit, executor e app; testar stack local sem externos. |
+| 26-01 | Parcial — estático | server/routes/realDatabase.ts:91–92 e server/db/databasePhase2.ts:373: import CSV/JSON; central de migração e validação pendentes. |
+| 26-02 | Parcial — estático | server/routes/realDatabase.ts:91 e server/db/databasePhase2.ts:365: export CSV/JSON; validar fidelidade/escopo. |
+| 26-03 | Parcial — estático | server/backup/backupEngine.ts:173–207,528–530: pg_dump/restore de schema próprio; importador PostgreSQL genérico e dry-run E08 não comprovados. |
+| 27-01 | Parcial — estático | server/apiEngine/apiGateway.ts:186–199: validações JWT projeto/ambiente/organização; escopo fim a fim e negativos pendentes. |
+| 27-02 | Parcial — estático | server/routes/realSecurity.ts:9–14 e server/db/realProjectDatabase.ts:111–112: CRUD/simulação de políticas e RLS nativa; verificar integração e negativos. |
+| 27-03 | Parcial — estático | server/routes/enterprise.ts:31–33 e server/enterprise/enterpriseEngine.ts:43–46: roles personalizados e autorização por permissão; testes em todos recursos pendentes. |
+| 27-04 | Parcial — estático | server/platform/advancedPlatformEngine.ts:219 usa encryptSecret em configuração de IA; cobertura de todos segredos/rotação pendente. |
+| 27-05 | Parcial — estático | server/routes/apiKeys.ts:14,39–55 e server/routes/webhooks.ts:16: emissão/revogação e rotação de segredo webhook; rotação de todas chaves pendente. |
+| 27-07 | Parcial — estático | server/apiEngine/apiGateway.ts:81–82 e server.ts:105: CORS e middleware de segurança; proteção CSRF por rota e testes pendentes. |
+| 27-08 | Parcial — estático | server/webhooks/webhookEngine.ts:79,212 e server/tests/advanced-platform-phase7-contract.test.cjs:16–19: validação destino e contratos de SSRF IA; testes negativos pendentes. |
+| 27-09 | Parcial — estático | server/routes/auditLogs.ts:7–12 e server/security/securityEngine.ts:73,85,94: consulta e emissão de auditoria; persistência e escopo pendentes. |
+| 27-10 | Parcial — evidência histórica | F09 aceite PR #68: npm audit sem vulnerabilidades reportadas no SHA base; workflow .github/workflows/brisabase-ci.yml contém auditoria. Nova execução pendente. |
+| 27-11 | Parcial — evidência histórica | F09 runs CodeQL PR 53005623990 e push 53005615965 reconfirmados; zero resultados reportados no aceite histórico. Novo SHA não certificado. |
+| 27-12 | Parcial — evidência histórica | F09 aceite PR #68: SBOM 315 componentes; .github/workflows/brisabase-ci.yml gera SBOM. Novo SHA pendente. |
+| 27-13 | Parcial — estático | server/routes/enterprise.ts:26–28 e server/enterprise/enterpriseEngine.ts:37–42: IP allowlist e política de acesso; enforcement/testes pendentes. |
+| 27-14 | Parcial — externo adiado | server/routes/enterprise.ts:34–37 e server/enterprise/enterpriseEngine.ts:47–49: SIEM endpoint externo e entrega; manter integração gerenciada adiada e comprovar bloqueio. |
+| 28-01 | Parcial — estático | server/backup/backupEngine.ts:105–109,354,642: scheduler e criação de backup; teste real/restart e armazenamento externo independente pendentes. |
+| 28-02 | Parcial — estático | server/routes/backup.ts:82–87 e server/backup/backupEngine.ts:615–642: CRUD e execução de schedules; verificar persistência/concorrência. |
+| 28-03 | Parcial — estático | server/backup/encryption.ts:14–16,31–46: AES-256-GCM e scrypt; evidência histórica F09, teste novo e custódia pendentes. |
+| 28-04 | Parcial — estático | server/routes/backup.ts:94 e server/backup/backupEngine.ts:457: verificação e checksum; testar corrupção e integridade de componentes. |
+| 28-05 | Parcial — estático | server/routes/backup.ts:78–79 e server/backup/backupEngine.ts:589–598: retenção e enforcement; teste de expiração e proteção contra exclusão pendentes. |
+| 28-06 | Parcial — estático | server/routes/backup.ts:72 e server/backup/backupEngine.ts:130–136,444: listagem e persistência backup_records; testar escopo e histórico. |
+| 28-07 | Parcial — estático | server/routes/backup.ts:97 e server/backup/backupEngine.ts:488,515: preview e dryRun; testar que não escreve dados. |
+| 28-08 | Parcial — estático | server/backup/backupEngine.ts:528–530 e server/routes/backup.ts:107: restore pg_dump; histórico F09 em banco separado, reexecutar e verificar granularidade. |
+| 28-10 | Parcial — estático | server/backup/backupEngine.ts:528–530: restore de schema; seleção granular de tabelas não comprovada nesta inspeção. |
+| 28-11 | Parcial — estático | server/backup/backupEngine.ts:270–314,532–534: captura e restauração de objetos; testar versões, integridade e granularidade. |
+| 28-13 | Parcial — estático | server/backup/backupEngine.ts:513–554: operação com lock e componentes sequenciais; atomicidade global/recuperação coordenada não demonstradas. |
+| 29-01 | Parcial — estático | docker-compose.production.yml:4–122,154–175,260–287: Postgres/Redis/RustFS/executor/app/Caddy local; operação física Fase 10 não autorizada. |
+| 29-02 | Parcial — estático | docker-compose.local.yml:4–100,114–146,217–221: stack Docker local; nova execução pendente. |
+| 29-03 | Parcial — estático | docker-compose.enterprise.yml:11–29,52–74: perfil externo parametrizado; manter opcional, não contratar. |
+| 29-04 | Parcial — estático | docker-compose.enterprise.yml:52 e server/config.ts:142,258: DATABASE_URL externo suportado; perfil próprio usa Postgres local. |
+| 29-05 | Parcial — estático | docker-compose.enterprise.yml:58 e server/config.ts:159,259: REDIS_URL configurável; não provisionar serviço externo. |
+| 29-06 | Parcial — estático | docker-compose.enterprise.yml:74 e server/config.ts:247–248: S3_ENDPOINT configurável; usar RustFS local, sem contratação. |
+| 29-07 | Parcial — estático | server/routes/productionInfrastructure.ts:17–20,25: overview, instâncias, serviços e saúde; verificar métricas reais e limites. |
+| 29-08 | Parcial — estático | server/routes/health.ts:82–102: liveness, required e saúde por serviço; falhas/restart e dependências a testar. |
+| 29-10 | Parcial — estático | server/routes/productionInfrastructure.ts:50 e server.ts:113: endpoint público /status; validar conteúdo sem vazamento e falhas. |
+| 29-11 | Parcial — estático | server/routes/productionInfrastructure.ts:26–28 e server/db/migrations/021_backup_hosting_infrastructure_phase6.sql:52–69: incidentes e persistência; testar operação. |
+| 29-12 | Parcial — estático | server/routes/iac.ts:6–8 e server/iac/iacEngine.ts:13,25–27: manifest/checksum/export/diff; aplicar não comprovado e não autorizado. |
+| 29-13 | Parcial — estático | server/iac/iacEngine.ts:24–25: export Terraform; provisionamento real não comprovado, não executar. |
+| 30-01 | Parcial — estático | server/billing/localBillingEngine.ts:63–67 e server/config.ts:234: catálogo e plano Free com provider disabled; teste sem cobrança pendente. |
+| 30-02 | Parcial — estático | server/billing/localBillingEngine.ts:24–26,63–67: planos Pro/Team/Enterprise no catálogo; sem cobrança Live. |
+| 30-03 | Parcial — estático | server/routes/billing.ts:15 e server/billing/localBillingEngine.ts:145–146: refresh e consulta consumo; verificar medição, concorrência e limites. |
+| 30-05 | Parcial — estático | server/billing/localBillingEngine.ts:144 e server/db/migrations/023_billing_enterprise_iac_phase8.sql:64–75: ledger com idempotencyKey; testar contabilização e duplicatas. |
+| 30-08 | Parcial — estático | server/routes/enterprise.ts:15–18 e server/enterprise/enterpriseEngine.ts:25–28: criação/verificação domínio; DNS externo só autorizado na implantação. |
+| 30-09 | Parcial — estático | server/routes/enterprise.ts:31–33 e server/enterprise/enterpriseEngine.ts:43–46, server/db/migrations/023_billing_enterprise_iac_phase8.sql:185: roles persistidos e permissão; validar enforcement. |
+| 30-10 | Parcial — estático | server/routes/enterprise.ts:39 e server/enterprise/enterpriseEngine.ts:51, server/db/migrations/023_billing_enterprise_iac_phase8.sql:158: compliance e registros; não representa certificação legal. |
+| 30-11 | Parcial — estático | server/enterprise/enterpriseEngine.ts:30,53–54 e server/db/migrations/023_billing_enterprise_iac_phase8.sql:89: OIDC configurável; teste IdP local e fluxo real pendentes. |
+| 30-12 | Parcial — estático | server/enterprise/enterpriseEngine.ts:30: aceita saml_gateway, não comprova implementação SAML nativa; dependência/compatibilidade pendentes. |
+| 30-13 | Parcial — estático | server/routes/enterprise.ts:23–25,50–56 e server/db/migrations/023_billing_enterprise_iac_phase8.sql:113: tokens e endpoints SCIM Users/Groups; interoperabilidade e negativos pendentes. |
+| 30-14 | Parcial — externo adiado | server/routes/billing.ts:12,18 e server/billing/localBillingEngine.ts:80,189–201: Paddle webhook/checkout; provider disabled default, não ativar nem contratar. |
+| 30-15 | Parcial — externo adiado | server/routes/billing.ts:16–17,20–21 e server/billing/localBillingEngine.ts:68,107,117: assinatura/faturas; sem cobrança real, FUTURO. |
+| 30-16 | Parcial — externo adiado | server/routes/billing.ts:19 e server/billing/localBillingEngine.ts:100: portal de clientes; sem chamadas externas, FUTURO. |
+
+Próximo lote: completar lacunas específicas, inventário de licenças, recursos e egress; definir/validar perfil independente sem credenciais. E02 bloqueada.
