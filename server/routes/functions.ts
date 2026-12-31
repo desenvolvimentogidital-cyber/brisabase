@@ -54,7 +54,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     if (credential.kind==='api_key') { res.status(403).json({ error: { code: 'FUNCTION_MANAGEMENT_FORBIDDEN', message: 'Data-plane API keys cannot manage Functions.' } }); return; }
     if (credential.kind!=='bearer') { res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'An administrative session is required for Function management.' } }); return; }
     const admin = await resolveControlPlaneCredential(
-      credential.value,
+      credential.bearerToken,
       req.headers['x-project-id'] as string | undefined,
       req.headers['x-environment-id'] as string | undefined,
     );
@@ -69,7 +69,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     return;
   }
   if (credential.kind==='api_key') {
-    const key = config.testMode ? db.resolveProjectPrincipal(credential.value) : await controlRepository.resolveProjectPrincipal(credential.value);
+    const key = config.testMode ? db.resolveProjectPrincipal(credential.apiKey) : await controlRepository.resolveProjectPrincipal(credential.apiKey);
     if (!key) { res.status(401).json({ error: { code: 'INVALID_API_KEY', message: 'Invalid or revoked API key.' } }); return; }
     const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
     if (!project || !key.environment_id || !await validScope(project.organization_id, key.project_id, key.environment_id)) { res.status(401).json({ error: { code: 'INVALID_API_KEY', message: 'API key has no valid function scope.' } }); return; }
@@ -77,7 +77,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
     role = key.type === 'service' ? 'service' : key.type === 'secret' ? 'authenticated' : 'anonymous';
   } else if (credential.kind==='bearer') {
     try {
-      const token = verifyJwt(credential.value); assertAccessToken(token);
+      const token = verifyJwt(credential.bearerToken); assertAccessToken(token);
       const project = config.testMode ? db.getProjectById(token.project_id) : await controlRepository.getProject(token.project_id);
       if (!project || !await validScope(project.organization_id, token.project_id, token.environment_id)) throw new Error('JWT function scope is invalid.');
       const [session, user] = config.testMode ? [undefined, undefined] : await Promise.all([realAuthRepository.findSession(token.session_id), realAuthRepository.findUserById(token.sub)]);

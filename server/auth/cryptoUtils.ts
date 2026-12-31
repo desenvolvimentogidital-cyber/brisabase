@@ -79,7 +79,8 @@ export function matchesOAuthState(received: unknown, expected: unknown): boolean
 }
 
 /**
- * Hash token using SHA-256 for secure database lookup
+ * SHA-256 digest for opaque capabilities and deterministic lookup keys.
+ * Not a password KDF; passwords must use the dedicated password routines.
  */
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -89,6 +90,7 @@ export function hashToken(token: string): string {
  * Encrypt sensitive text (e.g. TOTP secrets, OAuth client secrets)
  */
 export function encryptSecret(plainText: string): string {
+  if (!ENCRYPTION_KEY) throw new Error('AUTH_ENCRYPTION_KEY is required to encrypt auth secrets.');
   const iv = crypto.randomBytes(12);
   const key = crypto.scryptSync(ENCRYPTION_KEY, 'salt', 32);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);

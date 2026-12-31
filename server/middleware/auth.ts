@@ -89,7 +89,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
   if(credential.kind==='invalid'){res.status(401).json({error:{code:'UNAUTHORIZED',message:'Malformed credential headers.'}});return;}
   try {
     if (credential.kind==='api_key') {
-      const key = config.testMode ? db.resolveProjectPrincipal(credential.value) : await controlRepository.resolveProjectPrincipal(credential.value);
+      const key = config.testMode ? db.resolveProjectPrincipal(credential.apiKey) : await controlRepository.resolveProjectPrincipal(credential.apiKey);
       if (!key) throw new Error('Invalid API key.');
       const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
       if (!project) throw new Error('API key project was not found.');
@@ -111,7 +111,7 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
       return;
     }
     if (credential.kind==='bearer') {
-      const rawToken = credential.value;
+      const rawToken = credential.bearerToken;
       const admin = await authenticateAdminToken(rawToken);
       if (admin) {
         req.user = { id: admin.user.id, email: admin.user.email, name: admin.user.name, role: admin.user.role };

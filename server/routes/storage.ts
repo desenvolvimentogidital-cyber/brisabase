@@ -78,7 +78,7 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
   if(credential.kind==='invalid'){sendError(res,'INVALID_CREDENTIAL_HEADERS','Malformed credential headers.',401);return;}
 
   if (credential.kind==='api_key') {
-    const authenticatedPrincipal = db.resolveProjectPrincipal(credential.value);
+    const authenticatedPrincipal = db.resolveProjectPrincipal(credential.apiKey);
     if (!authenticatedPrincipal) {
       sendError(res, 'INVALID_API_KEY', 'The API key is invalid or revoked.', 401);
       return;
@@ -95,7 +95,7 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
     role = authenticatedPrincipal.type === 'service' ? 'service' : authenticatedPrincipal.type === 'secret' ? 'authenticated' : 'anonymous';
   } else if (credential.kind==='bearer') {
     try {
-      const token = verifyJwt(credential.value); assertAccessToken(token);
+      const token = verifyJwt(credential.bearerToken); assertAccessToken(token);
       const project = db.getProjectById(token.project_id);
       if (!project || !validateContext(project.organization_id, token.project_id, token.environment_id)) throw new Error('JWT storage context is invalid.');
       organizationId = project.organization_id;

@@ -129,7 +129,7 @@ export class ApiGateway {
 
     // 1. Validate API Key if provided
     if (credential.kind==='api_key') {
-      const foundKey = config.testMode ? db.resolveProjectPrincipal(credential.value) : await controlRepository.resolveProjectPrincipal(credential.value);
+      const foundKey = config.testMode ? db.resolveProjectPrincipal(credential.apiKey) : await controlRepository.resolveProjectPrincipal(credential.apiKey);
       if (!foundKey) {
         res.status(401).json({
           error: {
@@ -175,7 +175,7 @@ export class ApiGateway {
 
     // 2. Validate JWT if provided in Bearer header (and not raw API Key)
     else if (credential.kind==='bearer') {
-      const jwtToken = credential.value;
+      const jwtToken = credential.bearerToken;
       try {
         const payload = verifyJwt(jwtToken); assertAccessToken(payload);
         if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== payload.project_id) || (req.headers['x-environment-id'] && req.headers['x-environment-id'] !== payload.environment_id)) throw new Error('JWT scope does not match the requested project or environment.');

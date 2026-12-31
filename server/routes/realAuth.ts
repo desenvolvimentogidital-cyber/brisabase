@@ -54,7 +54,7 @@ async function mfaTicketActor(token:unknown,use:MfaTicketUse):Promise<MfaActor|n
   const ticket=await readMfaTicket(token,use);
   if(!ticket)return null;
   const user=await realAuthRepository.findUserById(ticket.record.userId);
-  if(!user||user.status!=='active'||user.project_id!==ticket.record.projectId||user.environment_id!==ticket.record.environmentId)return null;
+  if(!user||user.id!==ticket.record.userId||user.status!=='active'||user.project_id!==ticket.record.projectId||user.environment_id!==ticket.record.environmentId)return null;
   if(use==='mfa_enroll'&&await realAuthRepository.getVerifiedMfaFactor(user.id))return null;
   return{user,payload:{session_id:'preauth',token_use:use},ticketKey:ticket.key};
 }

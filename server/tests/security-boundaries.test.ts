@@ -15,7 +15,7 @@ import { ApiGateway, type ApiGatewayRequest } from '../apiEngine/apiGateway';
 import { db } from '../db/database';
 import { classifyFunctionRoute } from '../functions/routePlane';
 import { redisClient } from '../redis';
-import { generateRandomToken, matchesOAuthState } from '../auth/cryptoUtils';
+import { generateRandomToken, matchesOAuthState, hashToken } from '../auth/cryptoUtils';
 import { storageGateway } from '../routes/realStorage';
 import { resolveExecutorRpcCallback } from '../functions/rpcCallback';
 import { copyRawUploadBody } from '../storage/rawUploadBody';
@@ -306,9 +306,21 @@ assert.equal(selectMfaEnrollmentCredential(undefined,'fixture-ticket'),'ticket')
 for(const [authorization,ticket] of [['Bearer abc.def.xyz','fixture-ticket'],['Bearer ','fixture-ticket'],['',undefined],['Basic fixture',undefined],[undefined,{}],[undefined,undefined]])assert.equal(selectMfaEnrollmentCredential(authorization,ticket),null);
 
 assert.deepEqual(selectRequestCredential({}),{kind:'none'});
-assert.deepEqual(selectRequestCredential({authorization:'Bearer abc.def.xyz'}),{kind:'bearer',value:'abc.def.xyz'});
+assert.deepEqual(selectRequestCredential({authorization:'Bearer abc.def.xyz'}),{kind:'bearer',bearerToken:'abc.def.xyz'});
 for(const prefix of ['bb_pub_','bb_sec_','bb_srv_']){
   const value=prefix+'fixture';
-  for(const headers of [{apikey:value},{'x-apikey':value},{authorization:'Bearer '+value},{apikey:value,authorization:'Bearer '+value}])assert.deepEqual(selectRequestCredential(headers),{kind:'api_key',value});
+  for(const headers of [{apikey:value},{'x-apikey':value},{authorization:'Bearer '+value},{apikey:value,authorization:'Bearer '+value}])assert.deepEqual(selectRequestCredential(headers),{kind:'api_key',apiKey:value});
 }
 for(const headers of [{authorization:''},{apikey:''},{apikey:'bb_pub_one','x-apikey':'bb_pub_two'},{apikey:'bb_pub_one',authorization:'Bearer abc.def.xyz'},{authorization:['Bearer a','Bearer b']}])assert.deepEqual(selectRequestCredential(headers),{kind:'invalid'});
+
+// Cryptographic purpose and credential separation regressions.
+const headerKey=selectRequestCredential({apikey:'bb_pub_fixture'});
+const jwtCredential=selectRequestCredential({authorization:'Bearer abc.def.xyz'});
+assert.equal(Object.hasOwn(headerKey,'bearerToken'),false);
+assert.equal(Object.hasOwn(jwtCredential,'apiKey'),false);
+assert.equal(hashToken('abc'),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+const jwtParts=signedAccess.split('.');
+const forgedPayload=Buffer.from(JSON.stringify({...verifyJwt(signedAccess),role:'owner'})).toString('base64url');
+assert.throws(()=>verifyJwt([jwtParts[0],forgedPayload,jwtParts[2]].join('.')),/Assinatura JWT inválida/);
+const alteredSignature=(jwtParts[2][0]==='A'?'B':'A')+jwtParts[2].slice(1);
+assert.throws(()=>verifyJwt([jwtParts[0],jwtParts[1],alteredSignature].join('.')),/Assinatura JWT inválida/);
