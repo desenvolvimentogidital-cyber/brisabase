@@ -1,5 +1,5 @@
 import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
-import { generateMfaRecoveryCodes, claimTotpLogin } from '../auth/mfa';
+import { generateMfaRecoveryCodes, claimTotpLogin, parseMfaProof } from '../auth/mfa';
 import { verifyTotpCode, generateTotpSecret, generateTotpCode } from '../auth/mfa';
 import { RealtimePermissionEngine } from '../realtime/authorization';
 import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
@@ -287,3 +287,8 @@ assert.equal(strongRecoveryCodes.rawCodes.length,10);
 assert.equal(new Set(strongRecoveryCodes.rawCodes).size,10);
 for(const code of strongRecoveryCodes.rawCodes)assert.match(code,/^[A-F0-9]{8}(?:-[A-F0-9]{8}){3}$/);
 assert.equal(strongRecoveryCodes.hashedCodes.length,10);
+
+assert.deepEqual(parseMfaProof('123456',undefined),{kind:'totp',value:'123456'});
+assert.deepEqual(parseMfaProof(undefined,'ABCD-1234'),{kind:'recovery',value:'ABCD-1234'});
+assert.deepEqual(parseMfaProof('',strongRecoveryCodes.rawCodes[0]),{kind:'recovery',value:strongRecoveryCodes.rawCodes[0]});
+for(const [code,recovery] of [[undefined,undefined],[123456,undefined],[['123456'],undefined],['123456','ABCD-1234'],[undefined,{}],[undefined,'x'.repeat(100000)]])assert.equal(parseMfaProof(code,recovery),null);

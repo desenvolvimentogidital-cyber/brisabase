@@ -48,8 +48,24 @@ function fixtureFetch(apiUrl:string, endpoint:string, init:RequestInit={}) {
   if(url.origin!==fixtureOrigin(apiUrl))throw new Error('Fixture request escaped configured origin.');
   return fetch(url,{...init,redirect:'error'});
 }
+const fixtureUserFields=['id','email','name','avatar_url','status','role','mfa_enabled','created_at','last_login_at'] as const;
+function fixtureUser(value:unknown):Record<string,unknown>{
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid fixture user.');
+  const row=value as Record<string,unknown>,result:Record<string,unknown>={};
+  if(typeof row.id!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(row.id))throw new Error('Invalid fixture identity.');
+  for(const field of fixtureUserFields){
+    const v=row[field];
+    if(v===undefined)continue;
+    if(!(v===null||(typeof v==='string'&&v.length<=2048)||(field==='mfa_enabled'&&typeof v==='boolean')))throw new Error('Invalid fixture user field.');
+    Object.defineProperty(result,field,{value:v,enumerable:true});
+  }
+  return result;
+}
+function validFixtureUser(value:unknown):boolean{
+  try{return Object.keys(value as object).every(key=>(fixtureUserFields as readonly string[]).includes(key))&&Boolean(fixtureUser(value).id);}catch{return false;}
+}
 function validCache(cache:ReleaseCache,apiUrl:string):boolean{
-  return Boolean(cache && cache.apiUrl===apiUrl && typeof cache.session?.access_token==='string' && cache.session.access_token.length<=32768 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cache.session.access_token) && cache.session.user && typeof cache.session.user==='object' && !Array.isArray(cache.session.user) && (!cache.scope || [cache.scope.organizationId,cache.scope.projectId,cache.scope.environmentId].every(v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(v))));
+  return Boolean(cache && cache.apiUrl===apiUrl && typeof cache.session?.access_token==='string' && cache.session.access_token.length<=32768 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cache.session.access_token) && validFixtureUser(cache.session.user) && (!cache.scope || [cache.scope.organizationId,cache.scope.projectId,cache.scope.environmentId].every(v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(v))));
 }
 async function readPrivateCache():Promise<ReleaseCache>{
   const fd=await open(await sessionFile(),constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
@@ -135,7 +151,7 @@ export async function ensureReleaseAdmin(apiUrl = DEFAULT_API_URL): Promise<Rele
   if (response.status !== 200 || !body?.access_token) {
     throw new Error(`Release admin login failed with HTTP ${response.status}`);
   }
-  const session:ReleaseAdminSession={access_token:body.access_token,user:body.user};
+  const session:ReleaseAdminSession={access_token:body.access_token,user:fixtureUser(body.user)};
   if(!validCache({apiUrl,session},apiUrl))throw new Error('Invalid release login response.');
   await firstReleaseOrganization(session.access_token, apiUrl);
   await writeCache({ apiUrl, session });

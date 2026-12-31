@@ -141,9 +141,10 @@ adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('admin
     if (!await rate(`login:${req.ip}:${email}`, 10, 300)) return send(res, 429, 'RATE_LIMIT_EXCEEDED', 'Too many login attempts.');
     const user = await adminAuthRepository.findUserByEmail(email);
     if (!user || !user.password_hash || !await verifyPasswordAsync(password, user.password_hash)) return send(res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
-    if (user.status === 'blocked' || user.status === 'inactive') return send(res, 403, 'ACCOUNT_BLOCKED', 'This account is disabled.');
+    if (user.status !== 'active') return send(res, 403, 'ACCOUNT_BLOCKED', 'This account is disabled.');
     if (user.mfa_enabled) {
-      const totpCode = String(req.body?.totp_code || '');
+      const totpCode = req.body?.totp_code;
+      if(totpCode!==undefined&&typeof totpCode!=='string')return send(res,400,'INVALID_MFA_CODE','MFA proof must be a string.');
       if (!totpCode) {
         return res.status(200).json({ mfa_required: true, message: 'MFA code is required.', user_id: user.id });
       }
@@ -155,7 +156,8 @@ adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('admin
       if (!mfaValid) return send(res, 401, 'INVALID_MFA_CODE', 'Invalid MFA or recovery code.');
     }
     await adminAuthRepository.updateUser(user.id, { last_login_at: new Date().toISOString() });
-    const updated = (await adminAuthRepository.findUserById(user.id))!;
+    const updated = await adminAuthRepository.findUserById(user.id);
+    if(!updated||updated.status!=='active')return send(res,403,'ACCOUNT_BLOCKED','This account is disabled.');
     const session = await issue(updated, req);
     setRefreshCookie(res, session.refresh_token);
     res.json(session);

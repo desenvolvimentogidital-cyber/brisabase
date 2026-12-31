@@ -1,3 +1,4 @@
+import { escapeIdentifier } from 'pg';
 import { postgres } from './postgres';
 import { realProjectDatabase } from './realProjectDatabase';
 import { ColumnDef, TableDef } from './projectDatabase';
@@ -26,8 +27,8 @@ const PHYSICAL_TYPE: Record<ColumnDef['type'], string> = {
 };
 
 function quote(name: string): string {
-  if (!IDENTIFIER.test(name)) throw new Error(`Invalid PostgreSQL identifier: ${name}`);
-  return `"${name}"`;
+  if (typeof name!=='string'||name.length>63||!IDENTIFIER.test(name)) throw new Error('Invalid PostgreSQL identifier.');
+  return escapeIdentifier(name);
 }
 
 function safeDefault(value?: string | null): string | null {

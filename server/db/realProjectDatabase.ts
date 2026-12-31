@@ -1,3 +1,4 @@
+import { escapeIdentifier } from 'pg';
 import crypto from 'node:crypto';
 import { postgres } from './postgres';
 import type { PoolClient } from 'pg';
@@ -17,8 +18,8 @@ const physicalType: Record<ColumnDef['type'], string> = {
 };
 
 function quote(name: string): string {
-  if (!identifier.test(name)) throw new Error(`Invalid PostgreSQL identifier: ${name}`);
-  return `"${name}"`;
+  if (typeof name!=='string'||name.length>63||!identifier.test(name)) throw new Error('Invalid PostgreSQL identifier.');
+  return escapeIdentifier(name);
 }
 
 function stableSchemaName(projectId: string, environmentId: string): string {
@@ -230,7 +231,7 @@ export class RealProjectDatabase {
     if (!identifier.test(input.name) || !input.columns?.length) throw new Error('A valid table name and at least one column are required.');
     const schema = await this.schema(scope);
     const definitions = input.columns.map((column) => {
-      if (typeof column.name !== 'string' || !identifier.test(column.name) || !Object.hasOwn(physicalType, column.type)) throw new Error(`Invalid column definition: ${column.name}`);
+      if (typeof column.name !== 'string' || !identifier.test(column.name) || typeof column.type!=='string'||!Object.hasOwn(physicalType, column.type)) throw new Error(`Invalid column definition: ${column.name}`);
       return `${quote(column.name)} ${physicalType[column.type]}${column.isNullable === false || column.isPrimaryKey ? ' NOT NULL' : ''}${safeDefault(column.defaultValue, column.type, Boolean(column.isPrimaryKey))}${column.isUnique && !column.isPrimaryKey ? ' UNIQUE' : ''}`;
     });
     const primaryKeys = input.columns.filter((column) => column.isPrimaryKey).map((column) => quote(column.name));

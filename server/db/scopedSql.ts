@@ -1,3 +1,4 @@
+import { escapeLiteral } from 'pg';
 const PROTECTED_RESOURCE = /\b(?:__brisabase_migrations|brisabase_schema_migrations|project_database_registry)\b/i;
 const SYSTEM_SCHEMA = /\b(?:pg_[A-Za-z0-9_]+|information_schema)\s*\./i;
 const SYSTEM_RELATION = /\b(?:FROM|JOIN|UPDATE|INTO|REFERENCES|DELETE\s+FROM|TABLE|TRUNCATE(?:\s+TABLE)?|ON)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?"?pg_[A-Za-z0-9_]+"?/i;
@@ -157,7 +158,7 @@ export function scopedColumnDefault(value:unknown):string|null {
       }
       decoded+=c;
     }
-    return "'"+decoded.replaceAll("'","''")+"'";
+    return escapeLiteral(decoded);
   }
   throw new Error('Unsupported column default expression. Use a literal, now(), current_timestamp, or gen_random_uuid().');
 }

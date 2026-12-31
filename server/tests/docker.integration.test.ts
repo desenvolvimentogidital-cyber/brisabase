@@ -284,10 +284,9 @@ async function run(): Promise<void> {
     const invokeAt=(target:string,command:string,...args:string[])=>run(process.execPath,['scripts/cloud-worker.mjs',command,target,...args],{timeout:90000,env:{...process.env,BRISABASE_DISPOSABLE_EXECUTOR_TEST:'true'}});
     const invoke=(command:string,...args:string[])=>invokeAt(origin.origin,command,...args);
     try{
-      assert.match(String(cliWorker.id),/^[a-f0-9-]{36}$/);
-      assert.equal(typeof cliWorker.enrollmentToken,'string');
-      assert.ok(cliWorker.enrollmentToken.length>=32 && cliWorker.enrollmentToken.length<=512);
-      writeFileSync(cliEnrollment,JSON.stringify({id:cliWorker.id,enrollmentToken:cliWorker.enrollmentToken}),{mode:0o600,flag:'wx'});
+      const workerId:unknown=cliWorker.id,enrollmentToken:unknown=cliWorker.enrollmentToken;
+      if(typeof workerId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(workerId)||typeof enrollmentToken!=='string'||!/^[A-Za-z0-9_-]{32,512}$/.test(enrollmentToken))throw new Error('Invalid worker enrollment fixture receipt.');
+      writeFileSync(cliEnrollment,JSON.stringify({id:workerId,enrollmentToken}),{mode:0o600,flag:'wx'});
       const occupied=join(dir,'occupied.json'),linked=join(dir,'linked.json'),unsafe=join(dir,'unsafe.json'),replay=join(dir,'replay.json');
       writeFileSync(occupied,'preserve me',{mode:0o600});
       symlinkSync(cliEnrollment,linked);

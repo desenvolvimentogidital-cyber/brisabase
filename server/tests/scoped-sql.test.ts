@@ -127,3 +127,7 @@ expectReject('ALTER TABLE notes DISABLE TRIGGER ALL',/trigger enforcement/i);
 expectReject('TRUNCATE TABLE notes CASCADE',/Cascading removal/i);
 expectReject('DROP TABLE notes CASCADE',/Cascading removal/i);
 assert.throws(()=>validateScopedFunctionBody('BEGIN CREATE TEMP TABLE scratch(id int); RETURN NEW; END;'),/not permitted/i);
+
+assert.equal(scopedColumnDefault("'a; DROP TABLE x; --'"),"'a; DROP TABLE x; --'");
+assert.equal(scopedColumnDefault("'a''b''c'"),"'a''b''c'");
+assert.throws(()=>scopedColumnDefault("'a' || 'b'"),/Unsupported column default/);

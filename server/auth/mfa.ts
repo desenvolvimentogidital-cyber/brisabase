@@ -132,3 +132,12 @@ export function generateMfaRecoveryCodes(count = 10): { rawCodes: string[]; hash
 
   return { rawCodes, hashedCodes };
 }
+
+export type MfaProof = {kind:'totp'|'recovery';value:string};
+export function parseMfaProof(code:unknown,recovery:unknown):MfaProof|null{
+  const hasCode=code!==undefined&&code!==null&&code!=='';
+  const hasRecovery=recovery!==undefined&&recovery!==null&&recovery!=='';
+  if(hasCode===hasRecovery)return null;
+  if(hasCode)return typeof code==='string'&&/^[0-9]{6}$/.test(code)?{kind:'totp',value:code}:null;
+  return typeof recovery==='string'&&/^(?:[A-F0-9]{4}-[A-F0-9]{4}|[A-F0-9]{8}(?:-[A-F0-9]{8}){3})$/.test(recovery)?{kind:'recovery',value:recovery}:null;
+}
