@@ -105,16 +105,15 @@ export function verifyTotpCode(secret: string, code: string): boolean {
 }
 
 /**
- * Generate 10 random MFA Recovery Codes (formatted as XXXX-XXXX)
+ * Generate 128-bit random MFA recovery codes, four groups of eight hex digits.
  */
 export function generateMfaRecoveryCodes(count = 10): { rawCodes: string[]; hashedCodes: string[] } {
   const rawCodes: string[] = [];
   const hashedCodes: string[] = [];
 
   for (let i = 0; i < count; i++) {
-    const part1 = generateRandomToken(2).toUpperCase();
-    const part2 = generateRandomToken(2).toUpperCase();
-    const code = `${part1}-${part2}`;
+    const token=generateRandomToken(16).toUpperCase();
+    const code=token.match(/.{8}/g)!.join('-');
     rawCodes.push(code);
     hashedCodes.push(hashToken(code));
   }

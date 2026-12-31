@@ -76,7 +76,9 @@ export const AdminLoginPage: React.FC = () => {
                   onChange={(e) => setTotpCode(e.target.value)}
                   required
                   className="w-full rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  placeholder="6-digit code"
+                  maxLength={35}
+                  autoComplete="one-time-code"
+                  placeholder="MFA or recovery code"
                 />
               </div>
             )}

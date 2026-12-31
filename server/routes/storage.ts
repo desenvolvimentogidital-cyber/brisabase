@@ -1,3 +1,4 @@
+import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
 import { rateLimit } from 'express-rate-limit';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
@@ -73,6 +74,7 @@ function storageGateway(req: StorageRequest, res: Response, next: NextFunction):
   };
   // Layer 1 is IP-only. Tenant headers are untrusted at this point.
   if (!applyRateLimit(`preauth:${req.ip || req.socket?.remoteAddress || 'unknown'}`)) return;
+  if (hasMalformedCredentialHeaders(req.headers)) { sendError(res,'INVALID_CREDENTIAL_HEADERS','Malformed credential headers.',401); return; }
 
   let organizationId = 'org_core_1';
   let projectId = 'proj_ecommerce_1';

@@ -1,3 +1,4 @@
+import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { db, ProjectPrincipal } from '../db/database';
@@ -109,6 +110,7 @@ export class ApiGateway {
       return;
     }
 
+    if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'INVALID_CREDENTIAL_HEADERS',message:'Malformed credential headers.'}}); return; }
     // Extract API Key from headers (apikey, x-apikey or Bearer token)
     let rawApiKey = (req.headers['apikey'] as string) || (req.headers['x-apikey'] as string);
 

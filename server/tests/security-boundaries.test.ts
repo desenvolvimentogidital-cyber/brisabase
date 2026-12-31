@@ -1,3 +1,5 @@
+import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
+import { generateMfaRecoveryCodes } from '../auth/mfa';
 import { verifyTotpCode, generateTotpSecret, generateTotpCode } from '../auth/mfa';
 import { RealtimePermissionEngine } from '../realtime/authorization';
 import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
@@ -212,6 +214,7 @@ async function main(): Promise<void> {
     (redisClient as any).increment = originalIncrement;
   }
 
+  assert.equal((await invokeDataPlane({authorization:'Basic invalid'})).statusCode,401,'Malformed explicit credentials must not fall back to anonymous.');
   const storageRateKeys: string[] = [];
   (redisClient as any).increment = async (key: string) => { storageRateKeys.push(key); return 1; };
   try {
@@ -268,3 +271,13 @@ const totpFixture=generateTotpSecret().secret;
 assert.equal(verifyTotpCode(totpFixture,'éééééé'),false);
 assert.equal(verifyTotpCode(totpFixture,'１２３４５６'),false);
 assert.equal(verifyTotpCode(totpFixture,generateTotpCode(totpFixture)),true);
+
+assert.equal(hasMalformedCredentialHeaders({}),false);
+assert.equal(hasMalformedCredentialHeaders({authorization:'Bearer abc.def.xyz'}),false);
+assert.equal(hasMalformedCredentialHeaders({apikey:'bb_pub_fixture',authorization:'Bearer abc.def.xyz'}),false);
+for(const headers of [{authorization:''},{authorization:'Basic abc'},{authorization:'Bearer '},{authorization:'Bearer abc, def'},{apikey:[]},{apikey:''},{apikey:'bb_pub_one','x-apikey':'bb_pub_two'},{apikey:'x'.repeat(65537)}]) assert.equal(hasMalformedCredentialHeaders(headers),true);
+const strongRecoveryCodes=generateMfaRecoveryCodes();
+assert.equal(strongRecoveryCodes.rawCodes.length,10);
+assert.equal(new Set(strongRecoveryCodes.rawCodes).size,10);
+for(const code of strongRecoveryCodes.rawCodes)assert.match(code,/^[A-F0-9]{8}(?:-[A-F0-9]{8}){3}$/);
+assert.equal(strongRecoveryCodes.hashedCodes.length,10);

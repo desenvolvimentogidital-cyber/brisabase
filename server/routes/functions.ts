@@ -1,3 +1,4 @@
+import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
 import { rateLimit as httpRateLimit } from 'express-rate-limit';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
@@ -52,6 +53,7 @@ async function gateway(req: FunctionRequest, res: Response, next: NextFunction):
   let role = 'anonymous';
   let sessionId: string | undefined;
   let claims: Record<string, unknown> | undefined;
+  if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'INVALID_CREDENTIAL_HEADERS',message:'Malformed credential headers.'}}); return; }
   const apiKey = rawApiKey(req);
   const authorization = req.headers.authorization;
   const routePlane = classifyFunctionRoute(req.originalUrl);

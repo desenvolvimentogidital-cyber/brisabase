@@ -1,3 +1,4 @@
+import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../db/database';
 import { verifyJwt, assertAccessToken } from '../auth/jwt';
@@ -80,8 +81,9 @@ export async function resolveControlPlaneCredential(token: string, projectId?: s
 }
 
 export async function authMiddleware(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const isPublicAuthRoute = /^\/api\/auth\/(signup|login|logout|logout-all|refresh|verify-email|resend-verification|password-reset\/request|password-reset\/confirm|magic-link|email-otp|phone-otp|anonymous|oauth|mfa\/(challenge|enroll|verify)|passkeys)/.test(req.path);
-  const isPublicAdminAuthRoute = /^\/api\/admin\/auth\/(signup|login|refresh|logout|logout-all|password-reset\/request|password-reset\/confirm|mfa\/setup|mfa\/enable|mfa\/verify|mfa\/disable|mfa\/recovery-codes)/.test(req.path);
+  const isPublicAuthRoute = /^\/api\/auth\/(?:signup|login|logout|logout-all|refresh|verify-email|resend-verification|password-reset\/(?:request|confirm)|(?:magic-link|email-otp|phone-otp)\/(?:request|verify)|anonymous(?:\/convert)?|oauth\/[^/]+(?:\/(?:callback|link))?|mfa\/(?:challenge|enroll|verify)|passkeys(?:\/(?:register|authenticate)\/(?:options|verify)|\/[^/]+)?)\/?$/i.test(req.path);
+  const isPublicAdminAuthRoute = /^\/api\/admin\/auth\/(?:signup|login|refresh|logout|logout-all|password-reset\/(?:request|confirm)|mfa\/(?:setup|enable|verify|disable|recovery-codes))\/?$/i.test(req.path);
+  if (hasMalformedCredentialHeaders(req.headers)) { res.status(401).json({error:{code:'UNAUTHORIZED',message:'Malformed credential headers.'}}); return; }
   if (isPublicAuthRoute || isPublicAdminAuthRoute) { next(); return; }
   const authorization = req.headers.authorization;
   const apiKey = (req.headers.apikey as string) || (req.headers['x-apikey'] as string);

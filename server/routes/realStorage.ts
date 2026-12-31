@@ -1,3 +1,4 @@
+import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
 import { rateLimit } from 'express-rate-limit';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import crypto from 'node:crypto';
@@ -40,6 +41,7 @@ export async function storageGateway(req: StorageRequest, res: Response, next: N
     // x-project-id must not create a fresh rate-limit bucket.
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
     if (!await storageRateLimit(`rate:storage:preauth:${storageRateHash(clientIp)}`, res)) return;
+    if (hasMalformedCredentialHeaders(req.headers)) return failure(res,401,'INVALID_CREDENTIAL_HEADERS','Malformed credential headers.');
     let context: StorageOpContext | undefined;
     if (req.path.startsWith('/api/storage') && req.headers.authorization?.startsWith('Bearer ')) {
       const admin = await resolveControlPlaneCredential(
