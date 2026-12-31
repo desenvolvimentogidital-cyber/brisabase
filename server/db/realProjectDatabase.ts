@@ -70,7 +70,7 @@ export class RealProjectDatabase {
   // registry/DDL round-trips for each REST read under concurrent load.
   private schemaNames = new Map<string, string>();
   private schemaCreationPromises = new Map<string, Promise<string>>();
-  private activeQueries = new Map<string, { backendPid: number; scopeKey: string }>();
+  private activeQueries = new Map<string, { backendPid: number; scopeKey: string; schema:string; isolated:boolean }>();
 
   /** Exposes the physical PostgreSQL schema name for a project environment. */
   public async getSchemaName(scope: Scope): Promise<string> {
@@ -419,6 +419,8 @@ export class RealProjectDatabase {
 
   public async executeSql(scope: Scope, sql: string, options: { queryId?: string; timeoutMs?: number; maxRows?: number } = {}): Promise<{ rows: any[]; rowCount: number; executionTimeMs: number; columns: string[]; queryId: string; truncated: boolean }> {
     const prepared = prepareScopedSql(sql);
+    const isolated=postgres.sqlEditorIsolationEnabled();
+    if(isolated&&prepared.kind==='ddl')throw new Error('Restricted SQL editor does not execute DDL. Use the authorized table, index or migration tools.');
     const schema = await this.schema(scope);
     const started = performance.now();
     const queryId = options.queryId && /^[A-Za-z0-9_-]{8,80}$/.test(options.queryId) ? options.queryId : `qry_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -426,13 +428,13 @@ export class RealProjectDatabase {
     const maxRows = Math.min(Math.max(Number(options.maxRows) || 1_000, 1), 5_000);
     let backendPid: number | undefined;
     try {
-      const result = await postgres.transaction(async (client) => {
+      const result = await postgres.sqlEditorTransaction(schema,isolated,async (client) => {
         const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         backendPid = Number(pid.rows[0]?.pid || 0);
         if (backendPid) {
           const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
           if(this.activeQueries.has(activeKey))throw new Error('Query ID already active in this project environment.');
-          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope)});
+          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope),schema,isolated});
         }
         if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);
@@ -462,6 +464,14 @@ export class RealProjectDatabase {
   public async cancelSql(scope: Scope, queryId: string): Promise<boolean> {
     const active = this.activeQueries.get(JSON.stringify([this.scopeKey(scope),queryId]));
     if (!active || active.scopeKey !== this.scopeKey(scope)) return false;
+    if(active.isolated){
+      // Use the same restricted login; the general runtime role cannot signal it.
+      return postgres.sqlEditorTransaction(active.schema,true,async client=>{
+        if(this.activeQueries.get(JSON.stringify([this.scopeKey(scope),queryId]))!==active)return false;
+        const result=await client.query<{cancelled:boolean}>('SELECT pg_catalog.pg_cancel_backend($1) AS cancelled',[active.backendPid]);
+        return result.rows[0]?.cancelled===true;
+      });
+    }
     const rows = await postgres.query<{ cancelled: boolean }>('SELECT pg_cancel_backend($1) AS cancelled', [active.backendPid]);
     return rows[0]?.cancelled === true;
   }
@@ -469,19 +479,20 @@ export class RealProjectDatabase {
   public async explainSql(scope: Scope, sql: string, analyze = false, options: { queryId?: string; timeoutMs?: number } = {}): Promise<{ queryId: string; executionTimeMs: number; analyze: boolean; plan: unknown }> {
     const prepared = prepareScopedSql(sql);
     if (!prepared.readOnly) throw new Error('EXPLAIN is limited to read-only SELECT/VALUES queries in the scoped editor.');
+    const isolated=postgres.sqlEditorIsolationEnabled();
     const schema = await this.schema(scope);
     const queryId = options.queryId && /^[A-Za-z0-9_-]{8,80}$/.test(options.queryId) ? options.queryId : `qry_${crypto.randomUUID().replace(/-/g, '')}`;
     const timeoutMs = Math.min(Math.max(Number(options.timeoutMs) || 10_000, 500), 30_000);
     const started = performance.now();
     let backendPid: number | undefined;
     try {
-      const result = await postgres.transaction(async (client) => {
+      const result = await postgres.sqlEditorTransaction(schema,isolated,async (client) => {
         const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         backendPid = Number(pid.rows[0]?.pid || 0);
         if (backendPid) {
           const activeKey=JSON.stringify([this.scopeKey(scope),queryId]);
           if(this.activeQueries.has(activeKey))throw new Error('Query ID already active in this project environment.');
-          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope)});
+          this.activeQueries.set(activeKey,{backendPid,scopeKey:this.scopeKey(scope),schema,isolated});
         }
         await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SELECT set_config('statement_timeout',$1,true)",[String(Math.floor(timeoutMs))+'ms']);

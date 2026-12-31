@@ -107,3 +107,11 @@ for(const method of ['executeSql','explainSql']){
   const body=sqlSource.slice(start,end<0?undefined:end);
   assert.ok(body.includes('await this.bindSqlEditorScope(client,schema)')&&body.includes('singleStatementQuery('),'SQL editor must bind a clean tenant scope before extended-protocol execution: '+method);
 }
+
+const pgRuntime=readFileSync(path.join(root,'server/db/postgres.ts'),'utf8');
+for(const token of ['BRISABASE_SQL_EDITOR_ISOLATION','BRISABASE_SQL_EDITOR_CONNECTIONS','current_user=$2 AND session_user=$2','m.member=r.oid','r.rolbypassrls','verifyEditorRole(client,schema,role)','Restricted SQL editor mode cannot fall back','client.release(true)'])assert.ok(pgRuntime.includes(token),'Missing dedicated SQL editor boundary: '+token);
+for(const method of ['executeSql','explainSql']){
+  const start=sqlSource.indexOf('public async '+method+'(');
+  const end=sqlSource.indexOf('\n  public async ',start+1);
+  assert.ok(sqlSource.slice(start,end).includes('postgres.sqlEditorTransaction(schema,isolated,'),method+' must use the configured isolated transaction.');
+}

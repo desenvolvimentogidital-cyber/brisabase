@@ -96,4 +96,5 @@ assert.ok(releaseSetup.includes("process.env.BRISABASE_E2E_SESSION_KEY=randomByt
 assert.ok(releaseSetup.includes('delete process.env.BRISABASE_E2E_SESSION_KEY'));
 const rawSql=read('server/db/realProjectDatabase.ts');
 assert.ok(rawSql.includes("queryMode:'extended'")&&rawSql.includes('client.query(singleStatementQuery(executable,'));
-assert.ok(rawSql.includes('SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp'));
+assert.ok(rawSql.includes("pg_catalog.set_config('search_path',$1,true)")&&rawSql.includes("quote(schema)+', pg_catalog, pg_temp'"));
+assert.ok(rawSql.includes('postgres.sqlEditorTransaction(schema,isolated,'));
