@@ -1,5 +1,13 @@
 # BrisaBase 1.0.1-beta.1 — Go-Live Checklist
 
+> **Atualização de continuidade — 31/12/2026.** Fase 09 homologada tecnicamente em ambiente descartável (31/12/2026), candidato `1.0.1-beta.1`, SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`, [PR #68 aberta e sem merge](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68), [aceite registrado](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68#issuecomment-8260844200). Main não promovida. Fases operacionais 10/11 adiadas; E01–E11 são o ciclo de evolução, não certificação de produção. Sem contratação, deploy, migração, tag, publicação ou merge sem autorização. Android primeiro.
+
+Checklist abaixo é histórico/operacional; não marcar produção ou billing como concluídos. A Fase 10 depende de autorização, ambiente físico, DNS/TLS/WSS, backup externo, restore, rollback, smoke, operação e legal. Fase 11 somente após aceite, piloto e Diga Aí por último.
+
+[Roadmap](EVOLUTION_ROADMAP.md) · [Matriz](FEATURE_MATRIX.md) · [Independência](SELF_HOSTED_INDEPENDENCE.md) · [Auditoria E01](E01_AUDIT.md)
+
+---
+
 Execute também `docs/PUBLIC_BETA_RUNBOOK.md` no ambiente real que receberá usuários. Gates em stack descartável comprovam o mecanismo técnico, mas não substituem DNS/TLS, credenciais, backup/restore e smoke test da implantação final.
 
 Para todas as credenciais, provedores, rotação e testes de aceitação, usar `docs/EXTERNAL_CREDENTIALS_IMPLEMENTATION.md`.

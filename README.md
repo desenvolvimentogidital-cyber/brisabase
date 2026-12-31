@@ -1,4 +1,12 @@
-# BrisaBase 1.0.1-beta.1 — candidato beta das Fases 1–8
+# BrisaBase 1.0.1-beta.1 — candidato homologado Fase 09
+
+> **Atualização de continuidade — 31/12/2026.** Fase 09 homologada tecnicamente em ambiente descartável (31/12/2026), candidato `1.0.1-beta.1`, SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`, [PR #68 aberta e sem merge](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68), [aceite registrado](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68#issuecomment-8260844200). Main não promovida. Fases operacionais 10/11 adiadas; E01–E11 são o ciclo de evolução, não certificação de produção. Sem contratação, deploy, migração, tag, publicação ou merge sem autorização. Android primeiro.
+
+Os estados e exemplos abaixo são históricos quando conflitarem com o roadmap. O SDK empacotado é JS/TS; Kotlin real está na E04; NoSQL real na E03. Recursos externos não são obrigatórios no perfil independente planejado.
+
+[Roadmap](docs/EVOLUTION_ROADMAP.md) · [Matriz](docs/FEATURE_MATRIX.md) · [Independência](docs/SELF_HOSTED_INDEPENDENCE.md) · [Auditoria E01](docs/E01_AUDIT.md)
+
+---
 
 BrisaBase é um BaaS baseado em PostgreSQL com console visual e runtime real para Database, Authentication, Storage, Realtime, Webhooks, Functions, REST, GraphQL, Backup, Hosting, infraestrutura operacional, Remote Config, Feature Flags, Experiments, Product Analytics, App Quality, Search/Vector/RAG, AI Gateway, Messaging multicanal, Billing, Enterprise e Infrastructure as Code.
 

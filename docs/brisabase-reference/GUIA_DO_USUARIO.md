@@ -1,5 +1,13 @@
 # Guia de uso do BrisaBase
 
+> **Atualização de continuidade — 31/12/2026.** Fase 09 homologada tecnicamente em ambiente descartável (31/12/2026), candidato `1.0.1-beta.1`, SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`, [PR #68 aberta e sem merge](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68), [aceite registrado](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68#issuecomment-8260844200). Main não promovida. Fases operacionais 10/11 adiadas; E01–E11 são o ciclo de evolução, não certificação de produção. Sem contratação, deploy, migração, tag, publicação ou merge sem autorização. Android primeiro.
+
+Guia existente deve ser usado apenas para funcionalidades efetivamente disponíveis. NoSQL mock não é CRUD real; SDK Android, offline e push próprio são evolução planejada. Sem produção ou credenciais externas obrigatórias.
+
+[Roadmap](../EVOLUTION_ROADMAP.md) · [Matriz](../FEATURE_MATRIX.md) · [Independência](../SELF_HOSTED_INDEPENDENCE.md) · [Auditoria E01](../E01_AUDIT.md)
+
+---
+
 Este guia é para quem administra um projeto no BrisaBase e para quem precisa garantir que cada pessoa veja somente os próprios dados. Para integrar uma aplicação web, mobile ou servidor, leia também o [guia de integração](INTEGRACAO_DE_APLICACOES.md).
 
 ## Conceitos que protegem os dados

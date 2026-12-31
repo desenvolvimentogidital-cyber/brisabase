@@ -1,5 +1,13 @@
 # Processo de release beta
 
+> **Atualização de continuidade — 31/12/2026.** Fase 09 homologada tecnicamente em ambiente descartável (31/12/2026), candidato `1.0.1-beta.1`, SHA `c36ca0c24c79d420c6beb09d5e3266fa366a662a`, [PR #68 aberta e sem merge](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68), [aceite registrado](https://github.com/desenvolvimentogidital-cyber/brisabase/pull/68#issuecomment-8260844200). Main não promovida. Fases operacionais 10/11 adiadas; E01–E11 são o ciclo de evolução, não certificação de produção. Sem contratação, deploy, migração, tag, publicação ou merge sem autorização. Android primeiro.
+
+Sem nova tag, release, npm publish ou promoção sem autorização. Cada etapa consolida um SHA, manifesto e gates pertinentes; preservar histórico e tags. A cadeia de PRs anteriores permanece aberta/não integrada conforme registro da Fase 09.
+
+[Roadmap](EVOLUTION_ROADMAP.md) · [Matriz](FEATURE_MATRIX.md) · [Independência](SELF_HOSTED_INDEPENDENCE.md) · [Auditoria E01](E01_AUDIT.md)
+
+---
+
 ## Candidato
 
 1. Integre mudanças na `main` exclusivamente por pull request e, quando a proteção estiver habilitada, sem push direto.
