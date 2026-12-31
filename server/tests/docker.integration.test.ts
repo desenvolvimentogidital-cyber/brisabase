@@ -662,6 +662,18 @@ async function run(): Promise<void> {
   assert.equal(auditView.name,'view_'+runId);
   const auditMatView=await jsonRequest('/api/database/objects/materialized-views','POST',{name:'mat_'+runId,query:`SELECT id FROM ${table} WHERE id='migration-row'`},serviceHeaders,201);
   assert.equal(auditMatView.name,'mat_'+runId);
+  const enumName='enum_'+runId;
+  const enumValues=['normal',"it's safe","back\\slash","x'); DROP TABLE proof; --",'ação','é'.repeat(31),'😀'];
+  const createdEnum=await jsonRequest('/api/database/objects/enums','POST',{name:enumName,values:enumValues},serviceHeaders,201);
+  assert.deepEqual(createdEnum.values,enumValues);
+  const enums=await expectStatus(await request('/api/database/objects/enums',{headers:controlHeaders}),200,'enum literal roundtrip');
+  assert.deepEqual(enums.find((item:any)=>item.name===enumName)?.values,enumValues);
+  for(const values of [[],['a',' a '],[''],['é'.repeat(32)],['x\u0000y'],['\uD800'],[{}],Array(1025).fill('a')]){
+    await jsonRequest('/api/database/objects/enums','POST',{name:'denied_'+enumName,values},serviceHeaders,400);
+  }
+  const tableAfterEnum=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`},serviceHeaders);
+  assert.equal(tableAfterEnum.rowCount,1,'Enum labels must never execute as SQL.');
+
   for(const endpoint of ['/api/database/objects/views','/api/database/objects/materialized-views'])await jsonRequest(endpoint,'POST',{name:'denied_'+runId,query:'SELECT * FROM public.auth_users'},serviceHeaders,400);
   await jsonRequest('/api/database/functions','POST',{name:'denied_fn_'+runId,returnType:'text',language:'sql',definition:'SELECT id FROM public.auth_users'},serviceHeaders,400);
   await jsonRequest('/api/database/migrations','POST',{name:'denied-'+runId,sqlUp:'SELECT * FROM public.auth_users'},serviceHeaders,400);

@@ -1,4 +1,4 @@
-import { escapeIdentifier } from 'pg';
+import { escapeIdentifier, escapeLiteral } from 'pg';
 import { postgres } from './postgres';
 import { realProjectDatabase } from './realProjectDatabase';
 import { ColumnDef, TableDef } from './projectDatabase';
@@ -307,12 +307,20 @@ export class DatabasePhase2Engine {
   }
 
   public async createEnum(scope: Scope, name: string, values: string[]): Promise<{ name: string; values: string[] }> {
-    if (!IDENTIFIER.test(name)) throw new Error('A valid enum name is required.');
-    const cleaned = values.map((value) => String(value).trim()).filter(Boolean);
-    if (!cleaned.length || new Set(cleaned).size !== cleaned.length || cleaned.some((value) => value.length > 120)) throw new Error('Enum values must be non-empty, unique strings up to 120 characters.');
-    const schema = await realProjectDatabase.getSchemaName(scope);
-    const escaped = cleaned.map((value) => `'${value.replaceAll("'", "''")}'`).join(', ');
-    await postgres.execute(`CREATE TYPE ${quote(schema)}.${quote(name)} AS ENUM (${escaped})`);
+    if (typeof name!=='string'||name.length>63||!IDENTIFIER.test(name)) throw new Error('A valid enum name is required.');
+    if(!Array.isArray(values)||values.length===0||values.length>1024||values.some(value=>typeof value!=='string'||value.length>1024))throw new Error('Enum values must be a bounded array of strings.');
+    const cleaned=values.map(value=>value.trim());
+    if(new Set(cleaned).size!==cleaned.length||cleaned.some(value=>!value||value.includes('\u0000')||/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)||Buffer.byteLength(value,'utf8')>63))throw new Error('Enum values must be non-empty, unique UTF-8 labels up to 63 bytes.');
+    const schema=await realProjectDatabase.getSchemaName(scope);
+    // PostgreSQL CREATE TYPE does not accept bind parameters in the enum list.
+    // Use the driver's literal encoder, not manual quote replacement, with
+    // standard_conforming_strings enabled by postgres.transaction.
+    const escaped=cleaned.map(value=>escapeLiteral(value)).join(', ');
+    await postgres.transaction(async client=>{
+      await client.query("SET LOCAL statement_timeout = '10000ms'");
+      await client.query("SET LOCAL lock_timeout = '3000ms'");
+      await client.query({text:`CREATE TYPE ${quote(schema)}.${quote(name)} AS ENUM (${escaped})`,queryMode:'extended',values:[]});
+    });
     return { name, values: cleaned };
   }
 
@@ -464,7 +472,7 @@ export class DatabasePhase2Engine {
     compareNamed('indexes',(item)=>String(item.name),(item)=>({tableName:item.tableName,columns:item.columns,type:item.type,isUnique:Boolean(item.isUnique)}),(item)=>`CREATE ${item.isUnique?'UNIQUE ':''}INDEX ${quote(item.name)} ON ${quote(item.tableName)} USING ${String(item.type||'btree').toUpperCase()} (${(item.columns||[]).map((column:string)=>quote(column)).join(', ')});`);
     compareNamed('views',(item)=>String(item.name),(item)=>({definition:String(item.definition||'').trim()}),(item)=>`CREATE VIEW ${quote(item.name)} AS ${String(item.definition||'').trim()};`);
     compareNamed('materializedViews',(item)=>String(item.name),(item)=>({definition:String(item.definition||'').trim(),populated:Boolean(item.populated)}),(item)=>`CREATE MATERIALIZED VIEW ${quote(item.name)} AS ${String(item.definition||'').trim()} ${item.populated?'WITH DATA':'WITH NO DATA'};`);
-    compareNamed('enums',(item)=>String(item.name),(item)=>({values:item.values||[]}),(item)=>`CREATE TYPE ${quote(item.name)} AS ENUM (${(item.values||[]).map((value:string)=>`'${String(value).replaceAll("'","''")}'`).join(', ')});`);
+    compareNamed('enums',(item)=>String(item.name),(item)=>({values:item.values||[]}),(item)=>`CREATE TYPE ${quote(item.name)} AS ENUM (${(item.values||[]).map((value:string)=>escapeLiteral(String(value))).join(', ')});`);
     compareNamed('sequences',(item)=>String(item.name),(item)=>({startValue:Number(item.startValue||1),increment:Number(item.increment||1),cycle:Boolean(item.cycle)}),(item)=>`CREATE SEQUENCE ${quote(item.name)} START WITH ${Number(item.startValue||1)} INCREMENT BY ${Number(item.increment||1)} ${item.cycle?'CYCLE':'NO CYCLE'};`);
 
     const relIdentity=(item:any)=>String(item.id||`${item.fromTable}.${item.fromColumn}->${item.toTable}.${item.toColumn}`);
