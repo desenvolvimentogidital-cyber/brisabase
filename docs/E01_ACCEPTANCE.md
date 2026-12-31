@@ -31,3 +31,7 @@ Depois do resultado, revisar evidências por SHA, classificação dos itens de l
 ## Resultado E01-P e diagnóstico E01-Q
 
 [Run 53035987825](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53035987825): quatro jobs verdes, incluindo 91 browser tests, 72 operações mixed, RustFS/replica/executor, carga independente 600/600 p95 688,9 ms e inventário das seis imagens. CodeQL produziu quatro resultados, cujo assert zero falhou. Não é falha de preparação; os resultados exigem triagem. E01-Q registra regras e localizações seguras no log e conserva a condição de zero resultados. Revisão de licenças e limites de egress continua aberta; aceite integral não concedido.
+
+## Resultado E01-Q e remediação E01-R
+
+[Run 53038293150](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53038293150) quatro de cinco jobs aprovados. Diagnóstico encontrou três fluxos arquivo/HTTP em teste de backup e uma corrida de leitura no inventário. E01-R elimina arquivo de prova e abre/valida/lê cada licença com mesmo descritor e limite de tamanho. Sem alteração de regras CodeQL, sem exclusão de arquivos ou redução de testes. Aguardar novo resultado antes de aceitar E01; revisão de distribuição e egress permanece aberta.

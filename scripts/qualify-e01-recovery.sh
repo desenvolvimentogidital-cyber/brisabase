@@ -17,10 +17,14 @@ wait_ready() {
 test "$(sql -tAc "SELECT count(*) FROM backup_recovery_drills")" = 0
 test "$(sql -tAc "SELECT count(*) FROM enterprise_policies WHERE key='enforce_sso'")" = 0
 docker compose exec -T brisabase sh -c 'cat > /tmp/e01-backup-persistence.cjs' < server/tests/e01-backup-persistence.test.cjs
-docker compose exec -T -e E01_DISPOSABLE_RECOVERY_TEST=true brisabase node /tmp/e01-backup-persistence.cjs before
+# Retain the non-secret proof in the parent shell across the API restart.
+# Quoted argument, never eval or a path; the Node test validates the shape.
+proof="$(docker compose exec -T -e E01_DISPOSABLE_RECOVERY_TEST=true brisabase node /tmp/e01-backup-persistence.cjs before)"
+test -n "$proof"
 docker compose restart brisabase
 wait_ready
-docker compose exec -T -e E01_DISPOSABLE_RECOVERY_TEST=true brisabase node /tmp/e01-backup-persistence.cjs after
+docker compose exec -T -e E01_DISPOSABLE_RECOVERY_TEST=true brisabase node /tmp/e01-backup-persistence.cjs after "$proof"
+unset proof
 # Explicitly synthetic precondition, supported by the existing integration-only
 # recovery guard. This row is NOT evidence that restoration has already passed.
 # Actual restore must succeed below. Never change production certification.

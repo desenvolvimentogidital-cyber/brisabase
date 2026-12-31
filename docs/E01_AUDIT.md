@@ -466,3 +466,11 @@ SHA `a5aa44de61858395f9abfb571dbd1e739f2ab8dd`, [run 53035987825](https://github
 ## E01-Q — diagnóstico de segurança
 
 Mesmo gate zero achados, mesmas queries e pin CodeQL, sem exclusão ou suppressão. Relatório acrescenta regra, nível e arquivo/linha/coluna relativos ao repositório, sem mensagens brutas/snippets/URLs. Reexecuta todos os gates no SHA novo. As quatro ocorrências ainda não foram classificadas nem corrigidas; aguardar dados concretos para correção cirúrgica. E02 não liberada. Main/F09 sem mudança, sem deploy ou publicação.
+
+## E01-Q — resultado confirmado
+
+SHA `735cce0d654792cc443cd55480ed5f04dba8e768`, [run 53038293150](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53038293150): policy 164231202250, RustFS/executor 164231708584, independent-compose 164231708628 e Docker/browser 164231708740 success; CodeQL 164231708560 failure com quatro resultados. Regressão: 91 browser, 72 operações mixed reconciliadas. Carga independente 600/600, p95 910,4 ms, p50 489 ms, 27,7 req/s, zero falhas; memória inicial 211,303 MiB, pós-carga 372,01 MiB (snapshots). Achados: js/http-to-file-access em server/tests/e01-backup-persistence.test.cjs:35; js/file-access-to-http no mesmo teste:13,18; js/file-system-race em scripts/e01-installed-license-inventory.cjs:19. São utilitários de qualificação, não evidência de quatro vulnerabilidades exploráveis em produção; correção necessária sem suppressão.
+
+## E01-R — correções dos quatro resultados
+
+Teste de backup elimina arquivo JSON temporário que ligava dados HTTP e sistema de arquivos. Prova não secreta (ID bak_ hexadecimal, SHA-256 e tamanho inteiro positivo) passa por stdout e argumento devidamente citado no shell pai; antes/depois do restart conserva todas as asserções, inclui validação estrita de ID e forma da prova. Sem eval e sem ler/gravar prova em disco. Inventário lê licença top-level/aninhada pelo mesmo descritor (O_NOFOLLOW/O_NONBLOCK, fstat, leitura limitada, close em finally), removendo stat por caminho seguido de nova abertura, indicando arquivos grandes/truncamento. Não é garantia contra troca de ancestrais em ambiente hostil; escopo npm ci descartável. Nenhum runtime alterado. CodeQL zero permanece obrigatório e todos os jobs reexecutam; resultado ainda não confirmado. Licenças de distribuição e DNS/IPv6 ainda demandam revisão.
