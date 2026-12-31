@@ -131,3 +131,8 @@ assert.throws(()=>validateScopedFunctionBody('BEGIN CREATE TEMP TABLE scratch(id
 assert.equal(scopedColumnDefault("'a; DROP TABLE x; --'"),"'a; DROP TABLE x; --'");
 assert.equal(scopedColumnDefault("'a''b''c'"),"'a''b''c'");
 assert.throws(()=>scopedColumnDefault("'a' || 'b'"),/Unsupported column default/);
+
+// Reject registry type references in all syntactic forms, including function bodies.
+for(const sql of ["SELECT regclass('notes')", "SELECT 'notes'::regclass[]", 'SELECT "regnamespace"(\'public\')'])expectReject(sql,/registry casts/i);
+assert.throws(()=>validateScopedFunctionBody("BEGIN RETURN regclass('notes'); END;"),/registry casts/i);
+assert.equal(prepareScopedSql("SELECT 'regclass'").kind,'read');

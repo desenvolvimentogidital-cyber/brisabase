@@ -29,3 +29,7 @@ assert.ok(adminRepo.includes('DELETE FROM admin_mfa_recovery_codes WHERE user_id
 assert.ok(read('server/auth/realAuthRepository.ts').includes("status IN ('active','pending')"));
 assert.ok(read('server/auth/realAuthRepository.ts').includes('AND (($2=0 AND sign_count=0) OR $2>sign_count)'));
 console.log('✓ active admin MFA sessions, transactional recovery replacement and monotonic passkey counter contracts');
+
+assert.ok(route.includes('selectMfaEnrollmentCredential(req.headers.authorization,req.body?.mfa_ticket)'));
+const verifyEnrollment=route.split('\n').find(line=>line.startsWith("realAuthRouter.post('/api/auth/mfa/verify'"));
+assert.ok(verifyEnrollment&&verifyEnrollment.includes('parseMfaProof(req.body?.code,req.body?.recovery_code)')&&verifyEnrollment.includes("proof?.kind!=='totp'"));

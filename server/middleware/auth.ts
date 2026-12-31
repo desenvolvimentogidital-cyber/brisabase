@@ -93,6 +93,11 @@ export async function authMiddleware(req: AuthenticatedRequest, res: Response, n
       if (!key) throw new Error('Invalid API key.');
       const project = config.testMode ? db.getProjectById(key.project_id) : await controlRepository.getProject(key.project_id);
       if (!project) throw new Error('API key project was not found.');
+      if (req.headers['x-organization-id'] !== undefined && req.headers['x-organization-id'] !== project.organization_id) throw new Error('API key organization scope does not match the requested organization.');
+      if (key.environment_id) {
+        const environment = config.testMode ? db.getEnvironmentsByProject(key.project_id).find(item=>item.id===key.environment_id) : await controlRepository.getEnvironment(key.environment_id);
+        if (!environment || environment.project_id !== key.project_id) throw new Error('API key environment is outside its project scope.');
+      }
       if ((req.headers['x-project-id'] && req.headers['x-project-id'] !== key.project_id) || (key.environment_id && req.headers['x-environment-id'] && req.headers['x-environment-id'] !== key.environment_id)) throw new Error('API key scope does not match the requested project or environment.');
       req.user = { id: `api_key:${key.id}`, email: '', name: key.name, role: key.type === 'service' ? 'service' : key.type === 'secret' ? 'developer' : 'authenticated' };
       req.organizationId = project.organization_id;

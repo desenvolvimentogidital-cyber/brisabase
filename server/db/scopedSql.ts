@@ -109,7 +109,7 @@ function assertCommonSafety(scrubbed: string): void {
   if (/\b"?[A-Za-z_][A-Za-z0-9_]*"?\s*\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?\s*\(/.test(scrubbed)) {
     throw new Error('Schema-qualified function calls are not accepted in the scoped Database Editor.');
   }
-  if (/(?:\bAS\s+|::\s*)(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
+  if (/\b(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
     throw new Error('PostgreSQL registry casts are not accepted in the scoped Database Editor.');
   }
   if(/\b(?:DISABLE|ENABLE)\s+(?:ALWAYS\s+|REPLICA\s+)?TRIGGER\b/i.test(scrubbed))throw new Error('Changing trigger enforcement is not permitted in the scoped editor.');
@@ -211,7 +211,7 @@ export function validateScopedFunctionBody(body: string): string {
   if (/\b"?[A-Za-z_][A-Za-z0-9_]*"?\s*\.\s*"?[A-Za-z_][A-Za-z0-9_]*"?\s*\(/.test(scrubbed)) {
     throw new Error('Schema-qualified function calls are not accepted in project functions.');
   }
-  if (/(?:\bAS\s+|::\s*)(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
+  if (/\b(?:regclass|regnamespace|regrole|regproc|regprocedure|regtype|regoper|regoperator|regconfig|regdictionary|regcollation)\b/i.test(scrubbed)) {
     throw new Error('PostgreSQL registry casts are not accepted in project functions.');
   }
   assertNoQualifiedExternalRelations(scrubbed);

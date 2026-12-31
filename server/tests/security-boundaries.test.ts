@@ -1,5 +1,5 @@
 import { hasMalformedCredentialHeaders } from '../auth/credentialHeaders';
-import { generateMfaRecoveryCodes, claimTotpLogin, parseMfaProof } from '../auth/mfa';
+import { generateMfaRecoveryCodes, claimTotpLogin, parseMfaProof, selectMfaEnrollmentCredential } from '../auth/mfa';
 import { verifyTotpCode, generateTotpSecret, generateTotpCode } from '../auth/mfa';
 import { RealtimePermissionEngine } from '../realtime/authorization';
 import { issueMfaTicket, readMfaTicket, consumeMfaTicket } from '../auth/mfaTicket';
@@ -292,3 +292,8 @@ assert.deepEqual(parseMfaProof('123456',undefined),{kind:'totp',value:'123456'})
 assert.deepEqual(parseMfaProof(undefined,'ABCD-1234'),{kind:'recovery',value:'ABCD-1234'});
 assert.deepEqual(parseMfaProof('',strongRecoveryCodes.rawCodes[0]),{kind:'recovery',value:strongRecoveryCodes.rawCodes[0]});
 for(const [code,recovery] of [[undefined,undefined],[123456,undefined],[['123456'],undefined],['123456','ABCD-1234'],[undefined,{}],[undefined,'x'.repeat(100000)]])assert.equal(parseMfaProof(code,recovery),null);
+
+// Enrollment must select exactly one identity and reject malformed credentials.
+assert.equal(selectMfaEnrollmentCredential('Bearer abc.def.xyz',undefined),'access');
+assert.equal(selectMfaEnrollmentCredential(undefined,'fixture-ticket'),'ticket');
+for(const [authorization,ticket] of [['Bearer abc.def.xyz','fixture-ticket'],['Bearer ','fixture-ticket'],['',undefined],['Basic fixture',undefined],[undefined,{}],[undefined,undefined]])assert.equal(selectMfaEnrollmentCredential(authorization,ticket),null);

@@ -141,3 +141,12 @@ export function parseMfaProof(code:unknown,recovery:unknown):MfaProof|null{
   if(hasCode)return typeof code==='string'&&/^[0-9]{6}$/.test(code)?{kind:'totp',value:code}:null;
   return typeof recovery==='string'&&/^(?:[A-F0-9]{4}-[A-F0-9]{4}|[A-F0-9]{8}(?:-[A-F0-9]{8}){3})$/.test(recovery)?{kind:'recovery',value:recovery}:null;
 }
+
+/** Choose one enrollment credential; do not silently prefer a different identity. */
+export function selectMfaEnrollmentCredential(authorization:unknown,ticket:unknown):'access'|'ticket'|null {
+  const accessPresent=authorization!==undefined;
+  const ticketPresent=ticket!==undefined&&ticket!==null&&ticket!=='';
+  if(accessPresent&&ticketPresent)return null;
+  if(accessPresent)return typeof authorization==='string'&&/^Bearer [A-Za-z0-9._~-]+$/.test(authorization)&&authorization.length<=65543?'access':null;
+  return ticketPresent&&typeof ticket==='string'?'ticket':null;
+}
