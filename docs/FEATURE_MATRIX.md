@@ -6,20 +6,20 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 01-01 | PostgreSQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-02 | Editor visual de tabelas | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-03 | Editor SQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-04 | Relacionamentos e chaves estrangeiras | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-05 | Índices e constraints | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-06 | Views e materialized views | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-07 | Triggers e funções | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-08 | Transações SQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-09 | Importação e exportação CSV/JSON | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-10 | Migrations e rollback | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-11 | Histórico de consultas | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-12 | Análise de desempenho SQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 01-01 | PostgreSQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/db/postgres.ts:4,29,58,66–80: cliente pg, pool, consultas e transações; engine real montado server.ts:179. Nova execução e contrato por projeto pendentes. |
+| 01-02 | Editor visual de tabelas | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:82–90 e server/db/realProjectDatabase.ts:237–248: CRUD de tabela/colunas e DDL real; server/tests/database-phase2-contract.test.cjs:11–12 referencia TableSpreadsheet. Fluxo UI e teste real pendentes. |
+| 01-03 | Editor SQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:121,139–144 e server/db/realProjectDatabase.ts:420: execução, explain, cancelamento e consultas salvas; contrato UI em server/tests/database-phase2-contract.test.cjs:13. Teste real pendente. |
+| 01-04 | Relacionamentos e chaves estrangeiras | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:145–147 e server/db/realProjectDatabase.ts:358–368: relações e FOREIGN KEY; teste de integridade/isolamento pendente. |
+| 01-05 | Índices e constraints | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:148–150 e server/db/realProjectDatabase.ts:395: gerenciamento de índices; cobertura de constraints além da FK e teste pendentes. |
+| 01-06 | Views e materialized views | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:164–170 e server/db/databasePhase2.ts:237–269: views e materialized views, refresh; UI e teste pendentes. |
+| 01-07 | Triggers e funções | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:155–161 e server/db/realProjectDatabase.ts:569–588: funções e triggers; escopo e testes reais pendentes. |
+| 01-08 | Transações SQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/db/postgres.ts:66–80: BEGIN/COMMIT/ROLLBACK; atomicidade e transações expostas à aplicação ainda devem ser testadas. |
+| 01-09 | Importação e exportação CSV/JSON | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:91–92 e server/db/databasePhase2.ts:365–373: import/export CSV/JSON; validar limites, formatos e atomicidade. |
+| 01-10 | Migrations e rollback | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:151–153 e server/db/realProjectDatabase.ts:177,516–538: histórico e rollback de migration; upgrade histórico F09 não substitui testes individuais de rollback. |
+| 01-11 | Histórico de consultas | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:136 e server/db/migrations/013_sql_query_history.sql:1: rota e tabela de histórico; persistência/isolamento/UI pendentes. |
+| 01-12 | Análise de desempenho SQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:137,139 e server/tests/database-phase2-contract.test.cjs:7–13: métricas/EXPLAIN e contrato estático p95; teste de desempenho pendente. |
 | 01-13 | Row Level Security (RLS) | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 01-14 | Catálogo de extensões PostgreSQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 01-14 | Catálogo de extensões PostgreSQL | Existente | E03 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realDatabase.ts:177 e server/db/databasePhase2.ts:360–361: catálogo pg_available_extensions; instalação/compatibilidade e interface não verificadas. |
 | 01-15 | Réplicas de leitura gerenciadas | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 01-16 | Branching de banco de dados | Não identificado | E03 | Evoluir base existente; Próprio; medir recursos | Parcial — estático | server/platform/previewDatabaseEngine.ts:126–155, 276–277: criação, TTL e persistência de preview; falta provar clonagem completa, isolamento, lifecycle e branching avançado. |
 | 01-17 | Otimização automática de consultas | Proposto | E03 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -44,43 +44,43 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 03-01 | Cadastro e login por e-mail | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-02 | Recuperação de senha | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-03 | Verificação de e-mail | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-04 | Login anônimo | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-05 | Login com Google | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-06 | Login com GitHub | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-07 | Login com Apple | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-08 | Login com Microsoft | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-09 | Login com Discord | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-10 | Magic Link | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-11 | OTP por e-mail | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-12 | MFA/TOTP | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-13 | Passkeys e WebAuthn | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-14 | Gerenciamento de sessões | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-15 | Vinculação de contas | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-16 | Custom Claims | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-17 | Autenticação por telefone | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 03-01 | Cadastro e login por e-mail | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:97–99 e server.ts:180: signup/login reais montados fora de testMode; persistência e teste por escopo pendentes. |
+| 03-02 | Recuperação de senha | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:112–114 e server/db/migrations/003_auth_runtime_persistence.sql:28: reset/change e tabela de tokens; testar entrega SMTP local, revogação e uso único. |
+| 03-03 | Verificação de e-mail | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:110–111 e server/db/migrations/003_auth_runtime_persistence.sql:23: verificação/reenvio e tabela de tokens; teste de entrega pendente. |
+| 03-04 | Login anônimo | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:124–125 e server/db/migrations/018_auth_phase3.sql:3,14: login/conversão anônima, coluna e flag default false; teste de isolamento pendente. |
+| 03-05 | Login com Google | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/auth/oauth.ts:40,78 e server/routes/realAuth.ts:165,167: adaptador Google e rotas OAuth; dependência externa FUTURO, não ativar; validar bloqueio independente. |
+| 03-06 | Login com GitHub | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/auth/oauth.ts:46,78 e server/routes/realAuth.ts:165,167: adaptador GitHub e rotas OAuth; dependência externa FUTURO, não ativar; validar bloqueio independente. |
+| 03-07 | Login com Apple | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/auth/oauth.ts:73,78 e server/routes/realAuth.ts:165,167: adaptador Apple e rotas OAuth; dependência externa FUTURO, não ativar; validar bloqueio independente. |
+| 03-08 | Login com Microsoft | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/auth/oauth.ts:52,78 e server/routes/realAuth.ts:165,167: adaptador Microsoft e rotas OAuth; dependência externa FUTURO, não ativar; validar bloqueio independente. |
+| 03-09 | Login com Discord | Existente | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/auth/oauth.ts:58,78 e server/routes/realAuth.ts:165,167: adaptador Discord e rotas OAuth; dependência externa FUTURO, não ativar; validar bloqueio independente. |
+| 03-10 | Magic Link | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:118–119 e server/db/migrations/018_auth_phase3.sql:11,40–55: magic link e códigos persistentes; entrega/consumo e sessão pendentes. |
+| 03-11 | OTP por e-mail | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:120–121 e server/db/migrations/018_auth_phase3.sql:12,40–55: OTP e tabela; entrega local, expiração e uso único pendentes. |
+| 03-12 | MFA/TOTP | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:128–133 e server/db/migrations/003_auth_runtime_persistence.sql:40–45: MFA e códigos de recuperação; contrato estático auth-phase3 localizado; teste real pendente. |
+| 03-13 | Passkeys e WebAuthn | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:136–141 e server/db/migrations/018_auth_phase3.sql:15,57–71: WebAuthn/passkeys com persistência; teste físico e contrato Android pendentes. |
+| 03-14 | Gerenciamento de sessões | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:102–107,150–151 e server/db/migrations/003_auth_runtime_persistence.sql:9–15: sessões, refresh, logout/revogação; concorrência e persistência pendentes. |
+| 03-15 | Vinculação de contas | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:105,164 e server/db/migrations/018_auth_phase3.sql:25–38: remoção/link OAuth e identidades; teste de vínculo/revogação sem externo pendente. |
+| 03-16 | Custom Claims | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realAuth.ts:148 e server/db/migrations/018_auth_phase3.sql:4: rota de autorização e coluna custom_claims; validar emissão e aplicação nas políticas. |
+| 03-17 | Autenticação por telefone | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/routes/realAuth.ts:122–123 e server/db/migrations/018_auth_phase3.sql:13: OTP telefone com flag default false; transporte e custo externos adiados. |
 | 03-18 | Autenticação empresarial SSO | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 03-19 | Ampliação dos provedores OAuth | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 03-19 | Ampliação dos provedores OAuth | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Parcial — externo adiado | server/auth/oauth.ts:5,78 e server/routes/realAuth.ts:165,167: cinco adaptadores localizados; ampliação não comprovada; FUTURO, não ativar. |
 | 03-20 | Detecção inteligente de login suspeito | Proposto | E02 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 04. Storage — dossiê p. 18
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 04-01 | Buckets públicos e privados | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 04-01 | Buckets públicos e privados | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:101–104 e server/storage/realStorageEngine.ts:83: buckets e isPublic; storage_buckets em migration 004:1; validar isolamento e UI. |
 | 04-02 | Compatibilidade S3 e MinIO | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-03 | Upload e download | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-04 | Upload interrompido e retomável | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-05 | URLs assinadas | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-06 | Versionamento de arquivos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-07 | Permissões de acesso | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-08 | Limites de tamanho e formato | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 04-03 | Upload e download | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:106–107,177–178 e server/storage/realStorageEngine.ts:161,216: upload e stream; migration 004:8 registra objetos; teste real pendente. |
+| 04-04 | Upload interrompido e retomável | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:129–155 e server/db/migrations/019_storage_realtime_webhooks_phase4.sql:7–27: multipart persistente; testar retomada/restart. |
+| 04-05 | URLs assinadas | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:111,163,167,171–172: URLs assinadas e validação de token; escopo/expiração e teste pendentes. |
+| 04-06 | Versionamento de arquivos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:109–110,175–176 e server/db/migrations/004_storage_metadata_persistence.sql:18: versões/restore; teste de integridade pendente. |
+| 04-07 | Permissões de acesso | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:109,111: verificação allowed em restauração e URL de upload; cobertura completa de permissões e negativos pendentes. |
+| 04-08 | Limites de tamanho e formato | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/storage/realStorageEngine.ts:83 e server/routes/realStorage.ts:106: parâmetros fileSizeLimit/allowedMimeTypes e limite de corpo; testar enforcement e formatos. |
 | 04-09 | Configuração CORS | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-10 | Expiração automática de arquivos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-11 | Redimensionamento de imagens | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 04-10 | Expiração automática de arquivos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:161 e server/storage/realStorageEngine.ts:412: execução de lifecycle; agendamento, persistência e expiração real pendentes. |
+| 04-11 | Redimensionamento de imagens | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:162 e server/storage/realStorageEngine.ts:410: endpoint e transformImage; confirmar opções de tamanho, formatos e teste. |
 | 04-12 | Conversão WebP, AVIF, JPEG e PNG | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 04-13 | Multipart nativo com streaming | Parcial | E02 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 04-13 | Multipart nativo com streaming | Parcial | E02 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:129–155 e server/storage/realStorageEngine.ts:293,353: upload de partes e conclusão; streaming nativo end-to-end e memória pendentes. |
 | 04-14 | CDN global integrada | Parcial | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 04-15 | Verificação de arquivos maliciosos | Não identificado | E02 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 04-16 | Deduplicação inteligente | Proposto | E02 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -88,17 +88,17 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 05-01 | WebSockets | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-02 | Eventos de alteração do banco | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-03 | Subscriptions | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-04 | Broadcast | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-05 | Presence | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 05-01 | WebSockets | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:1,29 e server.ts:230: WebSocket registrado com caminho real se habilitado; teste de conexão pendente. |
+| 05-02 | Eventos de alteração do banco | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/postgresCdc.ts:70–86,107–109,134–145: fonte CDC, emissão e status degradado sem WAL saudável; testar integração e modos. |
+| 05-03 | Subscriptions | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:149–153,237–253 e server/routes/realtime.ts:115: subscriptions; isolamento, filtros e teste pendentes. |
+| 05-04 | Broadcast | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:155–156,324–331 e server/realtime/realtimeEngine.ts:241–242: broadcast e métricas; teste e escopo pendentes. |
+| 05-05 | Presence | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:158–159,343 e server/routes/realtime.ts:180: presence; persistência distribuída e testes pendentes. |
 | 05-06 | Canais privados | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-07 | Filtros de eventos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 05-07 | Filtros de eventos | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:245: validação de filtros de linha; semântica, autorização e teste pendentes. |
 | 05-08 | Reconexão automática | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-09 | Redis Pub/Sub | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-10 | Controle de conexões | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 05-11 | Rate limiting distribuído | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 05-09 | Redis Pub/Sub | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/realtimeTransport.ts:16–35: subscribe/publish Redis Pub/Sub e fallback single-instance; testar reconexão e multi-instância. |
+| 05-10 | Controle de conexões | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:46,63,93–94,253 e server/routes/realtime.ts:81: limite de conexões, tracking e subscriptions; testes de carga/revogação pendentes. |
+| 05-11 | Rate limiting distribuído | Existente | E02 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/realtime/websocketServer.ts:124–126,329: rate limit distribuído em mensagens/broadcast e recuperação diferenciada; teste de concorrência e falha Redis pendente. |
 | 05-12 | Recuperação de eventos perdidos | Parcial | E02 | Completar / validar; Próprio; medir recursos | Parcial — teste localizado | server/tests/realtime-replay.integration.test.ts:29–45: teste de replay/ACK de evento após restart; aceite histórico reporta 12 conexões; nova execução e modalidades adicionais pendentes. |
 | 05-13 | Sincronização offline | Não identificado | E02 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 05-14 | Comunicação multirregional | Não identificado | FUTURO | Adiar / manter opcional; Dependência / capacidade a avaliar | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -123,12 +123,12 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 |---|---|---|---|---|---|---|
 | 07-01 | Funções de backend com executor isolado (perfil self-hosted) | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 07-02 | Executor isolado | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 07-03 | Variáveis de ambiente | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 07-04 | Gerenciamento de segredos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 07-05 | Deploy e versionamento | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 07-06 | Rollback | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 07-07 | Logs de execução | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 07-08 | Limites de memória e tempo | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 07-03 | Variáveis de ambiente | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:205–213 e server/functions/persistentFunctionEngine.ts:213–226: variáveis e SQL persistente; escopo/execução pendentes. |
+| 07-04 | Gerenciamento de segredos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:193–201 e server/functions/persistentFunctionEngine.ts:195: gerenciamento de segredos; migration 007:56; criptografia, isolamento e teste pendentes. |
+| 07-05 | Deploy e versionamento | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:166–170 e server/functions/persistentFunctionEngine.ts:174–188: versões/deploy; migration 007:27–42; somente testes descartáveis autorizados. |
+| 07-06 | Rollback | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:174 e server/functions/persistentFunctionEngine.ts:189: rollback para versão; verificar consistência e recuperação. |
+| 07-07 | Logs de execução | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:178 e server/functions/persistentFunctionEngine.ts:234: listagem de logs; migration 007:130; validar persistência, retenção e sigilo. |
+| 07-08 | Limites de memória e tempo | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/functions/persistentFunctionEngine.ts:23,127–128: limites declarados e validação de memória/timeout; enforcement real e carga pendentes. |
 | 07-09 | Execução por eventos | Parcial | E09 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 07-10 | Múltiplas linguagens de programação | Parcial | E09 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 07-11 | Deploy automático pelo GitHub | Parcial | FUTURO | Opcional, não obrigatório; Conta externa / limites | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -138,16 +138,16 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 08-01 | REST API | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 08-02 | GraphQL | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 08-03 | CRUD automático | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 08-01 | REST API | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realRestApi.ts:14,134–171 e server.ts:117: REST montada fora de testMode; evidência histórica F09 600/600; novo teste por contrato pendente. |
+| 08-02 | GraphQL | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/graphql.ts:14,255–260 e server.ts:118: GraphQL montado em modo real; persistência/isolamento e execução pendentes. |
+| 08-03 | CRUD automático | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realRestApi.ts:138–171: endpoints GET/POST/PATCH/DELETE por tabela; validar CRUD e RLS. |
 | 08-04 | API Keys | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 08-05 | Autorização JWT | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 08-06 | Paginação e filtros | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 08-07 | Consultas relacionais | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 08-07 | Consultas relacionais | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realRestApi.ts:42,82–108: relações e expansão com limite; contrato e teste de autorização pendentes. |
 | 08-08 | Documentação OpenAPI | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 08-09 | Rate limiting | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 08-10 | GraphQL Persisted Queries | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 08-09 | Rate limiting | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realRestApi.ts:14 e server/routes/graphql.ts:14: middleware rateLimit; teste distribuído e concorrência pendentes. |
+| 08-10 | GraphQL Persisted Queries | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/graphqlManagement.ts:45–53 e server/db/migrations/020_functions_developer_platform_phase5.sql:2–16: gerenciamento e tabela de persisted queries; execução por hash e testes pendentes. |
 | 08-11 | Versionamento avançado de APIs | Parcial | E09 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 08-12 | Testador visual de endpoints | Parcial | E09 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 08-13 | Cache inteligente de APIs | Proposto | E09 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
@@ -155,29 +155,29 @@ Fonte: BrisaBase Cloud — Dossiê técnico e roadmap, 31/12/2026, Anexo A, pág
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 09-01 | Criação e gerenciamento de webhooks | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 09-01 | Criação e gerenciamento de webhooks | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/webhooks.ts:12–15 e server/webhooks/webhookEngine.ts:114–126: CRUD e validação de destino; migration 019:29; testar persistência/escopo. |
 | 09-02 | Eventos de banco de dados | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 09-03 | Eventos de autenticação | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-04 | Eventos de armazenamento | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 09-04 | Eventos de armazenamento | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/realStorage.ts:102,161: emissão de eventos bucket.created/lifecycle por webhookEngine; cobertura de outros eventos Storage e testes pendentes. |
 | 09-05 | Eventos Realtime | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-06 | Assinatura HMAC-SHA256 | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-07 | Retentativas automáticas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-08 | Histórico de entregas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-09 | Reenvio manual | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-10 | Rotação de segredos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 09-11 | Proteção SSRF | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 09-06 | Assinatura HMAC-SHA256 | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/webhooks/webhookEngine.ts:208: createHmac sha256 com timestamp e corpo; teste de assinatura e replay pendentes. |
+| 09-07 | Retentativas automáticas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/webhooks/webhookEngine.ts:185–190 e server/db/migrations/019_storage_realtime_webhooks_phase4.sql:70: seleção por next_attempt_at e recuperação de processamento; verificar retry/backoff em ambiente descartável. |
+| 09-08 | Histórico de entregas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/webhooks.ts:18 e server/db/migrations/019_storage_realtime_webhooks_phase4.sql:50–72: histórico e tabela/index; validar escopo, persistência e UI. |
+| 09-09 | Reenvio manual | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/webhooks.ts:19 e server/webhooks/webhookEngine.ts:173: replay manual; validar autorização/idempotência. |
+| 09-10 | Rotação de segredos | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/webhooks.ts:16 e server/webhooks/webhookEngine.ts:138: rotação de segredo; validar efeito e isolamento. |
+| 09-11 | Proteção SSRF | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/webhooks/webhookEngine.ts:79,116,126,212: validação de URL em criação/alteração/envio; negativos e política de egress pendentes. |
 | 09-12 | Editor visual de automações | Proposto | E09 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 ## 10. Queues & Cron — dossiê p. 24
 
 | ID | Item original | Status PDF | Etapa | Ação / dependência | Status auditado | Evidência individual / lacuna |
 |---|---|---|---|---|---|---|
-| 10-01 | Agendamento Cron | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 10-02 | Filas de processamento | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 10-03 | Gerenciamento de jobs | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 10-04 | Retentativas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 10-05 | Dead-letter queues | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 10-01 | Agendamento Cron | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:217–226 e server/functions/persistentFunctionEngine.ts:280: CRUD cron; migration 007:82; testar agendamento e falha. |
+| 10-02 | Filas de processamento | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:230–236 e server/functions/persistentFunctionEngine.ts:302–305: filas e enqueue; migration 007:97–107; persistência/concorrência pendentes. |
+| 10-03 | Gerenciamento de jobs | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:235–240 e server/functions/persistentFunctionEngine.ts:305–310: jobs/listagem/retry; testar status e lease. |
+| 10-04 | Retentativas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/routes/functions.ts:240 e server/functions/persistentFunctionEngine.ts:54,310: retry e maxAttempts/attempts; política automática e testes pendentes. |
+| 10-05 | Dead-letter queues | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Parcial — estático | server/functions/persistentFunctionEngine.ts:107: status dead_letter consultado; fluxo de transição e DLQ real pendentes. |
 | 10-06 | Controle de falhas | Existente | E09 | Verificar / preservar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
-| 10-07 | Prioridade configurável de tarefas | Parcial | E09 | Completar / validar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
+| 10-07 | Prioridade configurável de tarefas | Parcial | E09 | Completar / validar; Próprio; medir recursos | Parcial — estático | server/functions/persistentFunctionEngine.ts:54,305: prioridade persistida no modelo e opção enqueue; ordem real de processamento e testes pendentes. |
 | 10-08 | Dependências entre tarefas | Não identificado | E09 | Investigar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 10-09 | Workflows com múltiplas etapas | Proposto | E09 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
 | 10-10 | Editor visual de fluxos | Proposto | E09 | Avaliar / implementar; Próprio; medir recursos | Pendente | Não comprovado individualmente; auditar no SHA base. |
