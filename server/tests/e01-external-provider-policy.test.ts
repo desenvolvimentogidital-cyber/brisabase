@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { parseExternalProviderProfile, externalProviderAllowed, assertExternalProviderAllowed, assertIndependentBilling, type DeferredProvider } from '../security/externalProviderPolicy';
+import { parseExternalProviderProfile, externalProviderAllowed, assertExternalProviderAllowed, assertIndependentBilling, assertIndependentTelemetry, type DeferredProvider } from '../security/externalProviderPolicy';
 
 async function main(): Promise<void> {
-  const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle'];
+  const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle','enterprise-sso','enterprise-scim','enterprise-siem','enterprise-dns','alert-webhook','otlp'];
   assert.equal(parseExternalProviderProfile(undefined), 'legacy');
   assert.equal(parseExternalProviderProfile('legacy'), 'legacy');
   assert.equal(parseExternalProviderProfile('independent'), 'independent');
@@ -16,6 +16,16 @@ async function main(): Promise<void> {
   assert.doesNotThrow(() => assertIndependentBilling('independent','disabled'));
   assert.doesNotThrow(() => assertIndependentBilling('legacy','paddle'));
   assert.throws(() => assertIndependentBilling('independent','paddle'), {code:'EXTERNAL_PROVIDER_DISABLED'});
+  const noTelemetry = {alertEnabled:false,alertUrl:'',alertToken:'',otlpEndpoint:''};
+  assert.doesNotThrow(()=>assertIndependentTelemetry('independent',noTelemetry));
+  for (const settings of [{alertEnabled:true},{alertUrl:'https://example.invalid'},{alertToken:'synthetic'},{otlpEndpoint:'https://example.invalid'}]) {
+    assert.throws(()=>assertIndependentTelemetry('independent',{...noTelemetry,...settings}),{code:'EXTERNAL_PROVIDER_DISABLED'});
+    assert.doesNotThrow(()=>assertIndependentTelemetry('legacy',{...noTelemetry,...settings}));
+  }
+  process.env.ALERT_WEBHOOK_ENABLED = 'false';
+  process.env.ALERT_WEBHOOK_URL = '';
+  process.env.ALERT_WEBHOOK_TOKEN = '';
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = '';
   process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE = 'independent';
   process.env.BILLING_PROVIDER = 'disabled';
   process.env.TWILIO_ACCOUNT_SID = 'synthetic';
@@ -54,6 +64,26 @@ async function main(): Promise<void> {
     assert.equal(neonPitrProvider.configured(),false);
     assert.equal((await neonPitrProvider.status()).configured,false);
     await assert.rejects(neonPitrProvider.restore('2020-01-01T00:00:00Z'),{code:'PITR_NOT_CONFIGURED'});
+    const { enterpriseEngine } = await import('../enterprise/enterpriseEngine');
+    const enterpriseCtx = {organizationId:'synthetic',userId:'synthetic',role:'owner'};
+    await assert.rejects(enterpriseEngine.verifyDomain(enterpriseCtx,'synthetic'),blocked);
+    await assert.rejects(enterpriseEngine.saveSso(enterpriseCtx,{}),blocked);
+    await assert.rejects(enterpriseEngine.startSso('synthetic'),blocked);
+    await assert.rejects(enterpriseEngine.finishSso('synthetic',{}),blocked);
+    await assert.rejects(enterpriseEngine.consumeSsoTicket('synthetic'),blocked);
+    await assert.rejects(enterpriseEngine.setPolicy(enterpriseCtx,'enforce_sso',true),blocked);
+    await assert.rejects(enterpriseEngine.createScimToken(enterpriseCtx,'synthetic'),blocked);
+    assert.equal(await enterpriseEngine.resolveScimToken('bb_scim_synthetic'),null);
+    await assert.rejects(enterpriseEngine.saveSiem(enterpriseCtx,{}),blocked);
+    await assert.rejects(enterpriseEngine.deliverSiem(enterpriseCtx,'synthetic'),blocked);
+    const { AlertWebhookDispatcher } = await import('../observability/alertWebhook');
+    const dispatcher = new AlertWebhookDispatcher('https://example.invalid','synthetic',100);
+    dispatcher.start();
+    try {
+      dispatcher.enqueue({id:'synthetic'} as any);
+      assert.equal(dispatcher.status().queued,0);
+      assert.equal(dispatcher.status().delivered,0);
+    } finally { dispatcher.stop(); }
     assert.equal(calls,0,'No fetch call may be attempted');
     console.log('E01 provider policy: legacy compatibility checks and direct denial checks passed; 0 fetch calls.');
   } finally { globalThis.fetch = originalFetch; }

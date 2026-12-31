@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-import { parseExternalProviderProfile, assertIndependentBilling } from './security/externalProviderPolicy';
+import { parseExternalProviderProfile, assertIndependentBilling, assertIndependentTelemetry } from './security/externalProviderPolicy';
 dotenv.config();
 
 type DeploymentMode = 'managed' | 'self-hosted';
@@ -355,3 +355,10 @@ export const config = {
 
 // Reject incompatible billing configuration even outside production/test boot paths.
 assertIndependentBilling(config.externalProviderProfile, config.billing.provider);
+
+assertIndependentTelemetry(config.externalProviderProfile, {
+  alertEnabled: config.observability.alertWebhookEnabled,
+  alertUrl: config.observability.alertWebhookUrl,
+  alertToken: config.observability.alertWebhookToken,
+  otlpEndpoint: config.observability.otlpEndpoint,
+});

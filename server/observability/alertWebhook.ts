@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { AlertEvent } from './types';
+import { config } from '../config';
+import { assertExternalProviderAllowed, externalProviderAllowed } from '../security/externalProviderPolicy';
 
 export class AlertWebhookDispatcher {
   private queue: AlertEvent[] = [];
@@ -21,7 +23,7 @@ export class AlertWebhookDispatcher {
   public stop(): void { this.running = false; if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = null; }
 
   public enqueue(event: AlertEvent): void {
-    if (!this.endpoint) return;
+    if (!this.endpoint || !externalProviderAllowed(config.externalProviderProfile, 'alert-webhook')) return;
     if (this.queue.length >= 1_000) { this.queue.shift(); this.dropped += 1; }
     this.queue.push(JSON.parse(JSON.stringify(event)) as AlertEvent);
     if (this.running) void this.drain();
@@ -32,6 +34,7 @@ export class AlertWebhookDispatcher {
   }
 
   private async deliver(event: AlertEvent): Promise<void> {
+    assertExternalProviderAllowed(config.externalProviderProfile, 'alert-webhook');
     let last: unknown;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {

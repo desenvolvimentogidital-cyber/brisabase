@@ -1,6 +1,6 @@
 /** E01: explicit provider policy. Not a network sandbox; legacy remains the default. */
 export type ExternalProviderProfile = 'legacy' | 'independent';
-export type DeferredProvider = 'fcm' | 'sms' | 'ai' | 'oauth' | 'neon' | 'paddle';
+export type DeferredProvider = 'fcm' | 'sms' | 'ai' | 'oauth' | 'neon' | 'paddle' | 'enterprise-sso' | 'enterprise-scim' | 'enterprise-siem' | 'enterprise-dns' | 'alert-webhook' | 'otlp';
 
 export function parseExternalProviderProfile(value: string | undefined): ExternalProviderProfile {
   if (value === undefined || value === 'legacy') return 'legacy';
@@ -24,4 +24,10 @@ export function assertIndependentBilling(profile: ExternalProviderProfile, billi
   if (profile === 'independent' && billingProvider !== 'disabled') {
     assertExternalProviderAllowed(profile, 'paddle');
   }
+}
+
+/** Refuse external telemetry settings rather than silently reporting delivery as healthy. */
+export function assertIndependentTelemetry(profile: ExternalProviderProfile, settings: { alertEnabled: boolean; alertUrl: string; alertToken: string; otlpEndpoint: string }): void {
+  if (settings.alertEnabled || settings.alertUrl || settings.alertToken) assertExternalProviderAllowed(profile, 'alert-webhook');
+  if (settings.otlpEndpoint) assertExternalProviderAllowed(profile, 'otlp');
 }

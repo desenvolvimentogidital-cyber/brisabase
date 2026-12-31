@@ -6,6 +6,8 @@ on:
       - 'server/security/externalProviderPolicy.ts'
       - 'server/tests/e01-external-provider-policy.test.ts'
       - 'server/config.ts'
+      - 'server/enterprise/enterpriseEngine.ts'
+      - 'server/observability/alertWebhook.ts'
       - 'server/auth/smsService.ts'
       - 'server/auth/oauth.ts'
       - 'server/platform/messagingEngine.ts'
@@ -33,4 +35,4 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:e01:providers
       - name: Legacy static contracts
-        run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs
+        run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs && node server/tests/billing-enterprise-iac-phase8-contract.test.cjs
