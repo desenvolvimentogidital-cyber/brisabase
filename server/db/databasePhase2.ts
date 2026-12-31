@@ -2,7 +2,7 @@ import { escapeIdentifier } from 'pg';
 import { postgres } from './postgres';
 import { realProjectDatabase } from './realProjectDatabase';
 import { ColumnDef, TableDef } from './projectDatabase';
-import { prepareScopedSql, scopedColumnDefault } from './scopedSql';
+import { compileScopedStoredQuery, scopedColumnDefault } from './scopedSql';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
 
@@ -240,13 +240,12 @@ export class DatabasePhase2Engine {
 
   public async createView(scope: Scope, name: string, query: string, replace = false): Promise<{ name: string; definition: string }> {
     if (!IDENTIFIER.test(name)) throw new Error('A valid view name is required.');
-    const prepared = prepareScopedSql(query);
-    if (!prepared.readOnly) throw new Error('A view definition must be a read-only SELECT/VALUES query.');
+    const definition=compileScopedStoredQuery(query);
     const schema = await realProjectDatabase.getSchemaName(scope);
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
       await realProjectDatabase.bindScope(client,schema);
-      await client.query(`CREATE ${replace ? 'OR REPLACE ' : ''}VIEW ${quote(schema)}.${quote(name)} AS ${prepared.sql}`);
+      await client.query(`CREATE ${replace ? 'OR REPLACE ' : ''}VIEW ${quote(schema)}.${quote(name)} WITH (security_invoker=true) AS ${definition}`);
     });
     return (await this.listViews(scope)).find((view) => view.name === name)!;
   }
@@ -268,14 +267,13 @@ export class DatabasePhase2Engine {
 
   public async createMaterializedView(scope: Scope, name: string, query: string, withData = true): Promise<{ name: string; definition: string; populated: boolean }> {
     if (!IDENTIFIER.test(name)) throw new Error('A valid materialized view name is required.');
-    const prepared = prepareScopedSql(query);
-    if (!prepared.readOnly) throw new Error('A materialized view definition must be a read-only SELECT/VALUES query.');
+    const definition=compileScopedStoredQuery(query);
     const schema = await realProjectDatabase.getSchemaName(scope);
     await postgres.transaction(async (client) => {
       await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog`);
       await client.query("SET LOCAL statement_timeout = '30000ms'");
       await realProjectDatabase.bindScope(client,schema);
-      await client.query(`CREATE MATERIALIZED VIEW ${quote(schema)}.${quote(name)} AS ${prepared.sql} ${withData ? 'WITH DATA' : 'WITH NO DATA'}`);
+      await client.query(`CREATE MATERIALIZED VIEW ${quote(schema)}.${quote(name)} AS ${definition} ${withData ? 'WITH DATA' : 'WITH NO DATA'}`);
     });
     return (await this.listMaterializedViews(scope)).find((view) => view.name === name)!;
   }

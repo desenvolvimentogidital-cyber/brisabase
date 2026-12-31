@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { compileScopedEditorSql, prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput, scopedColumnDefault } from '../db/scopedSql';
+import { compileScopedEditorSql, compileScopedStoredQuery, compileScopedFunctionSignature, compileScopedFunctionLiteral, prepareScopedSql, validateScopedFunctionBody, assertScopedSqlInput, scopedColumnDefault } from '../db/scopedSql';
 
 function expectReject(sql: string, pattern: RegExp): void {
   assert.throws(() => prepareScopedSql(sql), pattern);
@@ -172,3 +172,15 @@ assert.equal(compileScopedEditorSql("CREATE TABLE notes (id int PRIMARY KEY, tit
 assert.equal(compileScopedEditorSql("INSERT INTO notes (title) VALUES ('a''b')").text,"INSERT INTO "+'"notes" ( "title" )'+" VALUES ( 'a''b' )");
 assert.equal(compileScopedEditorSql('SELECT t.id FROM notes t JOIN tags x ON t.id=x.note_id').kind,'read');
 for(const query of ['SELECT * FROM notes; SELECT 1','SELECT * FROM public.users','SELECT * FROM notes, pg_roles',"SELECT E'abc'","SELECT 'a' 'b'",'SELECT 1 ## 2','SELECT 1$abc','SELECT 1foo','SELECT '+ 'x'.repeat(64)])assert.throws(()=>compileScopedEditorSql(query),/SQL|protected|not accepted/i);
+
+assert.equal(compileScopedStoredQuery("SELECT id FROM notes WHERE title='a''b'"),'SELECT "id" FROM "notes" WHERE "title" = '+ "'a''b'");
+assert.throws(()=>compileScopedStoredQuery('DELETE FROM notes'),/read-only/);
+assert.throws(()=>compileScopedStoredQuery('SELECT * FROM public.users'),/protected|Schema-qualified/i);
+assert.deepEqual(compileScopedFunctionSignature('value text, ids uuid[]','integer','sql'),{args:'"value" TEXT, "ids" UUID[]',returns:'INTEGER',language:'sql'});
+assert.deepEqual(compileScopedFunctionSignature(undefined,'trigger','plpgsql'),{args:'',returns:'TRIGGER',language:'plpgsql'});
+assert.throws(()=>compileScopedFunctionSignature('x text, X text','text','sql'),/Duplicate/);
+assert.throws(()=>compileScopedFunctionSignature('x pg_catalog','text','sql'),/Unsupported/);
+assert.throws(()=>compileScopedFunctionSignature('','text','sql; DROP TABLE notes'),/Unsupported/);
+assert.equal(compileScopedFunctionLiteral("BEGIN RETURN 'it''s safe'; END;"),"'BEGIN RETURN ''it''''s safe''; END;'");
+assert.throws(()=>compileScopedFunctionLiteral("BEGIN EXECUTE 'DROP TABLE notes'; END;"),/not permitted/);
+assert.throws(()=>compileScopedFunctionLiteral("BEGIN RETURN $brisabase$; END;"),/Dollar-quoted/);

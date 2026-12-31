@@ -658,6 +658,14 @@ async function run(): Promise<void> {
   }
   const afterDeniedSql=await jsonRequest('/api/database/sql/execute','POST',{query:`SELECT id FROM ${table} WHERE id = 'migration-row'`},serviceHeaders);
   assert.equal(afterDeniedSql.rowCount,1,'Rejected SQL must leave the project table unchanged');
+  const auditView=await jsonRequest('/api/database/objects/views','POST',{name:'view_'+runId,query:`SELECT id FROM ${table} WHERE id='migration-row'`},serviceHeaders,201);
+  assert.equal(auditView.name,'view_'+runId);
+  const auditMatView=await jsonRequest('/api/database/objects/materialized-views','POST',{name:'mat_'+runId,query:`SELECT id FROM ${table} WHERE id='migration-row'`},serviceHeaders,201);
+  assert.equal(auditMatView.name,'mat_'+runId);
+  for(const endpoint of ['/api/database/objects/views','/api/database/objects/materialized-views'])await jsonRequest(endpoint,'POST',{name:'denied_'+runId,query:'SELECT * FROM public.auth_users'},serviceHeaders,400);
+  await jsonRequest('/api/database/functions','POST',{name:'denied_fn_'+runId,returnType:'text',language:'sql',definition:'SELECT id FROM public.auth_users'},serviceHeaders,400);
+  await jsonRequest('/api/database/migrations','POST',{name:'denied-'+runId,sqlUp:'SELECT * FROM public.auth_users'},serviceHeaders,400);
+
   const literalQuery=await jsonRequest('/api/database/sql/execute','POST',{query:"SELECT 'it''s safe; --' AS literal, 9007199254740993::text AS exact_number"},serviceHeaders);
   assert.equal(literalQuery.rows[0].literal,"it's safe; --");
   assert.equal(literalQuery.rows[0].exact_number,'9007199254740993');

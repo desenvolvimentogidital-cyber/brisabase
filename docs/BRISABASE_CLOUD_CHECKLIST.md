@@ -390,3 +390,7 @@ Após c787118c: 133/134 resultados SARIF removidos; o único alerta SQL permanec
 ### Fase 07 — tratamento do caminho de SQL original (candidato)
 
 Baseline 83a89972: 1 alerta CodeQL, seis homologações verdes, prova real de papéis isolados. Novo candidato recompila o SQL do editor e EXPLAIN com vocabulário fixo, identificadores/literais escapados e parâmetros vinculados nas comparações, sem fallback ao texto original. Sintaxes fora do subconjunto são recusadas. Mantido o modo de isolamento PostgreSQL e seus limites de provisionamento. Testes e nova análise SARIF pendentes. Não declarar encerramento antes da evidência e auditoria dos critérios 07.1–07.5; não avançar fase 08 automaticamente.
+
+### Auditoria final — divergência entre PR e push
+
+Candidato 32e71591: 6/6 workflows verdes, SARIF PR 0, SARIF push 4 (SQL em função, view, view materializada e migração), ambos ZIPs verificados. Em relação ao baseline de 134, 130 resultados a menos na análise push; não declarar zero global. Candidato subsequente estende reconstrução a essas operações. Prova anterior de backup independente: RPO 376 ms e RTO 830 ms em fixture; catálogo/Hosting offline 8 objetos/130039357 bytes, 1256 ms de verificação; custódia e recuperação fria de identidade, perímetro Compose e Caddy/mTLS locais aprovados. Ver registro de evidências e limitações em BRISABASE_PHASE07_SECURITY_TRIAGE.md. Fechamento formal condicionado a novo SARIF integral de push e PR, seis workflows no mesmo candidato e revisão final dos critérios; não iniciar fase 08 nem implantar. 

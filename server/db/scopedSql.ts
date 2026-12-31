@@ -242,7 +242,7 @@ export interface CompiledScopedEditorSql {
   readOnly:boolean;
 }
 
-export function compileScopedEditorSql(input:string):CompiledScopedEditorSql {
+export function compileScopedEditorSql(input:string, bindComparisons=true):CompiledScopedEditorSql {
   const prepared=prepareScopedSql(input);
   const source=prepared.sql;
   const tokens:string[]=[];
@@ -283,7 +283,7 @@ export function compileScopedEditorSql(input:string):CompiledScopedEditorSql {
       const canonical=escapeLiteral(value);
       // Plain comparison operands are values, never executable SQL. Other
       // contexts (DDL defaults, typed literals, etc.) retain SQL literal typing.
-      if(prepared.kind!=='ddl'&&EDITOR_BOUND_COMPARISONS.has(previous)){
+      if(bindComparisons&&prepared.kind!=='ddl'&&EDITOR_BOUND_COMPARISONS.has(previous)){
         if(values.length>=1024)throw new Error('SQL editor parameter limit exceeded.');
         values.push(value);
         append(canonical,String.fromCharCode(36)+values.length,true);
@@ -355,4 +355,57 @@ export function validateScopedFunctionBody(body: string): string {
   }
   assertNoQualifiedExternalRelations(scrubbed);
   return normalized;
+}
+
+
+/** Persisted definitions cannot retain bind placeholders. Reconstruct names,
+ * operators and escaped literals using the same vocabulary as the editor. */
+export function compileScopedStoredQuery(input:string):string{
+  const compiled=compileScopedEditorSql(input,false);
+  if(!compiled.readOnly||compiled.values.length!==0)throw new Error('Stored view requires a read-only SQL definition.');
+  return compiled.text;
+}
+
+const FUNCTION_TYPES=new Map<string,string>([
+  'trigger','event_trigger','void','boolean','bool','smallint','int','integer','bigint','numeric','decimal','real','double precision',
+  'text','varchar','character varying','char','character','uuid','json','jsonb','bytea','date','timestamp','timestamptz','time','interval','record'
+].map(type=>[type,type.toUpperCase()] as const));
+function functionType(input:unknown,allowSet:boolean):string{
+  if(typeof input!=='string'||input.length>80)throw new Error('Unsupported function type.');
+  let name=input.trim().toLowerCase().replace(/\s+/g,' ');
+  const set=allowSet&&name.startsWith('setof ');
+  if(set)name=name.slice(6);
+  const array=name.endsWith('[]');
+  if(array)name=name.slice(0,-2);
+  const type=FUNCTION_TYPES.get(name);
+  if(!type||(!allowSet&&['trigger','event_trigger','void'].includes(name))||((set||array)&&['trigger','event_trigger','void'].includes(name)))throw new Error('Unsupported function type.');
+  return (set?'SETOF ':'')+type+(array?'[]':'');
+}
+export function compileScopedFunctionSignature(args:unknown,returns:unknown,language:unknown):{args:string;returns:string;language:string}{
+  if(args!==undefined&&typeof args!=='string')throw new Error('Unsupported function arguments.');
+  const raw=(args??'') as string;
+  if(raw.length>4096)throw new Error('Unsupported function arguments.');
+  const parts=raw.trim()?raw.split(','):[];
+  if(parts.length>64)throw new Error('Too many function arguments.');
+  const names=new Set<string>();
+  const argumentsSql=parts.map(part=>{
+    const m=/^\s*([A-Za-z_][A-Za-z0-9_]{0,62})\s+([A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*)?(?:\[\])?)\s*$/.exec(part);
+    if(!m)throw new Error('Unsupported function argument.');
+    const name=m[1].toLowerCase();
+    if(names.has(name))throw new Error('Duplicate function argument.');
+    names.add(name);
+    return escapeIdentifier(name)+' '+functionType(m[2],false);
+  }).join(', ');
+  let lang:string;
+  switch(language){case undefined:case 'plpgsql':lang='plpgsql';break;case 'sql':lang='sql';break;default:throw new Error('Unsupported function language.');}
+  return {args:argumentsSql,returns:functionType(returns??'trigger',true),language:lang};
+}
+
+/** A function body is a single escaped PostgreSQL string literal, never
+ * interpolated into a dollar-quoted SQL template. The body itself remains
+ * subject to the existing scoped function restrictions. */
+export function compileScopedFunctionLiteral(body:unknown):string{
+  if(typeof body!=='string')throw new Error('Function body must be a string.');
+  assertScopedSqlInput(body);
+  return escapeLiteral(validateScopedFunctionBody(body));
 }

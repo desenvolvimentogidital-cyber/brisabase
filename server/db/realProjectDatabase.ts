@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { postgres } from './postgres';
 import type { PoolClient, QueryConfig } from 'pg';
 import { ColumnDef, DbIndexDef, DbRelationshipDef, DbSchemaDef, TableDef } from './projectDatabase';
-import { compileScopedEditorSql, prepareScopedSql, validateScopedFunctionBody, scopedColumnDefault } from './scopedSql';
+import { compileScopedEditorSql, compileScopedFunctionLiteral, compileScopedFunctionSignature, scopedColumnDefault } from './scopedSql';
 import { migrateLegacyProjectMigrationHistory } from './legacy-compat.cjs';
 
 type Scope = { organizationId: string; projectId: string; environmentId: string };
@@ -516,8 +516,8 @@ export class RealProjectDatabase {
   public async createMigration(scope: Scope, name: string, sqlUp?: string, sqlDown?: string): Promise<any> {
     if (!identifier.test(name.replaceAll('-', '_'))) throw new Error('Invalid migration name.');
     const schema = await this.schema(scope); await this.internalTables(schema);
-    const preparedUp = sqlUp ? prepareScopedSql(sqlUp) : null;
-    if (sqlDown) prepareScopedSql(sqlDown);
+    const preparedUp = sqlUp ? compileScopedEditorSql(sqlUp) : null;
+    if (sqlDown) compileScopedEditorSql(sqlDown);
     const id = `mig_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`; const version = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14);
     const started = performance.now();
     if (preparedUp) {
@@ -525,9 +525,8 @@ export class RealProjectDatabase {
         if (preparedUp.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
         await client.query("SET LOCAL statement_timeout = '10000ms'");
         await client.query("SET LOCAL lock_timeout = '3000ms'");
-        await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
-        await this.bindScope(client,schema);
-        await client.query(preparedUp.sql);
+        await this.bindSqlEditorScope(client,schema);
+        await client.query(singleStatementQuery(preparedUp.text,preparedUp.values));
         if(preparedUp.kind==='ddl')await this.guardProjectTables(client,schema);
       });
     }
@@ -548,15 +547,14 @@ export class RealProjectDatabase {
     if (latest?.id !== migrationId) throw new Error('Only the most recently applied successful migration can be rolled back automatically.');
     const expectedChecksum = crypto.createHash('sha256').update(migration.sqlUp || '').digest('hex');
     if (migration.checksum && migration.checksum !== expectedChecksum) throw new Error('Migration checksum mismatch. Rollback was blocked.');
-    const prepared = prepareScopedSql(migration.sqlDown);
+    const prepared = compileScopedEditorSql(migration.sqlDown);
     const started = performance.now();
     await postgres.transaction(async (client) => {
       if (prepared.readOnly) await client.query('SET LOCAL TRANSACTION READ ONLY');
       await client.query("SET LOCAL statement_timeout = '30000ms'");
       await client.query("SET LOCAL lock_timeout = '3000ms'");
-      await client.query(`SET LOCAL search_path TO ${quote(schema)}, pg_catalog, pg_temp`);
-      await this.bindScope(client,schema);
-      await client.query(prepared.sql);
+      await this.bindSqlEditorScope(client,schema);
+      await client.query(singleStatementQuery(prepared.text,prepared.values));
       if(prepared.kind==='ddl')await this.guardProjectTables(client,schema);
       await client.query(`UPDATE ${quote(schema)}."__brisabase_migrations" SET status='rolled_back',rolled_back_at=now(),execution_time_ms=$2 WHERE id=$1`, [migrationId, Math.round(performance.now() - started)]);
     });
@@ -570,11 +568,15 @@ export class RealProjectDatabase {
 
   public async createFunction(scope: Scope, input: { name: string; arguments?: string; returnType?: string; language?: 'plpgsql' | 'sql'; definition: string }): Promise<any> {
     if (!identifier.test(input.name) || !input.definition || !['plpgsql', 'sql'].includes(input.language || 'plpgsql')) throw new Error('Invalid PostgreSQL function definition.');
-    const schema = await this.schema(scope); const returnType = input.returnType || 'trigger';
-    if (!/^[A-Za-z_][A-Za-z0-9_]*(?:\[\])?(?:\s+[A-Za-z_][A-Za-z0-9_]*)?$/.test(returnType)) throw new Error('Unsupported function return type.');
-    if (input.definition.includes('$brisabase$') || (input.arguments && !/^(?:\s*|\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*(?:\[\])?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s+[A-Za-z_][A-Za-z0-9_]*(?:\[\])?)*\s*)$/.test(input.arguments))) throw new Error('Unsupported PostgreSQL function arguments or body delimiter.');
-    const definition = validateScopedFunctionBody(input.definition);
-    await postgres.execute(`CREATE OR REPLACE FUNCTION ${quote(schema)}.${quote(input.name)}(${input.arguments || ''}) RETURNS ${returnType} LANGUAGE ${input.language || 'plpgsql'} SET search_path TO ${quote(schema)}, pg_catalog AS $brisabase$${definition}$brisabase$`);
+    const schema = await this.schema(scope);
+    const signature=compileScopedFunctionSignature(input.arguments,input.returnType,input.language);
+    const definition=compileScopedFunctionLiteral(input.definition);
+    await postgres.transaction(async client=>{
+      await client.query("SET LOCAL statement_timeout = '10000ms'");
+      await client.query("SET LOCAL lock_timeout = '3000ms'");
+      await this.bindSqlEditorScope(client,schema);
+      await client.query(singleStatementQuery(`CREATE OR REPLACE FUNCTION ${quote(schema)}.${quote(input.name)}(${signature.args}) RETURNS ${signature.returns} LANGUAGE ${signature.language} SECURITY INVOKER SET search_path TO ${quote(schema)}, pg_catalog, pg_temp AS ${definition}`));
+    });
     return (await this.getFunctions(scope)).find((item) => item.name === input.name) || null;
   }
 
