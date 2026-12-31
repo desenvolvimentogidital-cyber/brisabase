@@ -10,6 +10,7 @@ import {
   X
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { useConsoleQuery } from '../../brisabase/services/consoleQuery';
 
 interface NotificationPanelProps {
   isOpen: boolean;
@@ -17,10 +18,11 @@ interface NotificationPanelProps {
 }
 
 export const NotificationPanel: React.FC<NotificationPanelProps> = ({ isOpen, onClose }) => {
-  const { notifications, unreadNotificationsCount, markAllNotificationsRead, language } = useApp();
+  const { notifications, unreadNotificationsCount, markAllNotificationsRead, language, runtimeMode } = useApp();
   const isEnglish = language === 'en-US';
   const panelRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const events=useConsoleQuery<{events:{id:string;ruleName:string;severity:string;createdAt:string}[]}>(isOpen&&runtimeMode==='real'?'/api/observability/alerts':null,30000);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -39,7 +41,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ isOpen, on
   return (
     <div
       ref={panelRef}
-      className="absolute right-0 top-full mt-3 w-80 sm:w-96 rounded-2xl bg-[#07111F] border border-white/15 shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150 backdrop-blur-xl"
+      className="absolute right-0 top-full mt-3 w-[min(20rem,calc(100vw-2rem))] sm:w-96 rounded-2xl bg-[#07111F] border border-white/15 shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150 backdrop-blur-xl"
     >
       {/* Header */}
       <div className="p-4 border-b border-white/[0.08] bg-[#0B1628] flex items-center justify-between">
@@ -75,7 +77,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ isOpen, on
 
       {/* Notifications List */}
       <div className="max-h-96 overflow-y-auto divide-y divide-white/[0.04]">
-        {notifications.length === 0 ? (
+        {runtimeMode==='real'?<div className="p-3 space-y-2 text-sm text-slate-300">{events.error?<p role="alert">{events.error}</p>:events.loading&&!events.data?<p>Consultando eventos…</p>:events.data?.events.length?events.data.events.map(e=><div key={e.id} className="break-words rounded-lg border border-slate-800 p-3"><p className={e.severity==='critical'?'text-rose-300':'text-amber-300'}>{e.ruleName}</p><p className="text-xs text-slate-400">{new Date(e.createdAt).toLocaleString('pt-BR')}</p></div>):<p>{events.ready?'Nenhum evento confirmado.':'Selecione um projeto e ambiente.'}</p>}</div>:notifications.length === 0 ? (
           <div className="p-8 text-center text-slate-400 text-xs">
             {isEnglish ? 'No notifications right now.' : 'Nenhuma notificação no momento.'}
           </div>
@@ -122,7 +124,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ isOpen, on
         <button
           onClick={() => {
             onClose();
-            navigate('/logs');
+            navigate(runtimeMode==='real'?'/observability':'/logs');
           }}
           className="text-xs text-cyan-400 hover:text-cyan-300 font-semibold"
         >

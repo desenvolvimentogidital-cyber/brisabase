@@ -72,13 +72,13 @@ export function mapRealProject(project: BrisaBaseProject): Project {
   };
 }
 
+let scopeGeneration=0;
 export async function configureRealProjectScope(project: Project | null): Promise<Project | null> {
   if (!isRealMode || !project) return project;
 
-  if (project.organizationId) localStorage.setItem('brisabase.organizationId', project.organizationId);
-  localStorage.setItem('brisabase.projectId', project.id);
-
+  const generation=++scopeGeneration;
   const environments = await realProjectService.listEnvironments(project.id);
+  if(generation!==scopeGeneration)throw new Error('Seleção de projeto substituída.');
   const savedEnvironmentId = localStorage.getItem(`brisabase_environment_id:${project.id}`);
   const preferredType: Environment = project.category || 'development';
   const selected = environments.find((item) => item.id === savedEnvironmentId)
@@ -86,19 +86,23 @@ export async function configureRealProjectScope(project: Project | null): Promis
     || environments.find((item) => item.type === 'development')
     || environments[0];
 
-  if (selected) {
+  if (selected && project.organizationId) {
+    localStorage.setItem('brisabase.organizationId', project.organizationId);
+    localStorage.setItem('brisabase.projectId', project.id);
     localStorage.setItem('brisabase.environmentId', selected.id);
     localStorage.setItem(`brisabase_environment_id:${project.id}`, selected.id);
     project.environmentId = selected.id;
     project.category = selected.type;
   } else {
-    localStorage.removeItem('brisabase.environmentId');
+    clearRealScope();
+    throw new Error('Projeto sem ambiente válido.');
   }
 
   return project;
 }
 
 export function clearRealScope(): void {
+  scopeGeneration++;
   localStorage.removeItem('brisabase.organizationId');
   localStorage.removeItem('brisabase.projectId');
   localStorage.removeItem('brisabase.environmentId');

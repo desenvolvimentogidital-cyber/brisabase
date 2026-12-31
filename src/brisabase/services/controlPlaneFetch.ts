@@ -40,8 +40,11 @@ export function installControlPlaneFetch(): void {
     const request = input instanceof Request ? input : undefined;
     const firstInit = { ...init, headers: scopedHeaders(url, init.headers || request?.headers) };
     let response = await nativeFetch(input, firstInit);
-    if (response.status === 401 && await adminAuthService.refresh()) {
-      response = await nativeFetch(input, { ...init, headers: scopedHeaders(url, init.headers || request?.headers) });
+    if (response.status === 401 && !init.signal?.aborted && await adminAuthService.refresh() && !init.signal?.aborted) {
+      const retryHeaders=new Headers(firstInit.headers);
+      const token=adminAuthService.getAccessToken();
+      if(token)retryHeaders.set('Authorization','Bearer '+token);
+      response = await nativeFetch(input, { ...init, headers: retryHeaders });
     }
     return response;
   };

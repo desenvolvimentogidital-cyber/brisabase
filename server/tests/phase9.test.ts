@@ -33,6 +33,14 @@ export async function runPhase9Tests() {
   const rule = observability.createAlert({ name: `High latency ${suffix}`, metric: `phase9.latency.${suffix}`, operator: '>', threshold: 100, severity: 'critical', channels: ['webhook'], enabled: true, ...context });
   observability.metric(rule.metric, 120, 'histogram', { route: '/test' }, context);
   unsubscribe();
+  const isolatedRule=observability.createAlert({name:'Scope '+suffix,metric:'scope.'+suffix,operator:'>',threshold:1,severity:'warning',channels:['webhook'],enabled:true,...context});
+  observability.metric(isolatedRule.metric,3,'gauge',{}, {...context,environmentId:'foreign-environment'});
+  observability.metric(isolatedRule.metric,3,'gauge',{}, {...context,organizationId:'foreign-org'});
+  expect(!observability.alerts.listEvents().some(e=>e.ruleId===isolatedRule.id),'Foreign environment and organization cannot trigger scoped rule');
+  observability.metric(isolatedRule.metric,3,'gauge',{},context);
+  observability.metric(isolatedRule.metric,4,'gauge',{},context);
+  expect(observability.alerts.listEvents().filter(e=>e.ruleId===isolatedRule.id).length===1,'Scoped alert deduplication');
+  observability.alerts.remove(isolatedRule.id);
   expect(received === 1 && observability.alerts.listEvents().some((event) => event.ruleId === rule.id), 'Event Bus deve acionar métricas e alertas');
   observability.alerts.remove(rule.id);
   console.log('✅ Teste 3: métricas, Event Bus e Alert Engine.');

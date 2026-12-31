@@ -1,7 +1,7 @@
 name: BrisaBase S3 replacement qualification
 on:
   push:
-    branches: [hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03, hardening/brisabase-cloud-phase-04, hardening/brisabase-cloud-phase-05, hardening/brisabase-cloud-phase-06, hardening/brisabase-cloud-phase-07]
+    branches: [hardening/brisabase-cloud-phase-01, hardening/brisabase-cloud-phase-02, hardening/brisabase-cloud-phase-03, hardening/brisabase-cloud-phase-04, hardening/brisabase-cloud-phase-05, hardening/brisabase-cloud-phase-06, hardening/brisabase-cloud-phase-07, hardening/brisabase-cloud-phase-08]
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
       - name: Test real S3 operations and scoped IAM on disposable RustFS
         run: bash scripts/qualify-rustfs-s3.sh
       - name: Recover encrypted backup from independent disposable RustFS and PostgreSQL
-        if: github.ref_name == 'hardening/brisabase-cloud-phase-07'
+        if: github.ref_name == 'hardening/brisabase-cloud-phase-07' || github.ref_name == 'hardening/brisabase-cloud-phase-08'
         env:
           BRISABASE_DISPOSABLE_BACKUP_DRILL: 'true'
         run: bash scripts/qualify-backup-replica.sh

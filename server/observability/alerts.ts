@@ -47,12 +47,12 @@ export class AlertEngine {
     const rule = this.rules.get(id); if (!rule) throw new Error('Alert rule not found.'); const updated = { ...rule, ...input, id: rule.id, createdAt: rule.createdAt, updatedAt: new Date().toISOString() }; this.validate(updated); this.rules.set(id, updated); return updated;
   }
   public remove(id: string): boolean { return this.rules.delete(id); }
-  public list(context: TelemetryContext = {}): AlertRule[] { return Array.from(this.rules.values()).filter((rule) => (!context.projectId || rule.projectId === context.projectId) && (!context.environmentId || rule.environmentId === context.environmentId)); }
-  public listEvents(limit = 100, context: TelemetryContext = {}): AlertEvent[] { return this.events.filter((event) => (!context.projectId || event.projectId === context.projectId) && (!context.environmentId || event.environmentId === context.environmentId)).slice(0, limit); }
+  public list(context: TelemetryContext = {}): AlertRule[] { return Array.from(this.rules.values()).filter((rule) => (!context.organizationId || rule.organizationId === context.organizationId) && (!context.projectId || rule.projectId === context.projectId) && (!context.environmentId || rule.environmentId === context.environmentId)); }
+  public listEvents(limit = 100, context: TelemetryContext = {}): AlertEvent[] { return this.events.filter((event) => (!context.organizationId || event.organizationId === context.organizationId) && (!context.projectId || event.projectId === context.projectId) && (!context.environmentId || event.environmentId === context.environmentId)).slice(0, limit); }
   public evaluate(point: MetricPoint): AlertEvent[] {
     const created: AlertEvent[] = [];
     for (const rule of this.rules.values()) {
-      if (!rule.enabled || rule.metric !== point.name || (rule.projectId && rule.projectId !== point.projectId)) continue;
+      if (!rule.enabled || rule.metric !== point.name || (rule.projectId && rule.projectId !== point.projectId) || (rule.organizationId && rule.organizationId !== point.organizationId) || (rule.environmentId && rule.environmentId !== point.environmentId)) continue;
       const matches = rule.operator === '>' ? point.value > rule.threshold : rule.operator === '>=' ? point.value >= rule.threshold : rule.operator === '<' ? point.value < rule.threshold : rule.operator === '<=' ? point.value <= rule.threshold : point.value === rule.threshold;
       if (!matches) continue;
       const duplicate = this.events.find((event) => event.ruleId === rule.id && event.status === 'open' && Date.now() - Date.parse(event.createdAt) < 60_000);

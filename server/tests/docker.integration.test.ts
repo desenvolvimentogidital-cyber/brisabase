@@ -837,6 +837,15 @@ async function run(): Promise<void> {
   const observed = await request(`/rest/v1/${table}?select=id&limit=1`, { headers: { ...serviceHeaders, 'x-request-id': `req_${runId}` } });
   await expectStatus(observed, 200, 'observability request');
   assert.equal(observed.headers.get('x-request-id'), `req_${runId}`);
+  const consoleSummary=await expectStatus(await request('/api/observability/console-summary?range=24h',{headers:controlHeaders}),200,'console real summary');
+  assert.ok(Number.isInteger(consoleSummary.registeredUsers)&&consoleSummary.sampleCount<=10000&&Array.isArray(consoleSummary.health));
+  const consoleAudit=await expectStatus(await request('/api/observability/audit?limit=1',{headers:controlHeaders}),200,'console scoped audit');
+  assert.ok(consoleAudit.items.length<=1&&typeof consoleAudit.hasMore==='boolean');
+  for(const row of consoleAudit.items)assert.ok(!('metadata' in row)&&!('ip_address' in row)&&!('user_agent' in row));
+  await expectStatus(await request('/api/observability/audit?limit=51',{headers:controlHeaders}),400,'console audit limit');
+  await expectStatus(await request('/api/observability/audit',{headers:{...controlHeaders,'x-environment-id':'nonexistent-console-environment'}}),403,'console audit rejects mismatched environment');
+  const deniedConsole=await request('/api/observability/console-summary',{headers:serviceHeaders});
+  assert.ok([401,403].includes(deniedConsole.status),'Data-plane credentials cannot access administrative console');
 
   // Logout revokes the backing PostgreSQL session and closes the access path.
   await expectStatus(await request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${accessA}` } }), 200, 'logout');

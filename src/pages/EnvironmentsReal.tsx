@@ -6,7 +6,6 @@ import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { useApp } from '../context/AppContext';
-import { configureRealProjectScope } from '../services/runtime';
 
 type EnvironmentRow = {
   id: string;
@@ -78,9 +77,7 @@ export const EnvironmentsReal: React.FC = () => {
   const activate = async (item: EnvironmentRow) => {
     if (!activeProject) return;
     localStorage.setItem(`brisabase_environment_id:${activeProject.id}`, item.id);
-    activeProject.environmentId = item.id;
-    activeProject.category = item.type;
-    await configureRealProjectScope(activeProject);
+    await refreshProjects();
     showToast('Ambiente ativo alterado', `${item.name} (${item.type})`, 'info');
   };
 

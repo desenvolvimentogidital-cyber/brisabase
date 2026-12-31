@@ -15,8 +15,8 @@ Uma fase só fica CONCLUÍDA quando os critérios de aceite estão verdes, com S
 | 04 Storage | EM IMPLEMENTAÇÃO | S3 compatível mantido; streaming, multipart concorrente e retomável, quotas, checksums, lifecycle, testes de objetos grandes |
 | 05 Realtime | EM IMPLEMENTAÇÃO | Autorização, reconexão, entrega/idempotência, backpressure, carga e recuperação |
 | 06 Hosting/Deploy | PENDENTE | HTTPS, isolamento de workloads, publicação e rollback verificados; sem Docker socket exposto ao plano público |
-| 07 Segurança e backup | EM PREPARAÇÃO | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
-| 08 Console | PENDENTE | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
+| 07 Segurança e backup | HOMOLOGAÇÃO TÉCNICA APROVADA (598f372c; validação operacional pendente) | Backups independentes, restauração de DB e objetos, RPO/RTO, firewall, segredos e revisão de segurança |
+| 08 Console | CANDIDATO INTEGRADO | Painel mobile, métricas por projeto, quotas, alertas e trilha de auditoria |
 | 09 Certificação integrada | PENDENTE | Gate completo no SHA candidato, carga mista, browser, restauração e release imutável |
 | 10 Implantação VPS | DEPENDE DE CONTRATAÇÃO | DNS/TLS/WSS, capacidade, disco, monitoramento, smoke, backup e rollback no servidor real |
 | 11 Migração de aplicativos | DEPENDE DA FASE 10 | Piloto de baixo risco, reconciliação, rollback, migração gradual e Diga Aí por último |
@@ -402,3 +402,23 @@ e1547949: SARIF PR zero e push um novo alerta de SQL em CREATE TYPE ENUM; os qua
 ### Auditoria final — correção de tipagem ENUM
 
 837178a2: ambos os relatórios SARIF completos (PR e push) com zero resultados e 535 artefatos cada, hashes conferidos. CI falhou TS2769 em databasePhase2.ts; candidato seguinte usa QueryConfig & {queryMode:'extended'}, sem retirar as proteções ENUM. Homologação integral do novo SHA e auditoria de encerramento pendentes. Não transferir status verde entre commits.
+
+## Fase 08 — Console, pacote consolidado
+
+Base imutável 598f372c0a724197bba17c60151a98475b01c705; auditoria fase 07 PR 66 comment 8257502318. Branch hardening/brisabase-cloud-phase-08, sem merge ou deploy.
+
+| Subetapa | Entrega candidata | Critério de aceite |
+|---|---|---|
+| 08.1 | Componentes responsivos, layout por escopo | Browser desktop/tablet/mobile sem overflow |
+| 08.2 | Dashboard real, usuários cadastrados, saúde, reservas/cotas | Ausência distinta de zero; erro explícito |
+| 08.3 | Seleção de projeto/ambiente aguarda resolução e protege retry | Troca rápida e escopo incompatível |
+| 08.4 | Janela 24h/7d, até 10k amostras, abas sob demanda | Medição e período corretos |
+| 08.5 | Reservas por projeto e cotas existentes por organização, avisos 80/100% | Enforcement existente preservado |
+| 08.6 | Notificações reais, regras e eventos; isolamento org/projeto/ambiente | Deduplicação 60s, negativos entre escopos |
+| 08.7 | Auditoria filtrada por ação/ator/data, páginas de 50, exportação JSON de campos seguros | Owner/admin e escopo verificados |
+| 08.8 | AbortController, descarte por chave, polling sequencial e aba visível | Sem respostas obsoletas |
+| 08.9 | Regressões unitárias e browser; gates cumulativos | 6/6 e ambos SARIF zero no mesmo SHA |
+
+Limites: amostras não representam tráfego integral; reservas não equivalem a CPU/RAM físicas. Cotas individuais configuráveis de DB/storage/API e enforcement abrangente ainda requerem revisão; mostra limites já existentes, não ativa cobrança. Notificações são eventos recentes, não leitura persistente por usuário, push externo ou resolução automática de incidentes. Auditoria por ambiente não substitui trilha organizacional; exportação da página atual apenas. Qualificação do VPS fica na fase 10. Testar cada critério, não declarar concluído antes das evidências. Nenhum serviço pago.
+
+Pacote integrado: habilitados workflows push CodeQL, Production Gate, executor e S3 na fase 08, mantendo recuperação independente no gate S3 e CI/CodeQL do PR. Regressões Docker para resumo real, auditoria limitada, projeção segura, ambiente inválido e credencial data-plane; contratos de escopo/cancelamento e browser para aba ativa. Cancelamento de reserva exige confirmação. Não transferir a homologação da fase 07 ao novo candidato.
