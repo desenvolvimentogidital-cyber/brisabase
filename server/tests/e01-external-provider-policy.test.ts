@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   await assert.rejects(assertIndependentTransition('independent',async()=>{preflightReads++;return true;}),{code:'INDEPENDENT_TRANSITION_BLOCKED'});
   await assert.rejects(assertIndependentTransition('independent',async()=>{throw new Error('unavailable');}),/unavailable/);
   assert.equal(preflightReads,2);
-  const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle','enterprise-sso','enterprise-scim','enterprise-siem','enterprise-dns','alert-webhook','otlp','application-webhook','external-smtp'];
+  const providers: DeferredProvider[] = ['fcm','sms','ai','oauth','neon','paddle','enterprise-sso','enterprise-scim','enterprise-siem','enterprise-dns','alert-webhook','otlp','application-webhook','external-smtp','hosting-dns'];
   assert.equal(parseExternalProviderProfile(undefined), 'legacy');
   assert.equal(parseExternalProviderProfile('legacy'), 'legacy');
   assert.equal(parseExternalProviderProfile('independent'), 'independent');
@@ -138,6 +138,10 @@ async function main(): Promise<void> {
       await assert.rejects(emailService.sendEmail({to:'synthetic@example.invalid',subject:'test',body:'test'}),blocked);
       assert.equal((await emailService.healthCheck()).status,'degraded');
     } finally { Object.assign(config.smtp,originalSmtp); }
+    const { hostingEngine } = await import('../platform/hostingEngine');
+    const hostingCtx = {organizationId:'synthetic',projectId:'synthetic',environmentId:'synthetic',userId:'synthetic',role:'owner'};
+    await assert.rejects(hostingEngine.addDomain(hostingCtx,'synthetic','example.invalid'),blocked);
+    await assert.rejects(hostingEngine.verifyDomain(hostingCtx,'synthetic','synthetic'),blocked);
     assert.equal(calls,0,'No fetch call may be attempted');
     console.log('E01 provider policy: legacy compatibility checks and direct denial checks passed; 0 fetch calls.');
   } finally { globalThis.fetch = originalFetch; }

@@ -10,6 +10,7 @@ import { realStorageEngine, hostingStorageContext } from '../storage/realStorage
 import type { PoolClient } from 'pg';
 import { StorageOpContext } from '../storage/types';
 import { config } from '../config';
+import { assertExternalProviderAllowed } from '../security/externalProviderPolicy';
 import { redisClient } from '../redis';
 
 export type HostingContext = {
@@ -466,7 +467,7 @@ export class HostingEngine {
   }
 
   public async addDomain(ctx: HostingContext, siteId: string, value: string): Promise<any> {
-    this.assertManage(ctx); if (!config.hosting.customDomainsEnabled) throw new Error('Custom hosting domains are disabled.');
+    this.assertManage(ctx); assertExternalProviderAllowed(config.externalProviderProfile, 'hosting-dns'); if (!config.hosting.customDomainsEnabled) throw new Error('Custom hosting domains are disabled.');
     if (!await this.scopedSite(ctx,siteId)) throw new Error('Hosting site not found.');
     const domain=hostname(value);
     if (reservedHostingDomain(domain)) throw new Error('Reserved platform hostname is invalid for Hosting.');
@@ -478,6 +479,7 @@ export class HostingEngine {
 
   public async verifyDomain(ctx: HostingContext, siteId: string, domainId: string): Promise<any> {
     this.assertManage(ctx);
+    assertExternalProviderAllowed(config.externalProviderProfile, 'hosting-dns');
     const row=(await postgres.query<any>('SELECT * FROM hosting_domains WHERE id=$1 AND site_id=$2 AND organization_id=$3 AND project_id=$4 AND environment_id=$5',[domainId,siteId,ctx.organizationId,ctx.projectId,ctx.environmentId]))[0];
     if(!row) throw new Error('Hosting domain not found.');
     if(!config.hosting.enabled||!config.hosting.customDomainsEnabled||reservedHostingDomain(row.hostname))throw new Error('Hosting domain verification disabled or invalid.');

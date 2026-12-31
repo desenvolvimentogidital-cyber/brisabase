@@ -1,6 +1,6 @@
 /** E01: explicit provider policy. Not a network sandbox; legacy remains the default. */
 export type ExternalProviderProfile = 'legacy' | 'independent';
-export type DeferredProvider = 'fcm' | 'sms' | 'ai' | 'oauth' | 'neon' | 'paddle' | 'enterprise-sso' | 'enterprise-scim' | 'enterprise-siem' | 'enterprise-dns' | 'alert-webhook' | 'otlp' | 'application-webhook' | 'external-smtp';
+export type DeferredProvider = 'fcm' | 'sms' | 'ai' | 'oauth' | 'neon' | 'paddle' | 'enterprise-sso' | 'enterprise-scim' | 'enterprise-siem' | 'enterprise-dns' | 'alert-webhook' | 'otlp' | 'application-webhook' | 'external-smtp' | 'hosting-dns';
 
 export function parseExternalProviderProfile(value: string | undefined): ExternalProviderProfile {
   if (value === undefined || value === 'legacy') return 'legacy';

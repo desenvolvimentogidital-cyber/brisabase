@@ -121,3 +121,7 @@ E01-K aprovado. Novo gate testa persistência criptografada após restart e rest
 ## E01-M — auditoria de lacunas dirigida
 
 E01-L aprovado. 46 IDs tiveram fontes inspecionadas e lacunas delimitadas por evidência estática (328/411 com referências, 83 sem referência individual). Kotlin permanece preview, cache SDK é Map em memória, journal Realtime não equivale a sync offline completo; NoSQL usa mockApi; importadores específicos não demonstrados na árvore. Não contabilizar lacunas como funcionalidades implementadas. Novo job legacy-regression usa npm run test:ci em runner padrão, sem deploy/artefatos ou serviços contratados.
+
+## E01-N — consolidação das referências, licenças e carga (pendente)
+
+Todas as 411 linhas receberam referência estática; 83 novas avaliações não são funcionalidades prontas. E01-M policy e Compose verdes, regressão não chegou a executar por falha de download de action no runner. O novo gate reutiliza instalação do job policy e mantém SHA pins. Inventário de license/notice real (hash, arquivo e declaração) após npm ci, sem concluir conformidade; atenção especial a libvips LGPL, lightningcss MPL, caniuse-lite CC-BY e imagens/OS. Bloqueio de cadastro e verificação DNS de domínio Hosting em independent, preservando legado. Carga REST isolada e medições, sem produção, deploy ou contratação. Acesso administrativo, dados e F09 não promovidos.

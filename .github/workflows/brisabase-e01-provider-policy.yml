@@ -15,6 +15,9 @@ on:
       - 'server/webhooks/webhookEngine.ts'
       - 'server/auth/oauth.ts'
       - 'server/platform/messagingEngine.ts'
+      - 'server/platform/hostingEngine.ts'
+      - 'scripts/e01-installed-license-inventory.cjs'
+      - 'server/tests/docker.load.test.ts'
       - 'server/platform/advancedPlatformEngine.ts'
       - 'server/backup/neonPitrProvider.ts'
       - 'docker-compose.local.yml'
@@ -33,7 +36,7 @@ permissions:
 jobs:
   policy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,6 +50,15 @@ jobs:
       - run: npm run test:e01:providers
       - name: Legacy static contracts
         run: node server/tests/auth-phase3-contract.test.cjs && node server/tests/advanced-platform-phase7-contract.test.cjs && node server/tests/billing-enterprise-iac-phase8-contract.test.cjs && node server/tests/storage-realtime-webhooks-phase4-contract.test.cjs
+      - name: Inventory installed license and notice files
+        run: node scripts/e01-installed-license-inventory.cjs
+      - name: Run cumulative legacy regression
+        env:
+          BRISABASE_EXTERNAL_PROVIDER_PROFILE: legacy
+          BILLING_PROVIDER: disabled
+        run: npm run test:ci
+      - name: Verify SDK build and cumulative phase contracts
+        run: npm run build:sdk && npm run phase8:verify
 
   independent-compose:
     needs: policy
@@ -96,28 +108,15 @@ jobs:
           docker compose exec -T -e BRISABASE_REAL_E2E=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_MAILPIT_URL=http://mailpit:8025 brisabase node --experimental-strip-types /tmp/e01-password-recovery.ts
       - name: Verify encrypted backup persistence, actual restore and mandatory SSO transition
         run: bash scripts/qualify-e01-recovery.sh
+      - name: Run independent REST load qualification and measure resources
+        run: |
+          docker compose exec -T brisabase sh -c 'cat > /tmp/e01-load.ts' < server/tests/docker.load.test.ts
+          docker compose exec -T -e BRISABASE_LOAD_SMOKE=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_LOAD_REQUESTS=300 -e BRISABASE_LOAD_ROUNDS=2 -e BRISABASE_LOAD_CONCURRENCY=15 -e BRISABASE_LOAD_P95_MS=2000 brisabase node --experimental-strip-types /tmp/e01-load.ts
+          docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'
+          docker compose exec -T brisabase df -h /app /tmp
       - name: Print diagnostics on failure
         if: failure()
         run: docker compose ps -a && docker compose logs --no-color --tail 100
       - name: Remove only this disposable stack
         if: always()
         run: docker compose down --volumes --remove-orphans
-
-  legacy-regression:
-    needs: policy
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    env:
-      BRISABASE_EXTERNAL_PROVIDER_PROFILE: legacy
-      BILLING_PROVIDER: disabled
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22
-      - run: npm ci --no-audit --no-fund
-      - run: npm run release:manifest:verify
-      - name: Run legacy unit, security and build regression
-        run: npm run test:ci
