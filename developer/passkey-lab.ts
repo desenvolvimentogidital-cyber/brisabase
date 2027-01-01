@@ -94,3 +94,14 @@ button('report').onclick=()=>{
   const link=document.createElement('a');link.href=url;link.download='brisabase-passkey-lab.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
 render();
+
+// Render-only convenience: the dedicated harness supplies public fixture
+// identifiers and the exact running Git SHA. No password is returned.
+if(location.hostname.endsWith('.onrender.com'))void fetch('/lab-config',{cache:'no-store',credentials:'omit',redirect:'error'}).then(async res=>{
+ if(!res.ok)return;
+ const data=await res.json();
+ if(stepIndex!==0||busy)return;
+ for(const [id,value] of Object.entries({project:data.project,environment:data.environment,email:data.email,release:data.release})){
+  if(typeof value==='string')input(id).value=value;
+ }
+}).catch(()=>undefined);

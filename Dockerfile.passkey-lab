@@ -1,0 +1,22 @@
+# Disposable device qualification only. Never use for platform hosting.
+FROM node:22.18.0-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN npm run build:sdk && npx vite build --config vite.passkey-lab.config.ts && ./node_modules/.bin/esbuild scripts/passkey-render-server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/lab-server.cjs
+RUN npm prune --omit=dev --no-audit --no-fund
+
+FROM postgres:16.10-bookworm
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends redis-server ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/* && useradd --system --create-home --shell /bin/sh labapp
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+WORKDIR /app
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/server/db/migrations ./server/db/migrations
+COPY --from=build /app/server/db/migrate.cjs /app/server/db/legacy-compat.cjs /app/server/db/pg-ssl-options.cjs ./server/db/
+COPY --from=build /app/scripts/passkey-render-start.sh ./scripts/passkey-render-start.sh
+ENV NODE_ENV=production PORT=10000
+EXPOSE 10000
+ENTRYPOINT ["/bin/sh","/app/scripts/passkey-render-start.sh"]
