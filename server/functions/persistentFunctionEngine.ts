@@ -6,6 +6,7 @@ import { realProjectDatabase } from '../db/realProjectDatabase';
 import { realAuthRepository } from '../auth/realAuthRepository';
 import { encryptSecret, decryptSecret } from '../auth/cryptoUtils';
 import { realStorageEngine } from '../storage/realStorageEngine';
+import { StoragePathUtils } from '../storage/pathUtils';
 import { realtimeEngine } from '../realtime/realtimeEngine';
 import { redisClient } from '../redis';
 import { securityEngine } from '../security/securityEngine';
@@ -267,10 +268,38 @@ export class PersistentFunctionEngine {
     if (action === 'database.insert') { if (!securityEngine.evaluate(security, 'table', String(args.table), 'INSERT', undefined, args.values).allowed) throw new Error('RLS denied database insert.'); return realProjectDatabase.insertRow(scope, String(args.table), args.values); }
     if (action === 'database.update') { const existing = await realProjectDatabase.getRow(scope, String(args.table), args.id); if (!existing) throw new Error('Database record not found.'); if (!securityEngine.evaluate(security, 'table', String(args.table), 'UPDATE', existing, { ...existing, ...args.values }).allowed) throw new Error('RLS denied database update.'); return realProjectDatabase.updateRow(scope, String(args.table), args.id, args.values); }
     if (action === 'database.delete') { const existing = await realProjectDatabase.getRow(scope, String(args.table), args.id); if (!existing) return false; if (!securityEngine.evaluate(security, 'table', String(args.table), 'DELETE', existing).allowed) throw new Error('RLS denied database delete.'); return realProjectDatabase.deleteRow(scope, String(args.table), args.id); }
-    if (action === 'auth.getUser') return request.userId ? realAuthRepository.findUserById(request.userId) : null;
-    if (action === 'storage.upload') { const raw = args.data?.__binary ? Buffer.from(args.data.__binary) : Buffer.from(typeof args.data === 'string' ? args.data : JSON.stringify(args.data ?? '')); const result = await realStorageEngine.upload({ ...ctx, role: security.role }, String(args.bucket), String(args.path), raw, args.options?.contentType || 'application/octet-stream', args.options || {}); const { storageKey: _internal, ...safe } = result; return safe; }
-    if (action === 'storage.download') { const result = await realStorageEngine.stream({ ...ctx, role: security.role }, String(args.bucket), String(args.path)); if (!result) throw new Error('Storage object not found.'); const chunks: Buffer[] = []; for await (const chunk of result.stream) chunks.push(Buffer.from(chunk)); const { storageKey: _internal, ...safe } = result.object; return { object: safe, base64: Buffer.concat(chunks).toString('base64') }; }
-    if (action === 'storage.signedUrl') { const bucket = String(args.bucket); const path = String(args.path); if (!await realStorageEngine.object({ ...ctx, role: security.role }, bucket, path)) throw new Error('Storage object not found.'); const token = realStorageEngine.signedToken({ ...ctx, role: security.role }, bucket, path, 'read', Number(args.expiresIn || 3600)); const encoded = path.split('/').map(encodeURIComponent).join('/'); return { signedUrl: config.publicUrl(`/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encoded}?token=${encodeURIComponent(token.token)}`, 'storage'), expiresAt: token.expiresAt }; }
+    if (action === 'auth.getUser') {
+      const user=request.userId?await realAuthRepository.findUserById(request.userId):null;
+      if(!user||user.status!=='active'||user.project_id!==ctx.projectId||user.environment_id!==ctx.environmentId)return null;
+      // RPC must never expose password hashes or internal credential material.
+      const {password_hash:_passwordHash,...safe}=user;return safe;
+    }
+    if (['storage.upload','storage.download','storage.signedUrl'].includes(action)) {
+      const bucket=typeof args.bucket==='string'?args.bucket.toLowerCase():'';
+      const path=StoragePathUtils.normalizePath(args.path);
+      if(!StoragePathUtils.isValidBucketName(bucket)||bucket==='bb-hosting'||!path)throw new Error('Invalid storage resource.');
+      const storageContext={...ctx,userId:security.userId,role:security.role,claims:security.claims,bypassRls:security.bypassRls};
+      const current=await realStorageEngine.object(storageContext,bucket,path);
+      const row=current?{path:current.path,owner_id:current.createdBy}:undefined;
+      const operation=action==='storage.upload'?(current?'UPDATE':'INSERT'):'SELECT';
+      const proposed=action==='storage.upload'?{path,owner_id:security.userId}:undefined;
+      if(!securityEngine.evaluate(security,'storage',bucket+'/'+path,operation,row,proposed,path).allowed)throw new Error('RLS denied storage operation.');
+      if(action==='storage.upload'){
+        const raw=args.data?.__binary?Buffer.from(args.data.__binary):Buffer.from(typeof args.data==='string'?args.data:JSON.stringify(args.data??''));
+        const result=await realStorageEngine.upload(storageContext,bucket,path,raw,args.options?.contentType||'application/octet-stream',args.options||{});
+        const {storageKey:_internal,...safe}=result;return safe;
+      }
+      if(!current)throw new Error('Storage object not found.');
+      if(action==='storage.download'){
+        const result=await realStorageEngine.stream(storageContext,bucket,path);
+        if(!result)throw new Error('Storage object not found.');
+        const chunks:Buffer[]=[];for await(const chunk of result.stream)chunks.push(Buffer.from(chunk));
+        const {storageKey:_internal,...safe}=result.object;return {object:safe,base64:Buffer.concat(chunks).toString('base64')};
+      }
+      const token=realStorageEngine.signedToken(storageContext,bucket,path,'read',Number(args.expiresIn||3600));
+      const encoded=path.split('/').map(encodeURIComponent).join('/');
+      return {signedUrl:config.publicUrl('/storage/v1/object/sign/'+encodeURIComponent(bucket)+'/'+encoded+'?token='+encodeURIComponent(token.token),'storage'),expiresAt:token.expiresAt};
+    }
     if (action === 'storage.publicUrl') return { publicUrl: `/storage/v1/object/public/${encodeURIComponent(String(args.bucket))}/${String(args.path).split('/').map(encodeURIComponent).join('/')}?project=${encodeURIComponent(ctx.projectId)}&environment=${encodeURIComponent(ctx.environmentId)}` };
     if (action === 'realtime.broadcast') return { sent: realtimeEngine.publishChannelEvent(ctx.projectId, ctx.environmentId, String(args.channel), String(args.event), args.payload) };
     if (action === 'queue.enqueue') return this.enqueue(ctx, String(args.queue), item.id, args.payload, args.options || {});

@@ -1,12 +1,11 @@
 import { rateLimit } from 'express-rate-limit';
 import { routeLimitOptions } from '../security/httpRateLimit';
 import { Router } from 'express';
-import { enterpriseEngine, EnterpriseContext } from '../enterprise/enterpriseEngine';
+import { enterpriseEngine, EnterpriseContext, EnterpriseEngine } from '../enterprise/enterpriseEngine';
 import { controlRepository } from '../db/controlRepository';
 import { postgres } from '../db/postgres';
 
 export const enterpriseManagementRouter=Router();
-export const enterprisePublicRouter=Router();
 export const scimRouter=Router();
 
 function ctx(req:any):EnterpriseContext{if(!req.organizationId||!req.user?.id||!req.user?.role)throw new Error('Organization and administrative user scope are required.');return{organizationId:req.organizationId,userId:req.user.id,role:req.user.role,ip:req.ip,userAgent:req.headers['user-agent']};}
@@ -38,8 +37,15 @@ enterpriseManagementRouter.post('/api/enterprise/siem/:id/deliver',async(req,res
 enterpriseManagementRouter.get('/api/enterprise/audit/export',async(req,res)=>{try{const rows=await enterpriseEngine.auditExport(ctx(req),Number(req.query.limit)||1000);if(String(req.query.format||'json')==='ndjson'){res.type('application/x-ndjson').send(rows.map(x=>JSON.stringify(x)).join('\n')+'\n');return;}res.json(rows);}catch(e){fail(res,e);}});
 enterpriseManagementRouter.get('/api/enterprise/compliance',async(req,res)=>{try{res.json(await enterpriseEngine.compliance(ctx(req)));}catch(e){fail(res,e);}});
 
-enterprisePublicRouter.get('/enterprise/v1/sso/:id/start',async(req,res)=>{try{const url=await enterpriseEngine.startSso(req.params.id,typeof req.query.redirect==='string'?req.query.redirect:undefined);res.redirect(302,url);}catch(e){fail(res,e,'SSO_START_FAILED');}});
-enterprisePublicRouter.all('/enterprise/v1/sso/:id/callback',async(req,res)=>{try{const data={...req.query,...req.body};const result=await enterpriseEngine.finishSso(req.params.id,data);const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.toString());}catch(e){fail(res,e,'SSO_CALLBACK_FAILED');}});
+export function createEnterprisePublicRouter(engine:Pick<EnterpriseEngine,'startSso'|'finishSso'>=enterpriseEngine){
+const enterprisePublicRouter=Router();
+enterprisePublicRouter.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});
+enterprisePublicRouter.get('/enterprise/v1/sso/:id/start',async(req,res)=>{try{const url=await engine.startSso(req.params.id,typeof req.query.redirect==='string'?req.query.redirect:undefined);res.redirect(302,url);}catch(e){fail(res,e,'SSO_START_FAILED');}});
+enterprisePublicRouter.all('/enterprise/v1/sso/:id/callback',async(req,res)=>{try{const data={...req.query,...req.body};const result=await engine.finishSso(req.params.id,data);const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.toString());}catch(e){fail(res,e,'SSO_CALLBACK_FAILED');}});
+
+return enterprisePublicRouter;
+}
+export const enterprisePublicRouter=createEnterprisePublicRouter();
 
 const SCIM='urn:ietf:params:scim:schemas:core:2.0:User';
 const LIST='urn:ietf:params:scim:api:messages:2.0:ListResponse';
