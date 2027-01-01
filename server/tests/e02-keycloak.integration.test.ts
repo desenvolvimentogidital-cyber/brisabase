@@ -17,6 +17,8 @@ const pgPort=Number(process.env.BRISABASE_POSTGRES_PORT),redisPort=Number(proces
 for(const port of [pgPort,redisPort])assert.ok(Number.isInteger(port)&&port>1024&&port<=65535);
 const suffix=crypto.randomBytes(6).toString('hex'),org='org_local_1',domain='keycloak-'+suffix+'.invalid',userId='usr_kc_'+suffix,email='viewer@'+domain,subject=crypto.randomUUID();
 const otherEmail='other@'+domain,otherSubject=crypto.randomUUID();
+const jitEmail='jit@'+domain,jitSubject=crypto.randomUUID(),jitId='usr_jit_'+suffix;
+const collisionEmail='collision@'+domain,collisionSubject=crypto.randomUUID(),collisionId='usr_collision_'+suffix,existingId='usr_existing_'+suffix;
 const clientId='brisabase-'+suffix,secret=crypto.randomBytes(32).toString('hex'),realm='bb-'+suffix;
 const loginPassword=crypto.randomBytes(32).toString('hex')+'!Aa1';
 const container='brisabase-e02-kc-'+suffix;
@@ -63,7 +65,7 @@ async function main(){
   process.env.APP_URL=origin;process.env.API_URL=origin;process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE='independent';process.env.BILLING_PROVIDER='disabled';
   process.env.SMTP_ENABLED='false';process.env.SMTP_HOST='';process.env.SMTP_USER='';process.env.SMTP_PASSWORD='';process.env.SMTP_SECURE='false';
   process.env.ALERT_WEBHOOK_ENABLED='false';process.env.ALERT_WEBHOOK_URL='';process.env.ALERT_WEBHOOK_TOKEN='';process.env.OTEL_EXPORTER_OTLP_ENDPOINT='';
-  const trust={organizationId:org,domain,issuer,authorizationEndpoint:endpoint+'/auth',tokenEndpoint:endpoint+'/token',userinfoEndpoint:endpoint+'/userinfo',jwksUri:endpoint+'/certs',clientId,ip:'127.0.0.1',caPem:cert,identities:[{subject,userId,email}]};
+  const trust={organizationId:org,domain,issuer,authorizationEndpoint:endpoint+'/auth',tokenEndpoint:endpoint+'/token',userinfoEndpoint:endpoint+'/userinfo',jwksUri:endpoint+'/certs',clientId,ip:'127.0.0.1',caPem:cert,identities:[{subject,userId,email},{subject:jitSubject,userId:jitId,email:jitEmail,provision:true},{subject:collisionSubject,userId:collisionId,email:collisionEmail,provision:true}]};
   process.env.BRISABASE_LOCAL_OIDC_TRUST=JSON.stringify(trust);
   const {config}=await import('../config');assert.equal(config.externalProviderProfile,'independent');
   pg=(await import('../db/postgres')).postgres;redis=(await import('../redis')).redisClient;await pg.initialize();initialized=true;await redis.connect();
@@ -85,7 +87,7 @@ async function main(){
   const saved=await engine.saveSso(ctx,input);connection=saved.id;
   const callback=origin+'/enterprise/v1/sso/'+connection+'/callback';
   const kcUser=(id:string,address:string)=>({id,username:address,email:address,emailVerified:true,enabled:true,firstName:'Disposable',lastName:'Viewer',requiredActions:[],credentials:[{type:'password',value:loginPassword,temporary:false}]});
-  writeFileSync(realmFile,JSON.stringify({realm,enabled:true,sslRequired:'all',registrationAllowed:false,resetPasswordAllowed:false,loginWithEmailAllowed:true,duplicateEmailsAllowed:false,users:[kcUser(subject,email),kcUser(otherSubject,otherEmail)],clients:[{clientId,enabled:true,protocol:'openid-connect',publicClient:false,secret,standardFlowEnabled:true,directAccessGrantsEnabled:false,implicitFlowEnabled:false,serviceAccountsEnabled:false,redirectUris:[callback],webOrigins:[origin],defaultClientScopes:['profile','email'],attributes:{'pkce.code.challenge.method':'S256','id.token.signed.response.alg':'RS256'}}]}),{mode:0o644,flag:'wx'});
+  writeFileSync(realmFile,JSON.stringify({realm,enabled:true,sslRequired:'all',registrationAllowed:false,resetPasswordAllowed:false,loginWithEmailAllowed:true,duplicateEmailsAllowed:false,users:[kcUser(subject,email),kcUser(otherSubject,otherEmail),kcUser(jitSubject,jitEmail),kcUser(collisionSubject,collisionEmail)],clients:[{clientId,enabled:true,protocol:'openid-connect',publicClient:false,secret,standardFlowEnabled:true,directAccessGrantsEnabled:false,implicitFlowEnabled:false,serviceAccountsEnabled:false,redirectUris:[callback],webOrigins:[origin],defaultClientScopes:['profile','email'],attributes:{'pkce.code.challenge.method':'S256','id.token.signed.response.alg':'RS256'}}]}),{mode:0o644,flag:'wx'});
   stage='Keycloak container startup';
   docker(['pull',image],240000);
   const imageId=docker(['image','inspect','--format','{{.Id}}',image]).trim();assert.match(imageId,/^sha256:[a-f0-9]{64}$/);
@@ -162,11 +164,35 @@ async function main(){
   await engine.saveSso(ctx,{...input,id:connection,enabled:true});
   assert.equal(await fresh.page.evaluate(async token=>(await fetch('/api/admin/auth/me',{headers:{authorization:'Bearer '+token}})).status,current.body.access_token),401);
   await fresh.page.context().close();
+  stage='JIT disabled and explicit authorization';
+  const disabled=await login(jitEmail);assert.equal(disabled.ticket,null);await disabled.page.context().close();
+  assert.equal((await pg.query('SELECT id FROM users WHERE id=$1',[jitId])).length,0);
+  await assert.rejects(engine.saveSso(ctx,{...input,id:connection,jitProvisioning:true,defaultRole:'admin'}),/operator trust/);
+  await engine.saveSso(ctx,{...input,id:connection,jitProvisioning:true,defaultRole:'viewer'});
+  const unknown=await login(otherEmail);assert.equal(unknown.ticket,null);await unknown.page.context().close();
+  await pg.execute("INSERT INTO users(id,email,name,status,role,mfa_enabled) VALUES($1,$2,'Existing account','active','viewer',false)",[existingId,collisionEmail]);
+  const collision=await login(collisionEmail);assert.equal(collision.ticket,null);await collision.page.context().close();
+  assert.equal((await pg.query('SELECT id FROM users WHERE id=$1',[collisionId])).length,0);
+  assert.equal((await pg.query('SELECT id FROM organization_members WHERE user_id=$1',[existingId])).length,0);
+  stage='JIT concurrent first login and viewer role';
+  const jitLogins=await Promise.all([login(jitEmail),login(jitEmail)]);
+  for(const item of jitLogins){
+   assert.match(item.ticket||'',/^[a-f0-9]{64}$/);
+   const result=await item.page.evaluate(async ticket=>{
+    const r=await fetch('/api/admin/auth/sso/exchange',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ticket})});
+    return{status:r.status,body:await r.json()};
+   },item.ticket);
+   assert.equal(result.status,200);assert.equal(result.body.user.id,jitId);assert.equal(result.body.user.role,'viewer');
+   await item.page.context().close();
+  }
+  const rows=await pg.query<{role:string;password_hash:string|null;member_role:string}>('SELECT u.role,u.password_hash,m.role AS member_role FROM users u JOIN organization_members m ON m.user_id=u.id WHERE u.id=$1 AND m.organization_id=$2',[jitId,org]);
+  assert.equal(rows.length,1);assert.equal(rows[0].role,'viewer');assert.equal(rows[0].member_role,'viewer');assert.equal(rows[0].password_hash,null);
+  console.log('E02-X restricted JIT: explicit subject, disabled denial, no email takeover, concurrent viewer creation, no password or privilege escalation: PASS');
   console.log('E02-W Keycloak real self-hosted IdP: HTTPS, real browser login, signed OIDC, PKCE/nonce, unknown identity denied, one-time ticket, refresh, privilege and connection revocation: PASS');
  }finally{
   try{await browser?.close();if(containerStarted){try{docker(['rm','-f',container]);}catch{/* --rm may already have removed it */}}}
   finally{
-   try{if(pg&&initialized){if(connection)await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1',[connection]);if(domainId)await pg.execute('DELETE FROM enterprise_domains WHERE id=$1',[domainId]);await pg.execute('DELETE FROM users WHERE id=$1',[userId]);}}
+   try{if(pg&&initialized){if(connection)await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1',[connection]);if(domainId)await pg.execute('DELETE FROM enterprise_domains WHERE id=$1',[domainId]);await pg.execute('DELETE FROM users WHERE id=ANY($1::varchar[])',[[userId,jitId,collisionId,existingId]]);}}
    finally{try{await redis?.close();await pg?.close();}finally{try{if(roleCreated){await owner.query('DROP OWNED BY '+role);await owner.query('DROP ROLE '+role);}}finally{try{if(ownerConnected)await owner.end();}finally{if(appServer)await close(appServer);rmSync(directory,{recursive:true,force:true});}}}}
   }
  }

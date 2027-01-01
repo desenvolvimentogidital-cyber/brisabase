@@ -93,3 +93,8 @@ Painel corrente: Auth 12/13 aceites técnicos, 1 parcial (03-18 SSO empresarial)
 ## E02-W — IdP próprio real (candidato)
 
 Preserva o aceite físico Android registrado em 083d4f20e57e23031727cb5e2f5e965a26ef6532. Acrescenta teste de interoperabilidade de verdade com Keycloak 26.8.4 descartável, Chromium e TLS, sem transporte simulado no callback e sem alterar o perfil independente. Reforça relação domínio/organização e monotonicidade de versão da conexão. Aguardando CI; mantém 03-18 parcial até a cobertura empresarial restante. Não confundir interoperabilidade com JIT, MFA privilegiado, SAML nativo e enforcement.
+
+## E02-X — JIT restrito (candidato)
+
+E02-W comprovado: run 53212467907, SHA 0ee4f1fc16e6e66127d36429b78536c313162e1c, 6/6, job 164784776617 confirma Keycloak 26.8.4 real, login HTTPS, PKCE/nonce, assinatura OIDC, identidade não autorizada negada, ticket único, refresh e revogação. Android preservado.
+JIT independente opcional por subject/e-mail/userId explícitos do operador, exclusivamente viewer, sem vincular e-mail preexistente. Criação transacional sob lock de conexão/domínio e prova de concorrência com Keycloak. Testes de negação com JIT desabilitado, identidade não autorizada, tentativa de privilégio e colisão de e-mail. Aguardando CI. MFA privilegiado, SAML nativo e política SSO obrigatório permanecem abertos. Auth 12/13; nenhum aceite antecipado.

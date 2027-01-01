@@ -6,7 +6,7 @@ import { config } from '../config';
 import { postgres } from '../db/postgres';
 import { assertExternalProviderAllowed } from '../security/externalProviderPolicy';
 
-type Binding={subject:string;userId:string;email:string};
+type Binding={subject:string;userId:string;email:string;provision?:boolean};
 type Trust={organizationId:string;domain:string;issuer:string;authorizationEndpoint:string;tokenEndpoint:string;userinfoEndpoint:string;jwksUri:string;clientId:string;ip:string;caPem:string;identities:Binding[];version:string};
 function invalid():never{throw new Error('Invalid operator local OIDC trust configuration.');}
 function bounded(value:unknown,max=1000):string{if(typeof value!=='string'||!value||value.length>max)return invalid();return value;}
@@ -36,7 +36,8 @@ export function parseLocalOidcTrust(raw:string):Trust{
   if(!entry||typeof entry!=='object')return invalid();
   const row=entry as Record<string,unknown>,subject=bounded(row.subject,255),userId=bounded(row.userId,64),email=bounded(row.email,254);
   if(!/^[A-Za-z0-9_-]+$/.test(userId)||email!==email.toLowerCase()||!/^[^\s@]+@[^\s@]+$/.test(email)||email.split('@')[1]!==domain)return invalid();
-  return{subject,userId,email};
+  if(row.provision!==undefined&&typeof row.provision!=='boolean')return invalid();
+  return{subject,userId,email,...(row.provision===true?{provision:true}:{})};
  });
  for(const field of ['subject','userId','email'] as const)if(new Set(identities.map(i=>i[field])).size!==identities.length)return invalid();
  const trust={organizationId,domain,issuer:bounded(data.issuer),authorizationEndpoint:urls[0].href,tokenEndpoint:urls[1].href,userinfoEndpoint:urls[2].href,jwksUri:urls[3].href,clientId,ip,caPem,identities};
@@ -52,7 +53,7 @@ export function assertSsoAvailable():Trust|null{
 }
 export function assertLocalConnection(trust:Trust,row:any):void{
  if(row.protocol!=='oidc'||row.organization_id!==trust.organizationId||row.domain!==trust.domain||row.issuer!==trust.issuer||row.client_id!==trust.clientId||
- row.authorization_endpoint!==trust.authorizationEndpoint||row.token_endpoint!==trust.tokenEndpoint||row.userinfo_endpoint!==trust.userinfoEndpoint||row.enforced||row.jit_provisioning)throw new Error('Local OIDC connection does not match operator trust.');
+ row.authorization_endpoint!==trust.authorizationEndpoint||row.token_endpoint!==trust.tokenEndpoint||row.userinfo_endpoint!==trust.userinfoEndpoint||row.enforced||(row.jit_provisioning&&(!trust.identities.some(i=>i.provision===true)||row.default_role!=='viewer')))throw new Error('Local OIDC connection does not match operator trust.');
 }
 export function localMethod(trust:Trust,row:{id:string;updated_at:string}):string{
  if(!/^sso_[a-z0-9]{1,32}$/.test(row.id))throw new Error('Invalid local SSO connection ID.');
@@ -70,6 +71,27 @@ export async function localActor(trust:Trust,subject:string,email:string):Promis
   AND NOT EXISTS(SELECT 1 FROM organizations o WHERE o.owner_id=u.id)
   AND NOT EXISTS(SELECT 1 FROM enterprise_policies p WHERE p.organization_id=$3 AND p.key='require_admin_mfa' AND (p.value='true'::jsonb OR p.value->'enabled'='true'::jsonb))`,[binding.userId,binding.email,trust.organizationId]))[0];
  return row?.id||null;
+}
+/** JIT is explicitly authorized per stable subject and never attaches a
+ * pre-existing account or changes a role. Connection/domain locks serialize
+ * provisioning with disable and configuration changes. */
+export async function provisionLocalViewer(trust:Trust,connection:{id:string;updated_at:string},subject:string,email:string,name:string):Promise<string|null>{
+ const binding=trust.identities.find(i=>i.subject===subject&&i.email===email&&i.provision===true);
+ if(!binding)return null;
+ await postgres.transaction(async client=>{
+  const live=(await client.query<any>(`SELECT s.*,d.domain FROM enterprise_sso_connections s
+   JOIN enterprise_domains d ON d.id=s.domain_id AND d.organization_id=s.organization_id
+   WHERE s.id=$1 AND s.organization_id=$2 AND s.enabled=true AND d.status='verified' FOR UPDATE OF s,d`,[connection.id,trust.organizationId])).rows[0];
+  if(!live||!live.jit_provisioning||new Date(live.updated_at).toISOString()!==new Date(connection.updated_at).toISOString())return;
+  assertLocalConnection(trust,live);
+  const blocked=(await client.query("SELECT 1 FROM enterprise_policies WHERE organization_id=$1 AND key='require_admin_mfa' AND (value='true'::jsonb OR value->'enabled'='true'::jsonb)",[trust.organizationId])).rowCount;
+  if(blocked)return;
+  const created=(await client.query<{id:string}>(`INSERT INTO users(id,email,name,status,role,mfa_enabled)
+   VALUES($1,$2,$3,'active','viewer',false) ON CONFLICT DO NOTHING RETURNING id`,[binding.userId,binding.email,(name||binding.email).slice(0,255)])).rows[0];
+  if(!created)return;
+  await client.query("INSERT INTO organization_members(id,organization_id,user_id,role) VALUES($1,$2,$3,'viewer')",['mem_'+crypto.randomBytes(16).toString('hex'),trust.organizationId,created.id]);
+ });
+ return localActor(trust,subject,email);
 }
 /** Local credentials remain bound to current trust, live connection and nonprivileged account. */
 export async function localSessionValid(userId:string,organizationId:string|undefined,method:string):Promise<boolean>{
