@@ -923,6 +923,60 @@ async function run(): Promise<void> {
   assert.equal(await sdkDownload.data?.text(), 'SDK MinIO object');
   await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt?soft=false`, { method: 'DELETE', headers: serviceHeaders }), 200, 'storage purge');
 
+  // Same signed custom claim gates REST, GraphQL and private Storage.
+  // A real scoped authorization update must revoke previously issued tokens.
+  const claimObject='claims-proof.txt';
+  const claimObjectUrl='/storage/v1/object/'+bucket+'/'+claimObject;
+  const claimPolicy=await jsonRequest('/api/security/policies','POST',{
+    name:'E02 claims table '+runId,resourceType:'table',resource:table,operation:'SELECT',
+    condition:"row.id = 'bob-row' and auth.claim('e02_reader') = true",
+  },controlHeaders,201);
+  const claimStoragePolicy=await jsonRequest('/api/security/policies','POST',{
+    name:'E02 claims storage '+runId,resourceType:'storage',resource:bucket+'/'+claimObject,operation:'SELECT',
+    condition:"auth.claim('e02_reader') = true",
+  },controlHeaders,201);
+  await expectStatus(await request(claimObjectUrl,{method:'POST',headers:{...serviceHeaders,'content-type':'text/plain'},body:'claim protected fixture'}),201,'create private claims object');
+  const authorizationPath='/api/projects/'+projectId+'/environments/'+environmentId+'/auth/users/'+userA.id+'/authorization';
+  const setReader=(enabled:boolean)=>jsonRequest(authorizationPath,'PATCH',{role:'user',claims:enabled?{e02_reader:true}:{}},controlHeaders);
+  const checkReader=async(token:string,allowed:boolean,forged=false)=>{
+    const headers={'authorization':'Bearer '+token,'content-type':'application/json',...(forged?{'x-security-claims':'{"e02_reader":true}'}:{})};
+    const rows=await expectStatus(await request('/rest/v1/'+table+'?select=id&id=eq.bob-row',{headers}),200,'claim scoped REST read');
+    assert.equal(rows.some((row:any)=>row.id==='bob-row'),allowed);
+    const graph=await expectStatus(await request('/graphql/v1',{method:'POST',headers,body:JSON.stringify({query:'query ClaimRead { '+table+'(where: { id: { eq: "bob-row" } }) { id } }'})}),200,'claim scoped GraphQL read');
+    assert.equal(graph.errors,undefined,'GraphQL claim query must execute');
+    assert.equal(graph.data[table].some((row:any)=>row.id==='bob-row'),allowed);
+    const storage=await request(claimObjectUrl,{headers});
+    assert.equal(storage.status,allowed?200:403,'claim scoped private storage read');
+    if(allowed)assert.equal(await storage.text(),'claim protected fixture');else await storage.text();
+  };
+  try{
+    await checkReader(accessA,false,true);
+    await setReader(true);
+    await expectStatus(await request('/rest/v1/'+table+'?select=id',{headers:{authorization:'Bearer '+accessA}}),401,'pre-grant session revoked');
+    const granted=await login(userAEmail,password);
+    const grantedToken=granted.session.access_token as string;
+    await checkReader(grantedToken,true);
+    const refreshed=await jsonRequest('/api/auth/refresh','POST',{refresh_token:granted.session.refresh_token},{'content-type':'application/json'});
+    await checkReader(refreshed.access_token,true);
+    await setReader(false);
+    await expectStatus(await request(claimObjectUrl,{headers:{authorization:'Bearer '+refreshed.access_token}}),401,'claim removal revokes storage token');
+    await expectStatus(await request('/rest/v1/'+table+'?select=id',{headers:{authorization:'Bearer '+refreshed.access_token}}),401,'claim removal revokes REST token');
+    await expectStatus(await request('/graphql/v1',{method:'POST',headers:{authorization:'Bearer '+refreshed.access_token,'content-type':'application/json'},body:JSON.stringify({query:'{ '+table+' { id } }'})}),401,'claim removal revokes GraphQL token');
+    const denied=await login(userAEmail,password);
+    accessA=denied.session.access_token;
+    sdkA=new BrisaBaseClient({url:apiUrl,projectId,environmentId,accessToken:accessA});
+    await checkReader(accessA,false,true);
+    console.log('E02 Custom Claims: REST, GraphQL and private Storage honor signed grants, refresh, forged header denial and revocation: PASS');
+  }finally{
+    await setReader(false);
+    await expectStatus(await request('/api/security/policies/'+claimPolicy.id,{method:'DELETE',headers:controlHeaders}),204,'remove claims table fixture');
+    await expectStatus(await request('/api/security/policies/'+claimStoragePolicy.id,{method:'DELETE',headers:controlHeaders}),204,'remove claims storage fixture');
+    await expectStatus(await request(claimObjectUrl+'?soft=false',{method:'DELETE',headers:serviceHeaders}),200,'remove claims object fixture');
+  }
+  // Cleanup's authorization update also revokes the final session.
+  accessA=(await login(userAEmail,password)).session.access_token;
+  sdkA=new BrisaBaseClient({url:apiUrl,projectId,environmentId,accessToken:accessA});
+
   // Observability request IDs are returned by the public gateway. Detailed
   // metrics/traces are intentionally not declared persistent by this test.
   const observed = await request(`/rest/v1/${table}?select=id&limit=1`, { headers: { ...serviceHeaders, 'x-request-id': `req_${runId}` } });
