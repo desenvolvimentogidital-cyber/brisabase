@@ -69,22 +69,22 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 30-20 | Pendente | Relatórios financeiros locais, privacidade e reconciliação; cobrança desativada. |
 | 03-01 | Parcial | Signup/login reais; falta prova negativa completa de cadastro/concorrência e política de verificação em todos modos. |
 | 03-02 | Aceite técnico | SMTP local, privacidade, token único, reset concorrente, revogação e login com nova senha (jobs Redis/Valkey/Docker). |
-| 03-03 | Parcial | AUTH SIGNUP VERIFICATION CONSISTENCY aprovado; I adiciona prova SMTP/consumo/replay, pendente de homologação. |
-| 03-04 | Pendente | I adiciona prova real de modo desativado, habilitação, conflito de identidade e conversão/SMTP; resultado pendente. |
-| 03-10 | Pendente | I adiciona prova real de SMTP, consumo único, identidade e redirect não autorizado; expiração e escopo adicionais pendentes. |
-| 03-11 | Parcial | OTP e-mail concorrente e exaustão comprovados; I adiciona sucesso via SMTP e replay negado; expiração completa pendente. |
-| 03-12 | Parcial | MFA browser TOTP válido/inválido, recovery/disable; falta passagens completas de tickets e Android. |
-| 03-13 | Pendente | Provar WebAuthn real e Android; não confundir browser responsivo com dispositivo. |
-| 03-14 | Parcial | SDK, seis logins/duas sessões, troca de senha e claims; falta concorrência logout-all/refresh em todas modalidades. |
-| 03-15 | Pendente | Provar vinculação/desvinculação sem provedor pago, conflito de identidades e revogação. |
+| 03-03 | Aceite técnico | I: SMTP confirmação do e-mail, consumo único e login verificado nos três stacks; aceite técnico local. |
+| 03-04 | Aceite técnico | I: modo desativado, habilitação, conflito, conversão mesma identidade, verificação SMTP e replay; aceite técnico local. |
+| 03-10 | Parcial | I: SMTP, consumo, redirect negado e replay aprovado; expiração e escopo adicionais pendentes. |
+| 03-11 | Parcial | I: sucesso SMTP, replay e orçamento concorrente aprovados; expiração adicional pendente. |
+| 03-12 | Parcial | MFA existente; J adiciona enrolamento, ticket e recuperação data-plane real, aguardando homologação; Android depende E04/E10. |
+| 03-13 | Parcial | J implementa validação CBOR/ID/origem e sessão transacional; teste P-256 API com autenticador software pendente; Android físico não comprovado. |
+| 03-14 | Parcial | B–I: cache e sessões concorrentes aprovados; J serializa logout-all e acrescenta teste de refresh/revogação. |
+| 03-15 | Parcial | J protege conflito de upsert de identidade e expõe ID de vínculo; prova OAuth/IdP local e desvinculação completa pendentes. |
 | 03-16 | Parcial | Claims alteradas e sessão revogada, leitura atual; falta aplicação em todos consumidores. |
-| 03-18 | Pendente | SSO independente requer IdP local e prova de integração; não ativar provedor externo. |
+| 03-18 | Pendente | SSO independente exige IdP local e contrato de integração; não ativar provedor externo; não concluído. |
 | 03-20 | Parcial | H job 164298541804: eventos reais auth.login_failed e advisory local, agregação/privacidade/escopo aprovados; não detecção adaptativa. |
 | 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. |
 | 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
 | 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
 | 04-04 | Aceite técnico | Gate Docker: SDK retomou 112 MiB após recriação do runtime, SHA-256 e limites físicos. |
-| 04-05 | Parcial | URL válida, assinatura, segmento, path/operação adulterados negados; I adiciona expiração real e reemissão; upload assinado completo pendente. |
+| 04-05 | Parcial | I: URL expirada negada, reemissão válida aprovada; upload assinado completo pendente. |
 | 04-06 | Parcial | Versões reais listadas e testes de rollback em suíte; falta prova integral de restauração/versionamento sob concorrência. |
 | 04-07 | Parcial | Storage RLS, credencial e escopo negativos; falta matriz completa de operações. |
 | 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. |
@@ -114,3 +114,5 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 Não encerrar E02 nem iniciar E03 como etapa homologada antes de resolver ou formalizar explicitamente as dependências, sem reclassificação silenciosa. 05-13 e 27-17 dependem de E05/E04/E10, mas permanecem contabilizados na E02. SSO/OIDC/SAML/SCIM e domínio exigem ambiente controlado local, sem contratação. PITR/extração não liberam API ou produção. Licenciamento de redistribuição e egress de host continuam bloqueados. H é lote consolidado, não aceite final integral.
 
 E02-H: run 53058714584, SHA dd2234f01d3e08904f06b9d53e47c78069de1d55, 6/6 success; evidências H confirmadas sem inflar aceites integrais. E02-I adiciona testes reais de autenticação e Storage, sem novas dependências. 17 aceites, 62 parciais, 23 pendentes permanecem até provas de I e nova revisão.
+
+E02-I homologada 6/6 no SHA a5ffc81a7341aa4c96b775fe18da038d75a0b0e0, run 53060897911. Registro corrente após I e preparação J: 19 aceites técnicos, 64 parciais (inclui candidatos J não homologados), 19 pendentes. J não encerra módulo 1: SSO, identidade local, expiração e cobertura completa/Android permanecem abertos.

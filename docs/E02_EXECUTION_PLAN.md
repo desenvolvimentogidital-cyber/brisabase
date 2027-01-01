@@ -155,3 +155,5 @@ E02-F/G consolidado: validação de snapshot/restore, retenção, agendamentos e
 E02-E e F/G aprovados 6/6 cada. Registro atualizado: [E02_EVIDENCE_REGISTER.md](E02_EVIDENCE_REGISTER.md), 17 aceites técnicos, 62 parciais, 23 pendentes. E02-H insights e extração granular aguardando homologação. Não há aceite integral E02.
 
 E02-H 6/6 confirmado no run 53058714584; extração seletiva e insights locais aprovados no escopo descrito. E02-I: provas de 03-03/04/10/11 e 04-05 adicionadas ao fluxo cumulativo real, ainda pendentes. Contagem de aceite permanece 17/102, 62 parciais e 23 pendentes. Ver registro individual atualizado.
+
+E02-I 6/6 confirmado; E02-J concentra módulo 1 (03-01/02/03/04/10/11/12/13/14/15/16/18/20). Atualização de evidência 03-03/04, testes Passkey/MFA e revogação; consultar registro individual para estado corrente. Contagem 19/64/19; sem aceite de SSO/Android ou E02 integral.

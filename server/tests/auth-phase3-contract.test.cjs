@@ -66,3 +66,9 @@ assert.ok(rolePatch.includes('postgres.transaction(')&&rolePatch.includes('this.
 assert.ok(route.includes('realAuthRepository.setUserStatusInScope('));
 assert.ok(mfaSession.includes('input.verifiedPasswordHash')&&mfaSession.includes('password_hash=$4'));
 console.log('✓ E02 transactional management revocation and locked password proof');
+
+// E02-J: bounded WebAuthn decoder and atomic passkey registration/issuance.
+for(const term of ['CBOR limit or truncated input','map.has(k.value)','response.id!==credentialId','data.crossOrigin===true','att.get(\'fmt\')!==\'none\''])assert.ok(webauthn.includes(term),'Missing WebAuthn validation: '+term);
+assert.ok(mfaRepo.includes('WHERE auth_identities.user_id=EXCLUDED.user_id'));
+assert.ok(mfaRepo.includes('verifiedPasskey?:{id:string;counter:number}')&&mfaRepo.includes('UPDATE auth_passkeys SET sign_count=$5,last_used_at=now() WHERE id=$1 AND user_id=$2 AND project_id=$3 AND environment_id=$4'));
+console.log('✓ E02 passkey bounds, identity conflict and atomic credential session contract');

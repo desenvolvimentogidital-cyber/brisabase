@@ -6,6 +6,7 @@
  * delivery, token consumption, password replacement and session revocation.
  */
 import assert from 'node:assert/strict';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 
 const enabled = process.env.BRISABASE_REAL_E2E === 'true';
 if (!enabled) {
@@ -122,6 +123,24 @@ function authMailToken(content:string):string{
   const match=content.match(/[?&]token=([A-Za-z0-9_-]+)/);
   if(!match?.[1])throw new Error('Expected opaque authentication token.');
   return match[1];
+}
+
+// Software authenticator fixture: actual P-256 signature and WebAuthn wire
+// format, not a claim of physical Android or hardware attestation.
+function cbor(v:unknown):Buffer{
+  const header=(major:number,n:number):Buffer=>{if(n<24)return Buffer.from([major*32+n]);if(n<=255)return Buffer.from([major*32+24,n]);if(n<=65535){const b=Buffer.alloc(3);b[0]=major*32+25;b.writeUInt16BE(n,1);return b;}throw new Error('Fixture CBOR length');};
+  if(typeof v==='number')return v>=0?header(0,v):header(1,-1-v);
+  if(typeof v==='string'){const b=Buffer.from(v);return Buffer.concat([header(3,b.length),b]);}
+  if(Buffer.isBuffer(v))return Buffer.concat([header(2,v.length),v]);
+  if(v instanceof Map)return Buffer.concat([header(5,v.size),...Array.from(v.entries()).flatMap(([k,value])=>[cbor(k),cbor(value)])]);
+  throw new Error('Unsupported fixture CBOR type');
+}
+function totp(secret:string):string{
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let n=0,bits=0;const bytes:number[]=[];
+  for(const c of secret){const i=alphabet.indexOf(c);if(i<0)throw new Error('Invalid fixture TOTP secret');n=(n<<5)|i;bits+=5;if(bits>=8){bytes.push((n>>>(bits-8))&255);bits-=8;}}
+  const t=Buffer.alloc(8);t.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const mac=createHmac('sha1',Buffer.from(bytes)).update(t).digest(),offset=mac[mac.length-1]&15;
+  return String((mac.readUInt32BE(offset)&0x7fffffff)%1000000).padStart(6,'0');
 }
 
 async function main(): Promise<void> {
@@ -379,11 +398,77 @@ async function main(): Promise<void> {
       assert.equal(magicSession.redirect_url,undefined,'untrusted redirect must not be reflected');
       await expectStatus(await authPost('magic-link/verify',{...magicScope,token:magicToken}),400,'magic link replay denied');
       console.log('E02 magic link: actual SMTP, valid token, untrusted redirect denied and replay rejected: PASS');
+
+      await expectStatus(await patchSettings({passkeys_enabled:true}),200,'enable disposable passkey fixture');
+      const access=verified.session.access_token as string;
+      const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+      const jwk=publicKey.export({format:'jwk'});
+      const cred=randomBytes(32),credId=cred.toString('base64url');
+      const origin=new URL(process.env.BRISABASE_PUBLIC_URL||process.env.APP_URL||apiUrl).origin;
+      const client=(type:string,challenge:string,clientOrigin=origin)=>Buffer.from(JSON.stringify({type,challenge,origin:clientOrigin,crossOrigin:false}));
+      const authPrefix=(rp:string,flags:number,count:number)=>{const tail=Buffer.alloc(5);tail[0]=flags;tail.writeUInt32BE(count,1);return Buffer.concat([createHash('sha256').update(rp).digest(),tail]);};
+      const registration=(options:any,identity=credId,clientOrigin=origin)=>{
+        const length=Buffer.alloc(2);length.writeUInt16BE(cred.length);
+        const cose=new Map<number,unknown>([[1,2],[3,-7],[-1,1],[-2,Buffer.from(jwk.x!,'base64url')],[-3,Buffer.from(jwk.y!,'base64url')]]);
+        const data=Buffer.concat([authPrefix(options.public_key.rp.id,0x45,0),Buffer.alloc(16),length,cred,cbor(cose)]);
+        const att=cbor(new Map<string,unknown>([['fmt','none'],['attStmt',new Map()],['authData',data]]));
+        return {flow_id:options.flow_id,credential:{id:identity,rawId:identity,response:{clientDataJSON:client('webauthn.create',options.public_key.challenge,clientOrigin).toString('base64url'),attestationObject:att.toString('base64url'),transports:['internal']}}};
+      };
+      const registerOptions=()=>authPost('passkeys/register/options',{},access);
+      const wrong=await expectStatus(await registerOptions(),200,'register options for mismatched credential');
+      await expectStatus(await authPost('passkeys/register/verify',registration(wrong,randomBytes(32).toString('base64url'))),400,'mismatched attested ID denied');
+      const opts=await expectStatus(await registerOptions(),200,'passkey register options');
+      const registered=await expectStatus(await authPost('passkeys/register/verify',registration(opts)),201,'register P-256 fixture');
+      await expectStatus(await authPost('passkeys/register/verify',registration(opts)),400,'registration challenge replay denied');
+      const authOpts=()=>authPost('passkeys/authenticate/options',{...scope,email:convertedEmail});
+      const assertion=(options:any,count:number,clientOrigin=origin)=>{
+        const raw=client('webauthn.get',options.public_key.challenge,clientOrigin);
+        const data=authPrefix(options.public_key.rpId,0x05,count);
+        const signature=sign('sha256',Buffer.concat([data,createHash('sha256').update(raw).digest()]),privateKey);
+        return {flow_id:options.flow_id,credential:{id:credId,response:{clientDataJSON:raw.toString('base64url'),authenticatorData:data.toString('base64url'),signature:signature.toString('base64url')}}};
+      };
+      const bad=await expectStatus(await authOpts(),200,'passkey wrong origin options');
+      await expectStatus(await authPost('passkeys/authenticate/verify',assertion(bad,1,'https://untrusted.invalid')),401,'passkey origin denied');
+      const correct=await expectStatus(await authOpts(),200,'passkey valid options');
+      const proof=assertion(correct,1);
+      const authenticated=await expectStatus(await authPost('passkeys/authenticate/verify',proof),200,'passkey real signature accepted');
+      assert.equal(authenticated.user.id,anonymousId);
+      await expectStatus(await authPost('passkeys/authenticate/verify',proof),400,'passkey assertion replay denied');
+      const stale=await expectStatus(await authOpts(),200,'passkey stale counter options');
+      await expectStatus(await authPost('passkeys/authenticate/verify',assertion(stale,1)),401,'passkey stale counter denied');
+      const passkeyAccess=authenticated.session.access_token as string;
+      const revokedFlow=await expectStatus(await authPost('passkeys/register/options',{},passkeyAccess),200,'registration before logout');
+      await expectStatus(await authPost('logout-all',{},passkeyAccess),200,'logout all scoped sessions');
+      await expectStatus(await authPost('refresh',{refresh_token:authenticated.session.refresh_token}),401,'logout all rejects refresh');
+      await expectStatus(await authPost('passkeys/register/verify',registration(revokedFlow)),401,'revoked registration session denied');
+      const finalOpts=await expectStatus(await authOpts(),200,'passkey new challenge after logout');
+      const current=await expectStatus(await authPost('passkeys/authenticate/verify',assertion(finalOpts,2)),200,'passkey new session');
+      const currentAccess=current.session.access_token as string;
+      await expectStatus(await request('/api/auth/passkeys/'+registered.passkey.id,{method:'DELETE',headers:{authorization:'Bearer '+currentAccess}}),204,'delete own passkey');
+      const deleted=await expectStatus(await authOpts(),200,'deleted credential challenge');
+      await expectStatus(await authPost('passkeys/authenticate/verify',assertion(deleted,3)),401,'deleted credential denied');
+      console.log('E02 passkeys: P-256 real API registration/signature, ID/origin/counter/replay, logout and deletion: PASS (software authenticator)');
+
+      const enroll=await expectStatus(await authPost('mfa/enroll',{},currentAccess),200,'enroll scoped TOTP');
+      const factor=await expectStatus(await authPost('mfa/verify',{code:totp(enroll.secret)},currentAccess),200,'verify scoped TOTP');
+      assert.equal(factor.recovery_codes.length,10);
+      const challenged=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'password requests MFA ticket');
+      assert.equal(challenged.mfa_required,true);assert.ok(challenged.mfa_ticket);assert.equal(challenged.session,undefined);
+      const mfaProof={mfa_ticket:challenged.mfa_ticket,recovery_code:factor.recovery_codes[0]};
+      const mfaSession=await expectStatus(await authPost('mfa/challenge',mfaProof),200,'consume MFA recovery proof and ticket');
+      assert.equal(mfaSession.user.id,anonymousId);
+      await expectStatus(await authPost('mfa/challenge',mfaProof),401,'MFA ticket replay denied');
+      const nextChallenge=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'new MFA ticket');
+      await expectStatus(await authPost('mfa/challenge',{mfa_ticket:nextChallenge.mfa_ticket,recovery_code:factor.recovery_codes[0]}),401,'MFA recovery code reuse denied');
+      await expectStatus(await authPost('mfa/disable',{recovery_code:factor.recovery_codes[1]},mfaSession.session.access_token),200,'disable MFA with unused recovery proof');
+      const afterMfa=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'password login after MFA disable');
+      assert.ok(afterMfa.session.access_token);
+      console.log('E02 data-plane MFA: enrollment, password challenge, recovery and ticket replay denial, disable: PASS');
     } finally {
       try {
         if(anonymousId)await expectStatus(await request(accountBase+anonymousId,{method:'DELETE',headers:controlHeaders}),204,'remove disposable anonymous fixture');
       } finally {
-        await expectStatus(await patchSettings({anonymous_auth_enabled:settingsBefore.anonymous_auth_enabled,magic_link_enabled:settingsBefore.magic_link_enabled,email_otp_enabled:settingsBefore.email_otp_enabled}),200,'restore auth fixture settings');
+        await expectStatus(await patchSettings({anonymous_auth_enabled:settingsBefore.anonymous_auth_enabled,magic_link_enabled:settingsBefore.magic_link_enabled,email_otp_enabled:settingsBefore.email_otp_enabled,passkeys_enabled:settingsBefore.passkeys_enabled}),200,'restore auth fixture settings');
       }
     }
     console.log('✅ Password recovery E2E passed: SMTP delivery, privacy response, password policy, one-time token, session revocation, and new-password login.');
