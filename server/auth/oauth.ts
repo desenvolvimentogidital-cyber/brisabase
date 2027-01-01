@@ -25,8 +25,8 @@ abstract class ConfiguredOAuthProvider implements OAuthProvider {
   abstract handleCallback(code: string, redirectUri: string): Promise<OAuthIdentity>;
 }
 
-async function formJson(url: string, values: Record<string,string>, headers:Record<string,string>={}): Promise<any> {
-  const response = await fetch(url, { method:'POST', headers:{ 'Content-Type':'application/x-www-form-urlencoded', Accept:'application/json', ...headers }, body:new URLSearchParams(values) });
+async function formJson(url: string, values: Record<string,string>, headers:Record<string,string>={},request:typeof fetch=fetch): Promise<any> {
+  const response = await request(url, { method:'POST', headers:{ 'Content-Type':'application/x-www-form-urlencoded', Accept:'application/json', ...headers }, body:new URLSearchParams(values) });
   const body = await response.json().catch(() => ({})) as any;
   if (!response.ok) throw new Error(body.error_description || body.error?.message || body.error || 'OAuth token exchange failed.');
   return body;
@@ -39,8 +39,9 @@ function decodeJwtPart(token:string, index:number):any {
 
 export class GoogleOAuthProvider extends ConfiguredOAuthProvider {
   constructor(clientId='', clientSecret='') { super('google', clientId, clientSecret); }
+  protected request:typeof fetch=(url,init)=>fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(15_000)});
   async getAuthorizationUrl(state:string, redirectUri:string):Promise<string>{ this.assertConfigured(); const params=new URLSearchParams({client_id:this.clientId,redirect_uri:redirectUri,response_type:'code',scope:'openid email profile',state,access_type:'offline',prompt:'select_account'}); return `https://accounts.google.com/o/oauth2/v2/auth?${params}`; }
-  async handleCallback(code:string, redirectUri:string):Promise<OAuthIdentity>{ assertExternalProviderAllowed(config.externalProviderProfile,'oauth');if(config.testMode)return this.testIdentity(); this.assertConfigured(); const token=await formJson('https://oauth2.googleapis.com/token',{code,client_id:this.clientId,client_secret:this.clientSecret,redirect_uri:redirectUri,grant_type:'authorization_code'}); const response=await fetch('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:`Bearer ${token.access_token}`}}); const profile=await response.json() as any; if(!response.ok||!profile.sub||!profile.email||profile.email_verified!==true) throw new Error('Google returned an unverified identity.'); return {provider:'google',providerUserId:String(profile.sub),email:profile.email,emailVerified:true,displayName:profile.name||profile.email,avatarUrl:profile.picture,metadata:{locale:profile.locale}}; }
+  async handleCallback(code:string, redirectUri:string):Promise<OAuthIdentity>{ this.assertConfigured(); const token=await formJson('https://oauth2.googleapis.com/token',{code,client_id:this.clientId,client_secret:this.clientSecret,redirect_uri:redirectUri,grant_type:'authorization_code'},{},this.request); if(typeof token.access_token!=='string'||!token.access_token||token.access_token.length>16384)throw new Error('Invalid OAuth access token.'); const response=await this.request('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:`Bearer ${token.access_token}`}}); const profile=await response.json() as any; if(!response.ok||!profile.sub||!profile.email||profile.email_verified!==true) throw new Error('Google returned an unverified identity.'); return {provider:'google',providerUserId:String(profile.sub),email:profile.email,emailVerified:true,displayName:profile.name||profile.email,avatarUrl:profile.picture,metadata:{locale:profile.locale}}; }
 }
 
 export class GitHubOAuthProvider extends ConfiguredOAuthProvider {

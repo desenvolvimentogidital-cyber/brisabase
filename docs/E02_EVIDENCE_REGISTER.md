@@ -67,19 +67,19 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 30-18 | Pendente | Simulador com tarifa configurável e métricas reais, não cotação ou cobrança. |
 | 30-19 | Pendente | Orçamento por projeto e concorrência; distinguir limite de uso e custo monetário. |
 | 30-20 | Pendente | Relatórios financeiros locais, privacidade e reconciliação; cobrança desativada. |
-| 03-01 | Parcial | J: login e credenciais aprovados; K corrige cadastro com MFA obrigatório e prova concorrência; pendente de homologação. |
+| 03-01 | Aceite técnico | J/K/O homologados: login, MFA no cadastro, concorrência, entrada inválida, cadastro desativado, senha fraca, SMTP obrigatório, login normalizado e revogação. Matriz ampliada em Redis/Valkey descartáveis. |
 | 03-02 | Aceite técnico | SMTP local, privacidade, token único, reset concorrente, revogação e login com nova senha (jobs Redis/Valkey/Docker). |
 | 03-03 | Aceite técnico | I: SMTP confirmação do e-mail, consumo único e login verificado nos três stacks; aceite técnico local. |
 | 03-04 | Aceite técnico | I: modo desativado, habilitação, conflito, conversão mesma identidade, verificação SMTP e replay; aceite técnico local. |
-| 03-10 | Parcial | I: SMTP, consumo, redirect negado e replay aprovado; K testa expiração real, política atual e destinatário; escopo entre ambientes ainda pendente. |
-| 03-11 | Parcial | I: sucesso SMTP, replay e orçamento concorrente aprovados; K testa expiração real, política atual e destinatário. |
+| 03-10 | Aceite técnico | I/K/L: SMTP, consumo único, redirect negado, replay, expiração, política atual, destinatário e isolamento entre ambientes homologados. |
+| 03-11 | Aceite técnico | I/K/L: SMTP, replay, orçamento concorrente, expiração, política atual, destinatário e isolamento entre ambientes homologados. |
 | 03-12 | Aceite técnico | J: MFA TOTP data-plane, enrollment, challenge/recovery, replay e disable aprovados em Redis, Valkey e legado. Android físico na E04/E10; K amplia cadastro MFA. |
-| 03-13 | Parcial | J: API P-256 real em 3 stacks, ID/origem/contador/replay/logout/exclusão aprovados com software authenticator; Android físico e compatibilidade cliente pendentes. |
-| 03-14 | Parcial | J: logout-all e rejeição de refresh, anteriores seis logins/duas sessões e replay concorrente aprovados; cobertura entre todos emissores pendente. |
-| 03-15 | Parcial | J protege upsert de identidade e retorna ID; K adiciona desvinculação transacional e negativas de propriedade; vínculo positivo com IdP local pendente. |
-| 03-16 | Parcial | Claims alteradas e sessão revogada, leitura atual; falta aplicação em todos consumidores. |
-| 03-18 | Pendente | K torna consumo de state/ticket SSO atômico em legado, guard independente preservado; IdP local/OIDC/SAML não qualificado. |
-| 03-20 | Parcial | H comprovou eventos reais auth.login_failed e advisory local, agregação/privacidade/escopo; detecção adaptativa pendente. |
+| 03-13 | Parcial | J: API P-256 real em 3 stacks, ID/origem/contador/replay/logout/exclusão aprovados com software authenticator; P homologada: política atual e consumo concorrente de desafio; Android físico e compatibilidade cliente pendentes. |
+| 03-14 | Parcial | J: logout-all e rejeição de refresh, anteriores seis logins/duas sessões e replay concorrente aprovados; L homologada: revogação por senha, OTP, passkey e magic link; P homologada: revogação anônima e MFA; Q homologada: sessão administrativa SAML, refresh e revogação; SSO legado OIDC homologado em S; T testa sessão OAuth e revogação. Dependência independente residual. |
+| 03-15 | Parcial | J protege upsert de identidade e retorna ID; K adiciona desvinculação transacional e negativas de propriedade; P torna vínculo explícito transacional com lock de conta e sessão, conflito preservado; Q homologada: vínculo positivo, conflito, idempotência, desvinculação e revogação no repositório PostgreSQL real; T testa callback HTTP positivo com transporte local do adaptador Google, sem acesso externo; aceite após homologação. |
+| 03-16 | Aceite técnico | Claims alteradas e sessão revogada, leitura atual; L homologada: claims no JWT e refresh; N corrige propagação ao Storage e testa REST, GraphQL e Storage com concessão, refresh, header forjado e revogação. N homologada 6/6; P homologada: entrega Realtime por claim e revogação de socket ativo; S homologada: RPC Database/Storage de Functions com execução user, negativa de escrita e revogação. Aceite técnico dos consumidores de RLS REST, GraphQL, Storage, Realtime e Functions, não certificação de toda API futura. |
+| 03-18 | Pendente | K torna consumo de state/ticket SSO atômico em legado, guard independente preservado; P revalida conexão, versão, domínio, associação e usuário ativo ao trocar ticket; Q homologada: callback SAML, JIT, domínio, assinatura, ticket único, refresh, revogação e preservação de função em stack legado descartável; R valida discovery pinado, RS256, issuer/audience/nonce, validade e subject UserInfo por transporte local de teste; S homologada: callback OIDC real com IdP loopback, PKCE, state, nonce, versão, tickets concorrentes, refresh/logout; implantação IdP independente e SAML nativo não comprovados. Guard independente intacto. |
+| 03-20 | Aceite técnico | H/M homologados: eventos reais auth.login_failed, agregação/privacidade/escopo, comparação de falhas recentes com baseline de 50 minutos, limiar variável e supressão em amostras incompletas. Não classifica pessoas ou bloqueia automaticamente. |
 | 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. |
 | 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
 | 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
@@ -118,3 +118,5 @@ E02-H: run 53058714584, SHA dd2234f01d3e08904f06b9d53e47c78069de1d55, 6/6 succes
 E02-I homologada 6/6 no SHA a5ffc81a7341aa4c96b775fe18da038d75a0b0e0, run 53060897911. Registro corrente após I e preparação J: 19 aceites técnicos, 64 parciais (inclui candidatos J não homologados), 19 pendentes. J não encerra módulo 1: SSO, identidade local, expiração e cobertura completa/Android permanecem abertos.
 
 E02-J homologada 6/6 no SHA 4c0e0c9989986c1e0fb053d0f5be309e8c5605c4, run 53063928592. Registro corrente após J e preparação K: 20 aceites técnicos, 63 parciais, 19 pendentes. MFA servidor aceito; K aguarda execução. IdP local/SSO e prova Android continuam abertos.
+
+E02-S homologada 6/6 (run 53146425750, SHA 5f6f2e26c45fcb90d4611390cfea269da047cb7f). Registro consolidado após S, antes da homologação T: 25 aceites técnicos, 58 parciais, 19 pendentes (102 requisitos). Módulo 1: 9 aceites, 3 parciais e 1 pendente; T não aceito antecipadamente.
