@@ -47,8 +47,16 @@ async function main(){
  const html='<!doctype html><html><body>Mixed '+run+'</body></html>';
  const deployed=await json('/api/hosting/sites/'+site.id+'/deployments',201,control,'POST',{files:[{path:'index.html',contentBase64:Buffer.from(html).toString('base64'),mimeType:'text/html'}]});
  assert.equal(deployed.status,'active');
- const signup=await json('/api/auth/signup',201,{'content-type':'application/json'},'POST',{email:'mixed-'+run+'@brisabase.local',password:randomUUID()+randomUUID(),project_id:projectId,environment_id:environmentId});
- assert.ok(signup.session?.access_token&&signup.user?.id);
+ // Public signup is exercised by the preceding Auth gates and shares a
+ // five-attempt IP budget across the disposable stack. Provision only this
+ // isolated fixture through the scoped, authenticated management API; never
+ // reset the public limiter or bypass login/MFA. The data-plane login and
+ // identity checks below remain real.
+ const email='mixed-'+run+'@brisabase.local',password='Mixed-'+randomUUID()+'-Aa1!';
+ const created=await json('/api/projects/'+projectId+'/environments/'+environmentId+'/auth/users',201,control,'POST',{email,password,role:'user',provider:'email'});
+ assert.ok(created?.id,'Scoped fixture account must be created');
+ const signup=await json('/api/auth/login',200,{'content-type':'application/json'},'POST',{email,password,project_id:projectId,environment_id:environmentId});
+ assert.ok(signup.session?.access_token&&signup.user?.id===created.id,'Data-plane login must return the provisioned identity');
  const userHeaders={'authorization':'Bearer '+signup.session.access_token};
  const socket=new WebSocket(base.replace(/^http/,'ws')+'/realtime/v1/websocket',{handshakeTimeout:10000});
  const frames:any[]=[];
