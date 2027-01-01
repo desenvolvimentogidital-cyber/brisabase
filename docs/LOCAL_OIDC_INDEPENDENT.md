@@ -29,3 +29,7 @@ O perfil independente continua negando provedores externos por padrão. Esta op�
 ## Limites
 
 Não promove main, não instala IdP, não cria domínio público e não habilita SSO obrigatório. A integração HTTPS local descartável é prova de protocolo/integração do BrisaBase, não de um produto IdP de terceiros, disponibilidade em produção ou de login privilegiado. Próxima qualificação: IdP real, isolamento de múltiplos tenants, MFA/roles e política de recuperação. Não afrouxe a proteção de provedores externos para contornar limites.
+
+## E02-W: IdP real em homologação descartável
+
+A qualificação cumulativa inclui Keycloak 26.8.4 (imagem oficial versionada, ID do conteúdo registrado no log), realm e cliente OIDC confidencial importados para o teste, credenciais e TLS gerados por execução, bind somente em loopback e remoção do contêiner ao terminar. O Chromium segue o fluxo de login real em HTTPS, sem cookies sintéticos; confia exclusivamente na chave pública TLS descartável. O backend continua validando hostname e CA e fixando os endpoints. Testes: usuário previamente autorizado, identidade não cadastrada, ticket único, refresh, revogação por elevação de privilégio e desativação da conexão. A conexão passa a conferir o domínio da mesma organização e versionar alterações monotonamente. CI ainda não comprovada; nenhuma liberação de JIT, SAML nativo, acesso privilegiado ou SSO obrigatório. A prova de interoperabilidade Keycloak não equivale à homologação desses recursos.

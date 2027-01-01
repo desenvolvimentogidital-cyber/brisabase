@@ -169,6 +169,7 @@ npm run test:docker:restart
 
 printf '\n[5/8] Navegador contra o control plane real\n'
 npx playwright install --with-deps chromium
+BRISABASE_E02_DISPOSABLE_KEYCLOAK=true node --import tsx server/tests/e02-keycloak.integration.test.ts
 ADMIN_BOOTSTRAP_TOKEN=local-bootstrap-token-for-isolated-e2e-only-2026 \
 npm run test:browser
 
