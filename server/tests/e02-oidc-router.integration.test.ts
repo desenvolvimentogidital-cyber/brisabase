@@ -161,13 +161,24 @@ async function main(){
    return {user,token:login.session.access_token as string};
   };
   const a=await create(oauthEmail),b=await create('other@'+domain);
+  // The real password login initializes every provider using the main API origin.
+  // This isolated project uses a separate loopback router; bind the redirect
+  // explicitly in the same transaction-local scope required by migration 030.
+  const redirectUri=new URL('/api/auth/oauth/google/callback',routerOrigin).toString();
+  await pg.transaction(async client=>{
+   await client.query("SELECT set_config('brisabase.auth_project_id',$1,true),set_config('brisabase.auth_environment_id',$2,true)",[project,environment]);
+   const updated=await client.query<{redirect_url:string}>("UPDATE public.auth_provider_configs SET redirect_url=$3,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond') WHERE project_id=$1 AND environment_id=$2 AND provider='google' RETURNING redirect_url",[project,environment,redirectUri]);
+   assert.equal(updated.rowCount,1,'scoped fixture redirect must update exactly one provider');
+   assert.equal(updated.rows[0].redirect_url,redirectUri);
+  });
   const configured=await auth.updateProviderConfig(project,environment,'google',{enabled:true,client_id:clientId,client_secret_encrypted:encryptSecret(secret)});
-  assert.ok(configured?.enabled);assert.equal(configured.redirect_url,new URL('/api/auth/oauth/google/callback',routerOrigin).toString());
+  assert.ok(configured?.enabled);assert.equal(configured.redirect_url,redirectUri);
   const begin=async(token?:string)=>{
    const path=token?'/api/auth/oauth/google/link':'/api/auth/oauth/google?project_id='+project+'&environment_id='+environment;
    const r=await expect(await request(routerOrigin+path,{headers:token?{authorization:'Bearer '+token}:{}}),token?200:302);
    const url=new URL(token?(await r.json() as any).authorization_url:r.headers.get('location')||'');
    assert.equal(url.origin,'https://accounts.google.com');
+   assert.equal(url.searchParams.get('redirect_uri'),redirectUri,'authorization and token exchange must use the same registered callback');
    const state=url.searchParams.get('state');assert.match(state||'',/^[a-f0-9]{64}$/);
    const cookie=r.headers.get('set-cookie')?.split(';')[0];assert.ok(cookie);
    const code=crypto.randomBytes(24).toString('hex');oauthCodes.add(code);
@@ -194,7 +205,7 @@ async function main(){
   const login=await (await expect(await call(await begin()),200)).json() as any;
   assert.equal(login.user.id,a.user.id);assert.ok(login.session.access_token);
   const rotated=await (await expect(await post('/api/auth/refresh',{refresh_token:login.session.refresh_token}),200)).json() as any;
-  const expired=await begin(a.token);
+  const expired=await begin(rotated.access_token);
   await expect(await post('/api/auth/logout-all',{},rotated.access_token),200);
   const expiredResponse=await expect(await call(expired),400,'revoked linking session');assert.equal((await expiredResponse.json() as any).error.code,'OAUTH_LINK_INVALID');
   await expect(await post('/api/auth/refresh',{refresh_token:rotated.refresh_token}),401);
