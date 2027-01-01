@@ -33,3 +33,5 @@ O teste de gateway usa asserção HMAC descartável e domínio/conexão semeados
 ## Limites residuais de R
 
 OIDC legado passa a exigir issuer, discovery de mesma origem, RS256 e ID token assinado com nonce; conexões antigas sem issuer ou com endpoints em origens diferentes devem ser reconfiguradas. A prova HTTP local testa o mesmo helper de troca de código utilizado pelo callback, não o callback HTTP completo nem um IdP de produção. A política de provedores externos do perfil independente permanece intacta. Não contabilizar prova Android física ou SSO independente completo.
+
+E02-R: run 53126919250 falhou no contrato cumulativo `scripts/verify-phase8.cjs`, que ainda procurava a validação de e-mail no arquivo anterior. Correção mantém verificação no helper OIDC e exige sua chamada pelo engine, assinatura, issuer/audience/nonce, expiração, subject e origem. Nova homologação pendente; nenhum gate removido.

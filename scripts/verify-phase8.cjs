@@ -30,9 +30,10 @@ forbid('server/routes/billing.ts',['stripe-signature','/stripe/']);
 must('server/enterprise/enterpriseEngine.ts',[
   'resolveTxt','publicHttps','privateIp','encryptSecret','decryptSecret','enterprise_scim_tokens','token_hash','enterprise_ip_allowlist',
   'enterprise_policies','enterprise_siem_sinks','Compliance Center provides technical evidence and does not constitute legal certification.',
-  'code_challenge_method','S256','profile.email_verified!==true','SAML gateway assertion signature is invalid.','JIT provisioning is disabled',
+  'code_challenge_method','S256','exchangeOidcIdentity(connection,','SAML gateway assertion signature is invalid.','JIT provisioning is disabled',
   'customRoleAllows','cidrContains'
 ]);
+must('server/enterprise/oidcProof.ts',['profile.email_verified!==true','profile.sub!==sub',"crypto.verify('RSA-SHA256'",'claims.iss!==issuerText','claims.nonce!==nonce','aud.includes(clientId)','claims.exp<=now','sameOriginEndpoint']);
 must('server/routes/enterprise.ts',['/api/enterprise/domains','/api/enterprise/sso','/api/enterprise/scim/tokens','/api/enterprise/ip-allowlist','/api/enterprise/roles','/api/enterprise/siem','/api/enterprise/compliance','/enterprise/v1/sso/:id/start','/scim/v2']);
 
 must('server/iac/iacEngine.ts',["filter(key=>key!=='generatedAt')",'manifest_sha256','terraform_data','iac_exports','public async diff','differences.slice(0,500)']);
