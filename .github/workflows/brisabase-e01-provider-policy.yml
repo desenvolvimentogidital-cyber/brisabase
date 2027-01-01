@@ -93,7 +93,7 @@ jobs:
       - name: Exercise actual local SMTP recovery without published ports
         run: |
           docker compose exec -T brisabase sh -c 'cat > /tmp/e01-password-recovery.ts' < server/tests/password-recovery.integration.test.ts
-          docker compose exec -T -e BRISABASE_REAL_E2E=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_MAILPIT_URL=http://mailpit:8025 brisabase node --experimental-strip-types /tmp/e01-password-recovery.ts
+          docker compose exec -T -e BRISABASE_REAL_E2E=true -e BRISABASE_E02_SIGNUP_MATRIX=true -e BRISABASE_API_URL=http://127.0.0.1:3000 -e BRISABASE_MAILPIT_URL=http://mailpit:8025 brisabase node --experimental-strip-types /tmp/e01-password-recovery.ts
       - name: Verify encrypted backup persistence, actual restore and mandatory SSO transition
         run: bash scripts/qualify-e01-recovery.sh
       - name: Run independent REST load qualification and measure resources

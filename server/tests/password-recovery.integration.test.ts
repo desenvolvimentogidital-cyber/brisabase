@@ -522,6 +522,10 @@ async function main(): Promise<void> {
       const signupEmail='signup-'+runId+'@brisabase.local';
       const signupPassword='Signup-'+runId+'-Password!';
       const signupBody={...scope,email:signupEmail,password:signupPassword};
+      for(const invalid of [{email:'not-an-email'},{email:{address:signupEmail}},{password:123456789012},{password:'A'.repeat(129)}]){
+        const rejected=await expectStatus(await authPost('signup',{...signupBody,...invalid}),400,'invalid signup input rejected');
+        assert.equal(rejected.error?.code,'INVALID_INPUT');
+      }
       try {
         await expectStatus(await patchSettings({allow_signups:true,require_email_verification:false,require_mfa:true}),200,'require MFA for new verified signup fixture');
         const registrations=await Promise.all([authPost('signup',signupBody),authPost('signup',signupBody)]);
@@ -562,6 +566,50 @@ async function main(): Promise<void> {
         await expectStatus(await request('/api/auth/identities/'+primary.id,{method:'DELETE',headers:{authorization:'Bearer '+afterMfa.session.access_token}}),400,'primary email unlink denied');
         await expectStatus(await request('/api/auth/identities/'+primary.id,{method:'DELETE',headers:{authorization:'Bearer '+viaProof.session.access_token}}),404,'foreign identity unlink denied');
         console.log('E02 identity ownership: primary and foreign unlink denied: PASS');
+        // The independent jobs have their own fresh IP signup budget. The
+        // historical stack has already consumed its five public attempts.
+        // Never bypass or reset the public limiter to exercise this matrix.
+        if(process.env.BRISABASE_E02_SIGNUP_MATRIX==='true'){
+          assert.equal(process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE,'independent');
+          const verifiedEmail='verified-'+runId+'@brisabase.local';
+          const matrixBody={...scope,email:verifiedEmail,password:signupPassword};
+          let verifiedId:string|undefined;
+          const providerPath='/api/projects/'+projectId+'/environments/'+environmentId+'/auth/providers/email';
+          const patchProvider=(enabled:boolean)=>request(providerPath,{method:'PATCH',headers:controlHeaders,body:JSON.stringify({enabled})});
+          try{
+            await expectStatus(await patchProvider(false),200,'disable email provider');
+            try{
+              const disabled=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),403,'disabled email login denied');
+              assert.equal(disabled.error?.code,'EMAIL_PROVIDER_DISABLED');
+            }finally{await expectStatus(await patchProvider(true),200,'restore email provider');}
+            await expectStatus(await patchSettings({allow_signups:false,require_mfa:false}),200,'disable public signup');
+            const blocked=await expectStatus(await authPost('signup',matrixBody),403,'disabled signup denied');
+            assert.equal(blocked.error?.code,'SIGNUPS_DISABLED');
+            await expectStatus(await patchSettings({allow_signups:true,require_email_verification:true,minimum_password_length:12}),200,'require email verification');
+            const weak=await expectStatus(await authPost('signup',{...matrixBody,password:'short'}),400,'weak signup password denied');
+            assert.equal(weak.error?.code,'WEAK_PASSWORD');
+            const listPath=accountBase.slice(0,-1)+'?search='+encodeURIComponent(verifiedEmail);
+            const before=await expectStatus(await request(listPath,{headers:controlHeaders}),200,'no account created by failed signup');
+            assert.ok(!before.some((u:any)=>u.email===verifiedEmail));
+            const registered=await expectStatus(await authPost('signup',matrixBody),201,'public signup requires verified email');
+            verifiedId=registered.user.id;
+            assert.equal(registered.user.email_verified,false);
+            assert.equal(registered.session,undefined);
+            await expectStatus(await authPost('login',matrixBody),403,'pending email cannot log in');
+            const token=authMailToken(await waitForAuthMail(verifiedEmail,/Confirme seu e-mail/i));
+            await expectStatus(await authPost('verify-email',{token}),200,'verify signup email through actual SMTP');
+            await expectStatus(await authPost('verify-email',{token}),400,'signup verification replay denied');
+            const signedIn=await expectStatus(await authPost('login',{...matrixBody,email:verifiedEmail.toUpperCase()}),200,'verified normalized email login');
+            assert.equal(signedIn.user.id,verifiedId);
+            assert.equal(signedIn.user.email_verified,true);
+            await expectStatus(await authPost('logout-all',{},signedIn.session.access_token),200,'revoke verified signup session');
+            await expectStatus(await authPost('refresh',{refresh_token:signedIn.session.refresh_token}),401,'verified signup refresh revoked');
+            console.log('E02 signup policy matrix: provider disabled, signups disabled, weak password, SMTP verification, normalized login and revocation: PASS');
+          }finally{
+            try{if(verifiedId)await expectStatus(await request(accountBase+verifiedId,{method:'DELETE',headers:controlHeaders}),204,'remove verified signup fixture');}
+            finally{await expectStatus(await patchSettings({minimum_password_length:settingsBefore.minimum_password_length}),200,'restore minimum password length');}
+          }
+        }
       }finally{
         try{if(signupId)await expectStatus(await request(accountBase+signupId,{method:'DELETE',headers:controlHeaders}),204,'remove signup fixture');}
         finally{await expectStatus(await patchSettings({allow_signups:settingsBefore.allow_signups,require_email_verification:settingsBefore.require_email_verification,require_mfa:settingsBefore.require_mfa,otp_lifetime_seconds:settingsBefore.otp_lifetime_seconds}),200,'restore signup and expiry settings');}
