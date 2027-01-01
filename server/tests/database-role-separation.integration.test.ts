@@ -91,6 +91,27 @@ async function main(){
       console.log('Dedicated SQL editor role: allowed tenant read/write, denied outside schemas, DDL and role switch, missing mapping and privilege drift fail closed: PASS');
     }finally{delete process.env.BRISABASE_SQL_EDITOR_ISOLATION;delete process.env.BRISABASE_SQL_EDITOR_CONNECTIONS;}
     await runtime.close();runtime=undefined;
+    // Exercise the production repository against the real restricted PostgreSQL role.
+    const {postgres}=await import('../db/postgres');
+    const {realAuthRepository:auth}=await import('../auth/realAuthRepository');
+    await postgres.initialize();
+    try{
+      await restricted.query("UPDATE auth_users SET status='active' WHERE id IN ('ua','ub'); INSERT INTO auth_users(id,project_id,environment_id,email,status) VALUES('ua2','a','ea','a2@fixture.invalid','active'); INSERT INTO auth_sessions(id,user_id,project_id,environment_id,expires_at) VALUES('sa2','ua2','a','ea',now()+interval '1 hour'),('sb','ub','b','eb',now()+interval '1 hour')");
+      await auth.createIdentity({user_id:'ua',project_id:'a',environment_id:'ea',provider:'email',provider_user_id:'ua'});
+      const identity={user_id:'ua',project_id:'a',environment_id:'ea',provider:'google',provider_user_id:'verified-provider-subject',provider_email:'a@fixture.invalid'};
+      const linked=await auth.linkVerifiedIdentity(identity,'sa');
+      assert.ok(linked?.id);
+      assert.equal((await auth.linkVerifiedIdentity(identity,'sa'))?.id,linked.id);
+      assert.equal(await auth.linkVerifiedIdentity(identity,'sb'),null);
+      await assert.rejects(()=>auth.linkVerifiedIdentity({...identity,user_id:'ua2'},'sa2'),/another account/);
+      assert.equal((await auth.findIdentity('a','ea','google',identity.provider_user_id))?.user_id,'ua');
+      assert.equal(await auth.unlinkIdentityInScope('ua','a','ea','sa',linked.id),true);
+      assert.equal(await auth.findIdentity('a','ea','google',identity.provider_user_id),null);
+      assert.equal(await auth.findSession('sa'),null);
+      assert.equal(await auth.linkVerifiedIdentity(identity,'sa'),null);
+      assert.equal((await auth.listIdentities('ua')).length,1);
+      console.log('E02-Q: real PostgreSQL repository identity link, idempotence, cross-scope/conflict denial, unlink and session revocation: PASS');
+    }finally{await postgres.close();}
     const saved=(await database.query("SELECT version,checksum FROM public.brisabase_schema_migrations ORDER BY version LIMIT 1")).rows[0];
     await database.query("UPDATE public.brisabase_schema_migrations SET checksum=repeat('0',64) WHERE version=$1",[saved.version]);
     runtime=new PostgresRuntime();
