@@ -372,6 +372,12 @@ async function main(): Promise<void> {
       await expectStatus(await patchSettings({anonymous_auth_enabled:false}),200,'disable anonymous fixture');
       await expectStatus(await authPost('anonymous',scope),403,'anonymous disabled');
       await expectStatus(await patchSettings({anonymous_auth_enabled:true,magic_link_enabled:true,email_otp_enabled:true}),200,'enable local disposable auth paths');
+      const revokedAnon=await expectStatus(await authPost('anonymous',scope),201,'create anonymous revocation fixture');
+      try{
+        await expectStatus(await authPost('logout-all',{},revokedAnon.session.access_token),200,'revoke anonymous session');
+        await expectStatus(await request('/api/auth/user',{headers:{authorization:'Bearer '+revokedAnon.session.access_token}}),401,'anonymous access revoked');
+        await expectStatus(await authPost('refresh',{refresh_token:revokedAnon.session.refresh_token}),401,'anonymous refresh revoked');
+      }finally{await expectStatus(await request(accountBase+revokedAnon.user.id,{method:'DELETE',headers:controlHeaders}),204,'remove anonymous revocation fixture');}
       const anon=await expectStatus(await authPost('anonymous',scope),201,'create anonymous fixture');
       anonymousId=anon.user.id;
       assert.ok(anonymousId&&anon.session.access_token);
@@ -474,9 +480,20 @@ async function main(): Promise<void> {
       };
       const bad=await expectStatus(await authOpts(),200,'passkey wrong origin options');
       await expectStatus(await authPost('passkeys/authenticate/verify',assertion(bad,1,'https://untrusted.invalid')),401,'passkey origin denied');
+      const disabledReg=await expectStatus(await registerOptions(),200,'registration before disabling passkeys');
+      const disabledAuth=await expectStatus(await authOpts(),200,'authentication before disabling passkeys');
+      await expectStatus(await patchSettings({passkeys_enabled:false}),200,'disable passkeys after challenges issued');
+      try{
+        await expectStatus(await authPost('passkeys/register/verify',registration(disabledReg)),403,'disabled registration denied');
+        await expectStatus(await authPost('passkeys/authenticate/verify',assertion(disabledAuth,1)),403,'disabled authentication denied');
+        await expectStatus(await authOpts(),403,'new disabled authentication options denied');
+      }finally{await expectStatus(await patchSettings({passkeys_enabled:true}),200,'restore enabled passkeys');}
       const correct=await expectStatus(await authOpts(),200,'passkey valid options');
       const proof=assertion(correct,1);
-      const authenticated=await expectStatus(await authPost('passkeys/authenticate/verify',proof),200,'passkey real signature accepted');
+      const concurrent=await Promise.all([authPost('passkeys/authenticate/verify',proof),authPost('passkeys/authenticate/verify',proof)]);
+      assert.deepEqual(concurrent.map(r=>r.status).sort((a,b)=>a-b),[200,400],'one passkey challenge can issue only one session');
+      const authenticated=await payload(concurrent.find(r=>r.status===200)!);
+      await payload(concurrent.find(r=>r.status===400)!);
       assert.equal(authenticated.user.id,anonymousId);
       await expectStatus(await authPost('passkeys/authenticate/verify',proof),400,'passkey assertion replay denied');
       const stale=await expectStatus(await authOpts(),200,'passkey stale counter options');
@@ -511,7 +528,12 @@ async function main(): Promise<void> {
       await expectStatus(await authPost('mfa/challenge',mfaProof),401,'MFA ticket replay denied');
       const nextChallenge=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'new MFA ticket');
       await expectStatus(await authPost('mfa/challenge',{mfa_ticket:nextChallenge.mfa_ticket,recovery_code:factor.recovery_codes[0]}),401,'MFA recovery code reuse denied');
-      await expectStatus(await authPost('mfa/disable',{recovery_code:factor.recovery_codes[1]},mfaSession.session.access_token),200,'disable MFA with unused recovery proof');
+      await expectStatus(await authPost('logout-all',{},mfaSession.session.access_token),200,'revoke MFA sessions');
+      await expectStatus(await request('/api/auth/user',{headers:{authorization:'Bearer '+mfaSession.session.access_token}}),401,'MFA access revoked');
+      await expectStatus(await authPost('refresh',{refresh_token:mfaSession.session.refresh_token}),401,'MFA refresh revoked');
+      const freshChallenge=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'fresh MFA challenge after revocation');
+      const freshMfa=await expectStatus(await authPost('mfa/challenge',{mfa_ticket:freshChallenge.mfa_ticket,recovery_code:factor.recovery_codes[2]}),200,'fresh MFA session');
+      await expectStatus(await authPost('mfa/disable',{recovery_code:factor.recovery_codes[1]},freshMfa.session.access_token),200,'disable MFA with unused recovery proof');
       const afterMfa=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'password login after MFA disable');
       assert.ok(afterMfa.session.access_token);
       console.log('E02 data-plane MFA: enrollment, password challenge, recovery and ticket replay denial, disable: PASS');

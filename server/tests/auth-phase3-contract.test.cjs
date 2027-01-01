@@ -74,8 +74,12 @@ assert.ok(mfaRepo.includes('verifiedPasskey?:{id:string;counter:number}')&&mfaRe
 console.log('✓ E02 passkey bounds, identity conflict and atomic credential session contract');
 
 const enterprise=read('server/enterprise/enterpriseEngine.ts');
-assert.ok(enterprise.includes('redisClient.consume<any>(`enterprise:sso:${hashToken(state)}`)')&&enterprise.includes('return await redisClient.consume<any>(key)||null;'));
+assert.ok(enterprise.includes('redisClient.consume<any>(`enterprise:sso:${hashToken(state)}`)')&&enterprise.includes('const ticket=await redisClient.consume<any>(key)'));
 assert.ok(mfaRepo.includes('SELECT magic_link_enabled,email_otp_enabled FROM auth_settings WHERE project_id=$1 AND environment_id=$2 FOR SHARE'));
 assert.ok(route.includes("res.status(201).json(await passwordlessResult(user,settings,req,res,'password'))"));
 assert.ok(mfaRepo.includes('unlinkIdentityInScope(')&&mfaRepo.includes("i.provider<>'email'"));
 console.log('✓ E02 passwordless policy, signup MFA and single-use SSO contracts');
+
+assert.ok(enterprise.includes('connectionVersion')&&enterprise.includes('JOIN organization_members m')&&enterprise.includes('s.enabled=true'));
+assert.ok(mfaRepo.includes('public async linkVerifiedIdentity(')&&route.includes('realAuthRepository.linkVerifiedIdentity('));
+console.log('✓ E02-P: live SSO connection and membership recheck, transactional identity linking contracts');

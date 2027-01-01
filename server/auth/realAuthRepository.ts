@@ -258,6 +258,17 @@ export class RealAuthRepository {
     if(!row)throw new Error('Identity already belongs to another account.');
     return row;
   }
+  /** Serialize explicit OAuth linking with account/session revocation and unlink.
+   * The provider proof is verified by the caller before entering this transaction. */
+  public async linkVerifiedIdentity(input:{user_id:string;project_id:string;environment_id:string;provider:string;provider_user_id:string;provider_email?:string;metadata?:Record<string,unknown>},sessionId:string):Promise<RealAuthIdentity|null>{
+    if(!sessionId)return null;
+    return postgres.transaction(async client=>{
+      if(!await this.lockMfaActor(client,input.user_id,input.project_id,input.environment_id,sessionId))return null;
+      const row=(await client.query<RealAuthIdentity>('INSERT INTO auth_identities(id,user_id,project_id,environment_id,provider,provider_user_id,provider_email,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb) ON CONFLICT(project_id,environment_id,provider,provider_user_id) DO UPDATE SET provider_email=EXCLUDED.provider_email,metadata=EXCLUDED.metadata,updated_at=now() WHERE auth_identities.user_id=EXCLUDED.user_id RETURNING *',[id('ident'),input.user_id,input.project_id,input.environment_id,input.provider,input.provider_user_id,input.provider_email||null,JSON.stringify(input.metadata||{})])).rows[0];
+      if(!row)throw Object.assign(new Error('Identity already belongs to another account.'),{code:'OAUTH_IDENTITY_IN_USE'});
+      return row;
+    });
+  }
   public async findIdentity(projectId:string,environmentId:string,provider:string,providerUserId:string):Promise<RealAuthIdentity|null>{ return (await postgres.query<RealAuthIdentity>('SELECT * FROM auth_identities WHERE project_id=$1 AND environment_id=$2 AND provider=$3 AND provider_user_id=$4',[projectId,environmentId,provider,providerUserId]))[0]||null; }
   public async listIdentities(userId:string):Promise<RealAuthIdentity[]>{ return postgres.query<RealAuthIdentity>('SELECT * FROM auth_identities WHERE user_id=$1 ORDER BY created_at',[userId]); }
   public async findIdentityById(userId:string,identityId:string):Promise<RealAuthIdentity|null>{ return (await postgres.query<RealAuthIdentity>('SELECT * FROM auth_identities WHERE id=$1 AND user_id=$2',[identityId,userId]))[0]||null; }

@@ -949,6 +949,20 @@ async function run(): Promise<void> {
     assert.equal(storage.status,allowed?200:403,'claim scoped private storage read');
     if(allowed)assert.equal(await storage.text(),'claim protected fixture');else await storage.text();
   };
+  const realtimeReader=async(token:string)=>{
+    const ws=new WebSocket(apiUrl.replace(/^http/,'ws')+'/realtime/v1/websocket');
+    try{
+      await new Promise<void>((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});
+      const ready=waitForSocketMessage(ws,m=>m.type==='connected');
+      ws.send(JSON.stringify({type:'connect',token,projectId,environmentId}));
+      await ready;
+      const subscribed=waitForSocketMessage(ws,m=>m.type==='subscribed'&&m.channel==='e02-claims');
+      ws.send(JSON.stringify({type:'subscribe',channel:'e02-claims',schema:'public',table,event:'UPDATE'}));
+      await subscribed;
+      return ws;
+    }catch(error){ws.close();throw error;}
+  };
+  let claimSocket:WebSocket|undefined;
   try{
     await checkReader(accessA,false,true);
     await setReader(true);
@@ -958,7 +972,17 @@ async function run(): Promise<void> {
     await checkReader(grantedToken,true);
     const refreshed=await jsonRequest('/api/auth/refresh','POST',{refresh_token:granted.session.refresh_token},{'content-type':'application/json'});
     await checkReader(refreshed.access_token,true);
+    claimSocket=await realtimeReader(refreshed.access_token);
+    const claimEvent=waitForSocketMessage(claimSocket,m=>m.type==='event'&&m.table===table&&m.payload?.new?.id==='bob-row'&&m.payload?.new?.message==='private bob claim proof');
+    await jsonRequest('/rest/v1/'+table+'/bob-row','PATCH',{message:'private bob claim proof'},serviceHeaders);
+    await claimEvent;
+    const revokedSocket=new Promise<number>((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('Realtime credential was not revoked')),20000);
+      claimSocket!.once('close',code=>{clearTimeout(timer);resolve(code);});
+    });
     await setReader(false);
+    assert.equal(await revokedSocket,1008,'Realtime session must close after claim removal');
+    console.log('E02 Custom Claims: real Realtime row grant and active socket revocation: PASS');
     await expectStatus(await request(claimObjectUrl,{headers:{authorization:'Bearer '+refreshed.access_token}}),401,'claim removal revokes storage token');
     await expectStatus(await request('/rest/v1/'+table+'?select=id',{headers:{authorization:'Bearer '+refreshed.access_token}}),401,'claim removal revokes REST token');
     await expectStatus(await request('/graphql/v1',{method:'POST',headers:{authorization:'Bearer '+refreshed.access_token,'content-type':'application/json'},body:JSON.stringify({query:'{ '+table+' { id } }'})}),401,'claim removal revokes GraphQL token');
@@ -968,6 +992,8 @@ async function run(): Promise<void> {
     await checkReader(accessA,false,true);
     console.log('E02 Custom Claims: REST, GraphQL and private Storage honor signed grants, refresh, forged header denial and revocation: PASS');
   }finally{
+    claimSocket?.close();
+    await jsonRequest('/rest/v1/'+table+'/bob-row','PATCH',{message:'private bob row'},serviceHeaders);
     await setReader(false);
     await expectStatus(await request('/api/security/policies/'+claimPolicy.id,{method:'DELETE',headers:controlHeaders}),204,'remove claims table fixture');
     await expectStatus(await request('/api/security/policies/'+claimStoragePolicy.id,{method:'DELETE',headers:controlHeaders}),204,'remove claims storage fixture');
