@@ -1,23 +1,23 @@
 # E02 — módulo 1, Autenticação (13 requisitos)
 
-Base I homologada; J ainda não executada. Sem ativar SSO externo, sem custos, sem deploy. O autenticador software P-256 não representa hardware Android.
+Base J homologada 6/6 (run 53063928592). K em validação. Aceite técnico servidor não equivale a prova Android física ou produção. Sem SSO externo, custos ou deploy.
 
 | ID | Estado | Evidência ou próxima condição |
 |---|---|---|
-| 03-01 | Parcial | Signup/login reais; falta prova negativa completa de cadastro/concorrência e política de verificação em todos modos. |
+| 03-01 | Parcial | J: login e credenciais aprovados; K corrige cadastro com MFA obrigatório e prova concorrência; pendente de homologação. |
 | 03-02 | Aceite técnico | SMTP local, privacidade, token único, reset concorrente, revogação e login com nova senha (jobs Redis/Valkey/Docker). |
 | 03-03 | Aceite técnico | I: SMTP confirmação do e-mail, consumo único e login verificado nos três stacks; aceite técnico local. |
 | 03-04 | Aceite técnico | I: modo desativado, habilitação, conflito, conversão mesma identidade, verificação SMTP e replay; aceite técnico local. |
-| 03-10 | Parcial | I: SMTP, consumo, redirect negado e replay aprovado; expiração e escopo adicionais pendentes. |
-| 03-11 | Parcial | I: sucesso SMTP, replay e orçamento concorrente aprovados; expiração adicional pendente. |
-| 03-12 | Parcial | MFA existente; J adiciona enrolamento, ticket e recuperação data-plane real, aguardando homologação; Android depende E04/E10. |
-| 03-13 | Parcial | J implementa validação CBOR/ID/origem e sessão transacional; teste P-256 API com autenticador software pendente; Android físico não comprovado. |
-| 03-14 | Parcial | B–I: cache e sessões concorrentes aprovados; J serializa logout-all e acrescenta teste de refresh/revogação. |
-| 03-15 | Parcial | J protege conflito de upsert de identidade e expõe ID de vínculo; prova OAuth/IdP local e desvinculação completa pendentes. |
+| 03-10 | Parcial | I: SMTP, consumo, redirect negado e replay aprovado; K testa expiração real, política atual e destinatário; escopo entre ambientes ainda pendente. |
+| 03-11 | Parcial | I: sucesso SMTP, replay e orçamento concorrente aprovados; K testa expiração real, política atual e destinatário. |
+| 03-12 | Aceite técnico | J: MFA TOTP data-plane, enrollment, challenge/recovery, replay e disable aprovados em Redis, Valkey e legado. Android físico na E04/E10; K amplia cadastro MFA. |
+| 03-13 | Parcial | J: API P-256 real em 3 stacks, ID/origem/contador/replay/logout/exclusão aprovados com software authenticator; Android físico e compatibilidade cliente pendentes. |
+| 03-14 | Parcial | J: logout-all e rejeição de refresh, anteriores seis logins/duas sessões e replay concorrente aprovados; cobertura entre todos emissores pendente. |
+| 03-15 | Parcial | J protege upsert de identidade e retorna ID; K adiciona desvinculação transacional e negativas de propriedade; vínculo positivo com IdP local pendente. |
 | 03-16 | Parcial | Claims alteradas e sessão revogada, leitura atual; falta aplicação em todos consumidores. |
-| 03-18 | Pendente | SSO independente exige IdP local e contrato de integração; não ativar provedor externo; não concluído. |
-| 03-20 | Parcial | H job 164298541804: eventos reais auth.login_failed e advisory local, agregação/privacidade/escopo aprovados; não detecção adaptativa. |
+| 03-18 | Pendente | K torna consumo de state/ticket SSO atômico em legado, guard independente preservado; IdP local/OIDC/SAML não qualificado. |
+| 03-20 | Parcial | H comprovou eventos reais auth.login_failed e advisory local, agregação/privacidade/escopo; detecção adaptativa pendente. |
 
 ## Saída
 
-Todos os 13 IDs precisam de evidência compatível com o escopo, ou dependências formalmente registradas e autorizadas. Não promover SSO, vinculação OAuth, expiração de OTP/Magic Link ou Android sem prova. O módulo não está integralmente concluído. Próximo lote concentrado nas lacunas identificadas, sem avançar para o módulo 2 até revisão.
+Não concluir o módulo antes de resolver ou formalizar dependências. SSO/IdP local e vínculo positivo ainda pendentes, bem como cobertura restante do cliente Android. K amplia cadastro/MFA, expiração e políticas Magic Link/OTP, propriedade de identidade e consumo atômico de tickets SSO. Não altera guard independente.

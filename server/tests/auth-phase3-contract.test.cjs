@@ -72,3 +72,10 @@ for(const term of ['CBOR limit or truncated input','map.has(k.value)','response.
 assert.ok(mfaRepo.includes('WHERE auth_identities.user_id=EXCLUDED.user_id'));
 assert.ok(mfaRepo.includes('verifiedPasskey?:{id:string;counter:number}')&&mfaRepo.includes('UPDATE auth_passkeys SET sign_count=$5,last_used_at=now() WHERE id=$1 AND user_id=$2 AND project_id=$3 AND environment_id=$4'));
 console.log('✓ E02 passkey bounds, identity conflict and atomic credential session contract');
+
+const enterprise=read('server/enterprise/enterpriseEngine.ts');
+assert.ok(enterprise.includes('redisClient.consume<any>(`enterprise:sso:${hashToken(state)}`)')&&enterprise.includes('return await redisClient.consume<any>(key)||null;'));
+assert.ok(mfaRepo.includes('SELECT magic_link_enabled,email_otp_enabled FROM auth_settings WHERE project_id=$1 AND environment_id=$2 FOR SHARE'));
+assert.ok(route.includes("res.status(201).json(await passwordlessResult(user,settings,req,res,'password'))"));
+assert.ok(mfaRepo.includes('unlinkIdentityInScope(')&&mfaRepo.includes("i.provider<>'email'"));
+console.log('✓ E02 passwordless policy, signup MFA and single-use SSO contracts');

@@ -262,10 +262,28 @@ export class RealAuthRepository {
   public async listIdentities(userId:string):Promise<RealAuthIdentity[]>{ return postgres.query<RealAuthIdentity>('SELECT * FROM auth_identities WHERE user_id=$1 ORDER BY created_at',[userId]); }
   public async findIdentityById(userId:string,identityId:string):Promise<RealAuthIdentity|null>{ return (await postgres.query<RealAuthIdentity>('SELECT * FROM auth_identities WHERE id=$1 AND user_id=$2',[identityId,userId]))[0]||null; }
   public async deleteIdentity(userId:string,identityId:string):Promise<boolean>{ return (await postgres.query<{id:string}>('DELETE FROM auth_identities WHERE id=$1 AND user_id=$2 RETURNING id',[identityId,userId])).length>0; }
+  /** Unlink under the same account/session lock as credential issuance.
+   * Preserve a primary email identity and at least one identity. */
+  public async unlinkIdentityInScope(userId:string,projectId:string,environmentId:string,sessionId:string,identityId:string):Promise<boolean>{
+    return postgres.transaction(async client=>{
+      if(!await this.lockMfaActor(client,userId,projectId,environmentId,sessionId))return false;
+      const removed=await client.query(`DELETE FROM auth_identities AS i
+        WHERE i.id=$1 AND i.user_id=$2 AND i.project_id=$3 AND i.environment_id=$4 AND i.provider<>'email'
+        AND EXISTS(SELECT 1 FROM auth_identities AS other WHERE other.user_id=$2 AND other.project_id=$3 AND other.environment_id=$4 AND other.id<>i.id)
+        RETURNING i.id`,[identityId,userId,projectId,environmentId]);
+      if(removed.rowCount!==1)return false;
+      await this.revokeScopedSessions(client,userId,projectId,environmentId);
+      return true;
+    });
+  }
 
   public async createOneTimeCode(input:{project_id:string;environment_id:string;user_id?:string;purpose:string;destination:string;code_hash:string;redirect_url?:string;expires_at:string;max_attempts?:number}):Promise<void>{ await postgres.execute('INSERT INTO auth_one_time_codes(id,project_id,environment_id,user_id,purpose,destination,code_hash,redirect_url,expires_at,max_attempts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id('otc'),input.project_id,input.environment_id,input.user_id||null,input.purpose,input.destination,input.code_hash,input.redirect_url||null,input.expires_at,input.max_attempts||5]); }
   public async consumeOneTimeCode(projectId:string,environmentId:string,purpose:string,destination:string,codeHash:string):Promise<any|null>{
     return postgres.transaction(async client=>{
+      if(purpose==='magic_link'||purpose==='email_otp'){
+        const policy=(await client.query<{magic_link_enabled:boolean;email_otp_enabled:boolean}>('SELECT magic_link_enabled,email_otp_enabled FROM auth_settings WHERE project_id=$1 AND environment_id=$2 FOR SHARE',[projectId,environmentId])).rows[0];
+        if(!policy||(purpose==='magic_link'?!policy.magic_link_enabled:!policy.email_otp_enabled))return null;
+      }
       // Select the latest issued code even if it has been consumed or expired:
       // older codes must never become usable again after a newer code is used.
       // Lock the row so wrong and correct concurrent attempts share one budget.

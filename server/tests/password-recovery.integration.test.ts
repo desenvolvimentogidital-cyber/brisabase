@@ -464,6 +464,57 @@ async function main(): Promise<void> {
       const afterMfa=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'password login after MFA disable');
       assert.ok(afterMfa.session.access_token);
       console.log('E02 data-plane MFA: enrollment, password challenge, recovery and ticket replay denial, disable: PASS');
+
+      // Check current policy and real expiry using the minimum supported TTL.
+      // Unique addresses ensure Mailpit never returns an older token.
+      let signupId:string|undefined;
+      const signupEmail='signup-'+runId+'@brisabase.local';
+      const signupPassword='Signup-'+runId+'-Password!';
+      const signupBody={...scope,email:signupEmail,password:signupPassword};
+      try {
+        await expectStatus(await patchSettings({allow_signups:true,require_email_verification:false,require_mfa:true}),200,'require MFA for new verified signup fixture');
+        const registrations=await Promise.all([authPost('signup',signupBody),authPost('signup',signupBody)]);
+        assert.deepEqual(registrations.map(r=>r.status).sort((a,b)=>a-b),[201,409],'duplicate signup must produce one account');
+        const created=await payload(registrations.find(r=>r.status===201)!);
+        await payload(registrations.find(r=>r.status===409)!);
+        signupId=created.user.id;
+        assert.equal(created.mfa_enrollment_required,true);assert.ok(created.mfa_ticket);
+        assert.equal(created.session,undefined,'signup must not bypass required MFA');
+        const viaTicket=await expectStatus(await authPost('mfa/enroll',{mfa_ticket:created.mfa_ticket}),200,'signup MFA ticket enrollment');
+        const viaProof=await expectStatus(await authPost('mfa/verify',{mfa_ticket:created.mfa_ticket,code:totp(viaTicket.secret)}),200,'signup MFA proof issues session');
+        assert.equal(viaProof.user.id,signupId);assert.ok(viaProof.session.access_token);
+        await expectStatus(await authPost('mfa/verify',{mfa_ticket:created.mfa_ticket,code:totp(viaTicket.secret)}),401,'consumed enrollment ticket denied');
+        console.log('E02 signup concurrency and required MFA: one account, no premature session, ticket enrollment and replay denial: PASS');
+
+        await expectStatus(await patchSettings({require_mfa:false,otp_lifetime_seconds:60,magic_link_enabled:true,email_otp_enabled:true}),200,'configure minimum expiry for disposable fixture');
+        const expiryScope={...scope,email:signupEmail};
+        await expectStatus(await authPost('magic-link/request',expiryScope),200,'issue expiring magic link');
+        const expiringMagic=authMailToken(await waitForAuthMail(signupEmail,/Seu link de acesso/i));
+        await expectStatus(await authPost('email-otp/request',expiryScope),200,'issue expiring OTP');
+        const expiringOtp=(await waitForAuthMail(signupEmail,/Código de acesso/i)).match(/\b[0-9]{6}\b/)?.[0];
+        if(!expiringOtp)throw new Error('Expected expiring OTP.');
+        const issuedAt=Date.now();
+        await expectStatus(await patchSettings({magic_link_enabled:false,email_otp_enabled:false}),200,'disable issued authentication methods');
+        await expectStatus(await authPost('magic-link/verify',{...expiryScope,token:expiringMagic}),403,'disabled magic link denied');
+        await expectStatus(await authPost('email-otp/verify',{...expiryScope,code:expiringOtp}),403,'disabled OTP denied');
+        await expectStatus(await patchSettings({magic_link_enabled:true,email_otp_enabled:true}),200,'restore enabled fixture methods');
+        await expectStatus(await authPost('magic-link/verify',{...scope,email:'missing-'+signupEmail,token:expiringMagic}),400,'magic link wrong email denied');
+        await expectStatus(await authPost('email-otp/verify',{...scope,email:'missing-'+signupEmail,code:expiringOtp}),400,'OTP wrong email denied');
+        await new Promise(resolve=>setTimeout(resolve,Math.max(0,issuedAt+61500-Date.now())));
+        await expectStatus(await authPost('magic-link/verify',{...expiryScope,token:expiringMagic}),400,'expired magic link denied');
+        await expectStatus(await authPost('email-otp/verify',{...expiryScope,code:expiringOtp}),400,'expired OTP denied');
+        console.log('E02 passwordless policy and expiry: actual SMTP, disabled methods, wrong recipient and expired credentials denied: PASS');
+
+        const userView=await expectStatus(await request('/api/auth/user',{headers:{authorization:'Bearer '+afterMfa.session.access_token}}),200,'read scoped identity for unlink proof');
+        const primary=userView.identities.find((identity:any)=>identity.provider==='email');
+        assert.ok(primary?.id);
+        await expectStatus(await request('/api/auth/identities/'+primary.id,{method:'DELETE',headers:{authorization:'Bearer '+afterMfa.session.access_token}}),400,'primary email unlink denied');
+        await expectStatus(await request('/api/auth/identities/'+primary.id,{method:'DELETE',headers:{authorization:'Bearer '+viaProof.session.access_token}}),404,'foreign identity unlink denied');
+        console.log('E02 identity ownership: primary and foreign unlink denied: PASS');
+      }finally{
+        try{if(signupId)await expectStatus(await request(accountBase+signupId,{method:'DELETE',headers:controlHeaders}),204,'remove signup fixture');}
+        finally{await expectStatus(await patchSettings({allow_signups:settingsBefore.allow_signups,require_email_verification:settingsBefore.require_email_verification,require_mfa:settingsBefore.require_mfa,otp_lifetime_seconds:settingsBefore.otp_lifetime_seconds}),200,'restore signup and expiry settings');}
+      }
     } finally {
       try {
         if(anonymousId)await expectStatus(await request(accountBase+anonymousId,{method:'DELETE',headers:controlHeaders}),204,'remove disposable anonymous fixture');
