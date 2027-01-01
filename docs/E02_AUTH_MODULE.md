@@ -60,3 +60,7 @@ E02-T: run 53182272562 aprovou 5/6, inclusive CodeQL sem achados; Docker falhou 
 ## Aceite consolidado após T
 
 E02-T homologada 6/6 no run 53184235544, SHA 5f77b779a8a9b9cd5c6f67e67a6614fdb2a77222; log do job 164695231327 confirma callback OAuth e teste Playwright Chromium. Módulo 1: 11/13 aceites técnicos, 1 parcial (03-13) e 1 pendente (03-18). O aceite é delimitado ao ambiente homologado; não encerra o módulo nem comprova produção, SSO independente ou Android físico.
+
+## E02-U — integração local OIDC (candidata)
+
+Perfil independente permanece bloqueado por padrão. Opção de operador `BRISABASE_LOCAL_OIDC_TRUST` permite somente uma organização/domínio, issuer e quatro endpoints HTTPS exatos, endereço IPv4 local fixado e CA própria com validação TLS; sem DNS, redirects ou proxy no transporte servidor. Identidades vinculadas por subject/e-mail/userId provisionados pelo operador; primeiro escopo restrito a viewer ativo sem MFA e pertencente exclusivamente à organização. Sem JIT, SAML, SSO obrigatório, privilégios administrativos ou provedor externo; sessões conferem vínculo, versão, conexão, associação e política atuais. Browser state vinculado a cookie seguro. Não é um servidor IdP completo; falta integração com IdP self-hosted real e homologação. Android físico permanece parcial.

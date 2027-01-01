@@ -67,6 +67,7 @@ async function main(): Promise<void> {
   process.env.ALERT_WEBHOOK_TOKEN = '';
   process.env.OTEL_EXPORTER_OTLP_ENDPOINT = '';
   process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE = 'independent';
+  delete process.env.BRISABASE_LOCAL_OIDC_TRUST;
   process.env.BILLING_PROVIDER = 'disabled';
   process.env.TWILIO_ACCOUNT_SID = 'synthetic';
   process.env.TWILIO_AUTH_TOKEN = 'synthetic';

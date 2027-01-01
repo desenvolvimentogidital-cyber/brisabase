@@ -4,6 +4,8 @@ import { Router } from 'express';
 import { enterpriseEngine, EnterpriseContext, EnterpriseEngine } from '../enterprise/enterpriseEngine';
 import { controlRepository } from '../db/controlRepository';
 import { postgres } from '../db/postgres';
+import { config } from '../config';
+import { matchesOAuthState } from '../auth/cryptoUtils';
 
 export const enterpriseManagementRouter=Router();
 export const scimRouter=Router();
@@ -39,9 +41,9 @@ enterpriseManagementRouter.get('/api/enterprise/compliance',async(req,res)=>{try
 
 export function createEnterprisePublicRouter(engine:Pick<EnterpriseEngine,'startSso'|'finishSso'>=enterpriseEngine){
 const enterprisePublicRouter=Router();
-enterprisePublicRouter.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});
-enterprisePublicRouter.get('/enterprise/v1/sso/:id/start',async(req,res)=>{try{const url=await engine.startSso(req.params.id,typeof req.query.redirect==='string'?req.query.redirect:undefined);res.redirect(302,url);}catch(e){fail(res,e,'SSO_START_FAILED');}});
-enterprisePublicRouter.all('/enterprise/v1/sso/:id/callback',async(req,res)=>{try{const data={...req.query,...req.body};const result=await engine.finishSso(req.params.id,data);const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.toString());}catch(e){fail(res,e,'SSO_CALLBACK_FAILED');}});
+enterprisePublicRouter.use('/enterprise/v1/sso',(_req,res,next)=>{res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');next();});
+enterprisePublicRouter.get('/enterprise/v1/sso/:id/start',async(req,res)=>{try{const url=await engine.startSso(req.params.id,typeof req.query.redirect==='string'?req.query.redirect:undefined);if(config.externalProviderProfile==='independent'){const state=new URL(url).searchParams.get('state');if(!state)throw new Error('Invalid SSO state.');res.cookie('brisabase_local_sso',state,{httpOnly:true,secure:true,sameSite:'lax',path:'/enterprise/v1/sso/'+req.params.id+'/callback',maxAge:600000});}res.redirect(302,url);}catch(e){fail(res,e,'SSO_START_FAILED');}});
+enterprisePublicRouter.all('/enterprise/v1/sso/:id/callback',async(req,res)=>{try{const data={...req.query,...req.body};if(config.externalProviderProfile==='independent'){const cookie=String(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('brisabase_local_sso='))?.slice('brisabase_local_sso='.length);if(req.method!=='GET'||!matchesOAuthState(data.state,cookie))throw new Error('Invalid SSO browser state.');res.clearCookie('brisabase_local_sso',{httpOnly:true,secure:true,sameSite:'lax',path:'/enterprise/v1/sso/'+req.params.id+'/callback'});}const result=await engine.finishSso(req.params.id,data);const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.toString());}catch(e){fail(res,e,'SSO_CALLBACK_FAILED');}});
 
 return enterprisePublicRouter;
 }

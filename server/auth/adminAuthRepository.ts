@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { postgres } from '../db/postgres';
+import { isLocalSso,localSessionValid } from '../enterprise/localOidc';
 import { hashPasswordAsync, hashToken, generateRandomToken, encryptSecret, decryptSecret, normalizeEmail } from './cryptoUtils';
 
 export type AdminUser = {
@@ -77,6 +78,7 @@ export class AdminAuthRepository {
   }
 
   public async createSession(input: { user_id: string; expires_at: string; ip_address?: string; user_agent?: string; auth_method?: string; organization_id?: string }, verifiedPasswordState?:AdminUser): Promise<{ session: AdminSession; refreshToken: string }> {
+    if(isLocalSso(input.auth_method)&&!await localSessionValid(input.user_id,input.organization_id,input.auth_method!))throw new Error('Local SSO session is invalid.');
     const refreshToken = generateRandomToken(32);
     const session: AdminSession = {
       id: id('asess'),
@@ -103,7 +105,9 @@ export class AdminAuthRepository {
   }
 
   public async findSession(sessionId: string): Promise<AdminSession | null> {
-    return (await postgres.query<AdminSession>('SELECT * FROM admin_sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at > now()', [sessionId]))[0] || null;
+    const session=(await postgres.query<AdminSession>('SELECT * FROM admin_sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at > now()', [sessionId]))[0]||null;
+    if(session&&isLocalSso(session.auth_method)&&!await localSessionValid(session.user_id,session.organization_id,session.auth_method!))return null;
+    return session;
   }
 
   public async touchSession(sessionId: string): Promise<void> {
