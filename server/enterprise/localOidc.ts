@@ -102,7 +102,7 @@ export async function requestLocalOidc(trust:Trust,value:string,init:RequestInit
    const chunks:Buffer[]=[];let size=0;
    response.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>262144){response.destroy(new Error('Local OIDC response too large.'));return;}chunks.push(chunk);});
    response.on('error',reject);response.on('aborted',()=>reject(new Error('Local OIDC response aborted.')));
-   response.on('end',()=>resolve(new Response([204,205,304].includes(status)?null:Buffer.concat(chunks),{status,headers:{'content-type':'application/json'}})));
+   response.on('end',()=>resolve(new Response([204,205,304].includes(status)?null:new Uint8Array(Buffer.concat(chunks)),{status,headers:{'content-type':'application/json'}})));
   });
   request.on('error',reject);request.end(body);
  });

@@ -242,6 +242,9 @@ export async function controlPlaneAuthorizationMiddleware(req: AuthenticatedRequ
       return;
     }
 
+    if (String(req.adminSession?.auth_method||'').startsWith('sso:local_oidc:') && ((organizationId&&organizationId!==req.adminSession?.organization_id)||!['GET','HEAD'].includes(req.method))) {
+      deny(res,403,'LOCAL_SSO_SCOPE_FORBIDDEN','Local OIDC sessions are limited to read-only access within the approved organization.');return;
+    }
     if (organizationId) {
       const role = await controlRepository.getOrganizationRole(req.user.id, organizationId);
       if (!role) { deny(res, 403, 'TENANT_FORBIDDEN', 'Organization access is denied.'); return; }
