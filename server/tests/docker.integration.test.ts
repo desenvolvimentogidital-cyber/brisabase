@@ -606,18 +606,22 @@ async function run(): Promise<void> {
   const insightsBefore=await expectStatus(await request(insightsPath,{headers:controlHeaders}),200,'security insights before fixture');
   const otherHeaders=isolationEnvironmentId?{...controlHeaders,'x-environment-id':isolationEnvironmentId}:undefined;
   const otherBefore=otherHeaders?await expectStatus(await request(insightsPath,{headers:otherHeaders}),200,'foreign insights before fixture'):undefined;
-  for(let n=0;n<3;n++){
+  for(let n=0;n<6;n++){
     await jsonRequest('/api/auth/login','POST',{email:`e02-missing-${runId}-${n}@brisabase.local`,password,project_id:projectId,environment_id:environmentId},{'content-type':'application/json'},401);
   }
   const insightsAfter=await expectStatus(await request(insightsPath,{headers:controlHeaders}),200,'security insights after fixture');
   assert.equal(insightsAfter.mode,'local-threshold-advisory');
   assert.ok(insightsAfter.signals.some((signal:any)=>signal.code==='LOGIN_FAILURE_BURST'));
-  assert.ok(insightsAfter.counts.failedLogins>=insightsBefore.counts.failedLogins+3);
+  assert.ok(insightsAfter.counts.failedLogins>=insightsBefore.counts.failedLogins+6);
+  const rateSpike=insightsAfter.signals.find((signal:any)=>signal.code==='LOGIN_FAILURE_RATE_SPIKE');
+  assert.ok(rateSpike&&rateSpike.observed>=6&&rateSpike.threshold>=6,'real recent login burst must produce adaptive advisory');
+  assert.ok(!JSON.stringify(insightsAfter).includes('"recent"'),'no per-event time classification may leak');
   assert.deepEqual(Object.keys(insightsAfter).sort(),['counts','mode','sampleLimit','sampledEvents','signals','truncated','windowMinutes']);
   assert.ok(!JSON.stringify(insightsAfter).includes('@brisabase.local'));
   if(otherHeaders){
     const otherAfter=await expectStatus(await request(insightsPath,{headers:otherHeaders}),200,'foreign insights after fixture');
     assert.equal(otherAfter.counts.failedLogins,otherBefore.counts.failedLogins);
+    assert.deepEqual(otherAfter.signals,otherBefore.signals,'local login burst cannot affect other environment advisories');
   }
   const deniedInsights=await request(insightsPath,{headers:serviceHeaders});
   assert.ok([401,403].includes(deniedInsights.status),'data-plane service credential cannot see security insights');

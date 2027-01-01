@@ -25,7 +25,7 @@ realSecurityRouter.get('/api/security/insights',rateLimit(routeLimitOptions('sec
     if(!['owner','admin','developer'].includes(scope.role)){res.status(403).json({error:{code:'FORBIDDEN',message:'Security insights require a management role.'}});return;}
     const rows=await postgres.transaction(async client=>{
       await client.query("SET LOCAL statement_timeout = '3000ms'");
-      return (await client.query<{action:string}>(`SELECT action FROM audit_logs
+      return (await client.query<{action:string;recent:boolean}>(`SELECT action, (created_at>=now()-interval '10 minutes') AS recent FROM audit_logs
         WHERE organization_id=$1 AND project_id=$2 AND environment_id=$3
           AND created_at>=now()-interval '60 minutes'
           AND action IN ('auth.login_failed','access.denied')

@@ -95,7 +95,22 @@ async function main(): Promise<void> {
   assert.ok(!JSON.stringify(busy).includes('never-return'));
   const capped=summarizeSecurityInsights(Array.from({length:INSIGHT_SAMPLE_LIMIT+1},()=>({action:'access.denied'})));
   assert.equal(capped.sampledEvents,INSIGHT_SAMPLE_LIMIT);assert.equal(capped.truncated,true);
+  const failure=(recent:boolean)=>({action:'auth.login_failed',recent});
+  const spike=summarizeSecurityInsights([...Array.from({length:6},()=>failure(true)),...Array.from({length:5},()=>failure(false))]);
+  assert.equal(spike.signals.find(s=>s.code==='LOGIN_FAILURE_RATE_SPIKE')?.threshold,6);
+  const steady=summarizeSecurityInsights([...Array.from({length:6},()=>failure(true)),...Array.from({length:30},()=>failure(false))]);
+  assert.ok(!steady.signals.some(s=>s.code==='LOGIN_FAILURE_RATE_SPIKE'),'steady historical volume is not a spike');
+  const higher=summarizeSecurityInsights([...Array.from({length:15},()=>failure(true)),...Array.from({length:30},()=>failure(false))]);
+  assert.equal(higher.signals.find(s=>s.code==='LOGIN_FAILURE_RATE_SPIKE')?.threshold,15);
+  const low=summarizeSecurityInsights(Array.from({length:5},()=>failure(true)));
+  assert.ok(!low.signals.some(s=>s.code==='LOGIN_FAILURE_RATE_SPIKE'));
+  const incomplete=summarizeSecurityInsights([...Array.from({length:6},()=>failure(true)),{action:'auth.login_failed'}]);
+  assert.ok(!incomplete.signals.some(s=>s.code==='LOGIN_FAILURE_RATE_SPIKE'));
+  const truncated=summarizeSecurityInsights(Array.from({length:INSIGHT_SAMPLE_LIMIT+1},()=>failure(true)));
+  assert.ok(!truncated.signals.some(s=>s.code==='LOGIN_FAILURE_RATE_SPIKE'));
+  assert.ok(!Object.hasOwn(spike,'recent'),'no event timing metadata is returned');
   console.log('E02 security insights: thresholds, bounded sample, privacy and quiet case: PASS');
+  console.log('E02 adaptive advisory: recent spike, steady history, raised threshold, low counts and incomplete sample: PASS');
   // Cloud phase 07: raw upload type boundary and executor callback confinement.
   const raw = Buffer.from([0, 127, 255]);
   const copied = copyRawUploadBody(raw);
