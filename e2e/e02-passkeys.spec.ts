@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test';
 import crypto from 'node:crypto';
 import {ensureReleaseScope} from './helpers/releaseAdmin';
+import {browserPasskey} from '../developer/sdk/client';
 
 test('E02-T Chromium WebAuthn registration, sign-in, one-time challenge and logout',async({page,context})=>{
  test.skip(process.env.BRISABASE_E02_BROWSER_PASSKEY!=='true','Disposable local release stack only.');
@@ -30,27 +31,11 @@ test('E02-T Chromium WebAuthn registration, sign-in, one-time challenge and logo
   const login=await body(await post('/api/auth/login',{email,password,project_id:scope.projectId,environment_id:scope.environmentId}),200);
   const registration=await body(await post('/api/auth/passkeys/register/options',{},login.session.access_token),200);
   expect(registration.public_key.rp.id).toBe('localhost');
-  const credential=await page.evaluate(async options=>{
-   const decode=(value:string)=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'=')),c=>c.charCodeAt(0));
-   const encode=(value:ArrayBuffer)=>btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-   const publicKey={...options,challenge:decode(options.challenge),user:{...options.user,id:decode(options.user.id)},excludeCredentials:(options.excludeCredentials||[]).map((c:any)=>({...c,id:decode(c.id)}))};
-   const result=await navigator.credentials.create({publicKey}) as PublicKeyCredential|null;
-   if(!result)throw Error('Browser did not return a credential');
-   const response=result.response as AuthenticatorAttestationResponse;
-   return {id:result.id,rawId:encode(result.rawId),response:{clientDataJSON:encode(response.clientDataJSON),attestationObject:encode(response.attestationObject),transports:response.getTransports()}};
-  },registration.public_key);
+  const credential=await page.evaluate(browserPasskey,{mode:'register',options:registration.public_key});
   const registered=await body(await post('/api/auth/passkeys/register/verify',{flow_id:registration.flow_id,credential,device_name:'Chromium virtual platform authenticator'}),201);
   expect(registered.passkey.id).toBeTruthy();
   const options=await body(await post('/api/auth/passkeys/authenticate/options',{email,project_id:scope.projectId,environment_id:scope.environmentId}),200);
-  const assertion=await page.evaluate(async options=>{
-   const decode=(value:string)=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'=')),c=>c.charCodeAt(0));
-   const encode=(value:ArrayBuffer)=>btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-   const publicKey={...options,challenge:decode(options.challenge),allowCredentials:(options.allowCredentials||[]).map((c:any)=>({...c,id:decode(c.id)}))};
-   const result=await navigator.credentials.get({publicKey}) as PublicKeyCredential|null;
-   if(!result)throw Error('Browser did not return an assertion');
-   const response=result.response as AuthenticatorAssertionResponse;
-   return {id:result.id,rawId:encode(result.rawId),response:{clientDataJSON:encode(response.clientDataJSON),authenticatorData:encode(response.authenticatorData),signature:encode(response.signature),userHandle:response.userHandle?encode(response.userHandle):null}};
-  },options.public_key);
+  const assertion=await page.evaluate(browserPasskey,{mode:'authenticate',options:options.public_key});
   const proof={flow_id:options.flow_id,credential:assertion};
   const signed=await body(await post('/api/auth/passkeys/authenticate/verify',proof),200);
   expect(signed.user.id).toBe(user.id);

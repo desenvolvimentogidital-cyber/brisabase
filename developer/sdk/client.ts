@@ -166,10 +166,37 @@ export class BrisaBaseQueryBuilder<T = Record<string, unknown>> {
   }
 }
 
+/** Browser-native WebAuthn adapter; no biometric data leaves the device.
+ * Invoke from a user action in a secure context on the configured RP origin.
+ * This function also runs directly in the Chromium protocol qualification.
+ */
+export async function browserPasskey(input:{mode:'register'|'authenticate';options:any}){
+ if(typeof navigator==='undefined'||!globalThis.isSecureContext||!navigator.credentials||typeof PublicKeyCredential==='undefined')throw new Error('WebAuthn requires a supported browser and secure context.');
+ const decode=(value:string):Uint8Array<ArrayBuffer>=>{
+  if(typeof value!=='string'||!value.length||value.length>131072||!/^[A-Za-z0-9_-]+$/.test(value))throw new Error('Invalid WebAuthn base64url option.');
+  return Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'=')),c=>c.charCodeAt(0));
+ };
+ const encode=(value:ArrayBuffer)=>{const bytes=new Uint8Array(value);let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+ const options=input.options;
+ if(input.mode==='register'){
+  const publicKey:PublicKeyCredentialCreationOptions={...options,challenge:decode(options.challenge),user:{...options.user,id:decode(options.user.id)},excludeCredentials:(options.excludeCredentials||[]).map((entry:any)=>({...entry,id:decode(entry.id)}))};
+  const credential=await navigator.credentials.create({publicKey}) as PublicKeyCredential|null;
+  if(!credential)throw new Error('Passkey registration was not completed.');
+  const response=credential.response as AuthenticatorAttestationResponse;
+  return{id:credential.id,rawId:encode(credential.rawId),response:{clientDataJSON:encode(response.clientDataJSON),attestationObject:encode(response.attestationObject),transports:typeof response.getTransports==='function'?response.getTransports():[]}};
+ }
+ const publicKey:PublicKeyCredentialRequestOptions={...options,challenge:decode(options.challenge),allowCredentials:(options.allowCredentials||[]).map((entry:any)=>({...entry,id:decode(entry.id)}))};
+ const credential=await navigator.credentials.get({publicKey}) as PublicKeyCredential|null;
+ if(!credential)throw new Error('Passkey authentication was not completed.');
+ const response=credential.response as AuthenticatorAssertionResponse;
+ return{id:credential.id,rawId:encode(credential.rawId),response:{clientDataJSON:encode(response.clientDataJSON),authenticatorData:encode(response.authenticatorData),signature:encode(response.signature),userHandle:response.userHandle?encode(response.userHandle):null}};
+}
+
 export type RealtimeSubscription = { close(): void };
 
 export class BrisaBaseClient {
   private session: BrisaBaseSession | null;
+  private sessionRevision=0;
   private readonly fetcher: typeof globalThis.fetch;
   private readonly WebSocketCtor?: typeof globalThis.WebSocket;
 
@@ -200,6 +227,29 @@ export class BrisaBaseClient {
       this.acceptAuthPayload(payload);
       return payload;
     },
+    registerPasskey: async (deviceName='Passkey') => {
+      if(!this.session?.accessToken)throw new BrisaBaseError('Authentication is required.',401,'UNAUTHORIZED');
+      const revision=this.sessionRevision;
+      const flow=await this.request<any>('/api/auth/passkeys/register/options',{method:'POST',auth:'required',body:'{}'});
+      if(revision!==this.sessionRevision)throw new BrisaBaseError('Session changed. Restart passkey registration.',409,'AUTH_STATE_CHANGED');
+      const credential=await browserPasskey({mode:'register',options:flow.public_key});
+      if(revision!==this.sessionRevision)throw new BrisaBaseError('Session changed. Restart passkey registration.',409,'AUTH_STATE_CHANGED');
+      return this.request('/api/auth/passkeys/register/verify',{method:'POST',auth:'public',body:JSON.stringify({flow_id:flow.flow_id,credential,device_name:deviceName})});
+    },
+    signInWithPasskey: async (email?:string) => {
+      const revision=this.sessionRevision;
+      const flow=await this.request<any>('/api/auth/passkeys/authenticate/options',{method:'POST',auth:'public',body:JSON.stringify({email,project_id:this.options.projectId,environment_id:this.options.environmentId})});
+      if(revision!==this.sessionRevision)throw new BrisaBaseError('Session changed. Restart passkey authentication.',409,'AUTH_STATE_CHANGED');
+      const credential=await browserPasskey({mode:'authenticate',options:flow.public_key});
+      if(revision!==this.sessionRevision)throw new BrisaBaseError('Session changed. Restart passkey authentication.',409,'AUTH_STATE_CHANGED');
+      const payload=await this.request<any>('/api/auth/passkeys/authenticate/verify',{method:'POST',auth:'public',body:JSON.stringify({flow_id:flow.flow_id,credential})});
+      if(revision!==this.sessionRevision)throw new BrisaBaseError('Session changed. Discard stale authentication result.',409,'AUTH_STATE_CHANGED');
+      if(!payload?.session?.access_token||!payload?.session?.refresh_token)throw new BrisaBaseError('Passkey session missing.',401,'INVALID_SESSION');
+      this.acceptAuthPayload(payload);
+      return payload;
+    },
+    listPasskeys: () => this.request('/api/auth/passkeys',{method:'GET',auth:'required'}),
+    deletePasskey: (id:string) => this.request('/api/auth/passkeys/'+encodeURIComponent(id),{method:'DELETE',auth:'required'}),
     signOut: async () => {
       try { await this.request('/api/auth/logout', { method: 'POST', auth: 'required' }); }
       finally { this.setSession(null); }
@@ -329,6 +379,7 @@ export class BrisaBaseClient {
   }
 
   setSession(session: BrisaBaseSession | null): void {
+    this.sessionRevision++;
     this.session = session;
     this.options.onSession?.(session);
   }
