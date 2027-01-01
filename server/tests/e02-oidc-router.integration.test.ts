@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {createServer,Server} from 'node:http';
 import express from 'express';
+import {Client} from 'pg';
 
 // This harness runs only in the disposable legacy release job. No production
 // environment option changes the default HTTPS transport or independent guard.
@@ -58,11 +59,21 @@ const post=(path:string,body:unknown,token?:string)=>request(new URL(path,api),{
 async function expect(r:Response,status:number){assert.equal(r.status,status,'Unexpected HTTP status: '+new URL(r.url).pathname);return r;}
 async function main(){
  let pg:typeof import('../db/postgres').postgres|undefined,redis:typeof import('../redis').redisClient|undefined;
- let initialized=false;
+ const role='e02_oidc_'+suffix,password=crypto.randomBytes(32).toString('hex');
+ const owner=new Client({connectionString:'postgresql://brisabase:brisabase@127.0.0.1:'+pgPort+'/brisabase'});
+ let ownerConnected=false,roleCreated=false,initialized=false;
  try{
   issuer=await listen(idp);const routerOrigin=await listen(routerServer);
   callback=routerOrigin+'/enterprise/v1/sso/'+connection+'/callback';
-  process.env.DATABASE_URL='postgresql://brisabase:brisabase@127.0.0.1:'+pgPort+'/brisabase';
+  // Provision a disposable restricted login through the fixture owner only.
+  // The engine itself receives no owner or migration credentials.
+  await owner.connect();ownerConnected=true;
+  await owner.query("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");roleCreated=true;
+  await owner.query('GRANT CONNECT ON DATABASE brisabase TO '+role);
+  await owner.query('GRANT USAGE ON SCHEMA public TO '+role);
+  await owner.query('GRANT SELECT ON public.brisabase_schema_migrations TO '+role);
+  await owner.query('GRANT SELECT,INSERT,UPDATE,DELETE ON public.enterprise_domains,public.enterprise_sso_connections,public.users,public.organization_members TO '+role);
+  process.env.DATABASE_URL='postgresql://'+role+':'+password+'@127.0.0.1:'+pgPort+'/brisabase';
   delete process.env.DATABASE_MIGRATION_URL;
   process.env.BRISABASE_EXTERNAL_MIGRATIONS='true';process.env.DATABASE_SSL='false';
   process.env.REDIS_URL='redis://127.0.0.1:'+redisPort;
@@ -70,7 +81,10 @@ async function main(){
   process.env.APP_URL=api.origin;process.env.API_URL=routerOrigin;
   const {config}=await import('../config');assert.equal(config.externalProviderProfile,'legacy');assert.equal(config.testMode,true);
   pg=(await import('../db/postgres')).postgres;redis=(await import('../redis')).redisClient;
-  await pg.initialize();initialized=true;await redis.connect();assert.equal((await redis.healthCheck()).connected,true);
+  await pg.initialize();initialized=true;
+  assert.equal((await pg.query<{current_user:string}>('SELECT current_user'))[0].current_user,role);
+  await assert.rejects(pg.execute('UPDATE public.brisabase_schema_migrations SET checksum=checksum WHERE false'),/permission denied/i);
+  await redis.connect();assert.equal((await redis.healthCheck()).connected,true);
   const {encryptSecret}=await import('../auth/cryptoUtils');
   const {EnterpriseEngine}=await import('../enterprise/enterpriseEngine');
   const {createEnterprisePublicRouter}=await import('../routes/enterprise');
@@ -109,7 +123,17 @@ async function main(){
   console.log('E02-S real OIDC router + loopback IdP + PostgreSQL/Redis + running admin exchange: PKCE, nonce, verified identity, version, concurrent callback/ticket, refresh and revoke: PASS');
  }finally{
   try{if(pg&&initialized){await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1 AND organization_id=$2',[connection,org]);await pg.execute('DELETE FROM enterprise_domains WHERE id=$1 AND organization_id=$2',[domainId,org]);await pg.execute('DELETE FROM users WHERE email=$1',[email]);}}
-  finally{try{await redis?.close();await pg?.close();}finally{await close(routerServer);await close(idp);}}
+  finally{
+   try{await redis?.close();await pg?.close();}
+   finally{
+    try{
+     if(roleCreated){await owner.query('DROP OWNED BY '+role);await owner.query('DROP ROLE '+role);}
+    }finally{
+     try{if(ownerConnected)await owner.end();}
+     finally{await close(routerServer);await close(idp);}
+    }
+   }
+  }
  }
 }
 main().catch(error=>{console.error('E02-S OIDC qualification failed:',error instanceof Error?error.message:String(error));process.exitCode=1;});

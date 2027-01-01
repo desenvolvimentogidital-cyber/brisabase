@@ -39,3 +39,5 @@ E02-R: run 53126919250 falhou no contrato cumulativo `scripts/verify-phase8.cjs`
 ## Limites de S
 
 O fixture OIDC usa a mesma factory de router e engine, com transporte loopback implementado somente por subclasse no teste; usa PostgreSQL e Redis reais e troca o ticket na API da stack legado. O transporte padrão permanece HTTPS/publicHttps e o perfil independente continua bloqueando provedores externos. Não equivale a provisionamento de IdP independente para uso real, OAuth social positivo ou autenticação Android física. Functions RPC passa a respeitar RLS no download, URL assinada e upload; funções em modo user que dependiam de acesso implícito devem receber política explícita.
+
+E02-S: run 53144881057 aprovou 5/6 jobs, inclusive prova real de Custom Claims em Functions (Database/Storage RPC). Docker cumulativo falhou antes do OIDC por role proprietária incompatível com modo de migração externa. Fixture corrigido para provisionar role descartável restrita, sem privilégios administrativos ou escrita no histórico de migração, mantendo validação de migrações e removendo grants/role no cleanup. Nova homologação necessária.
