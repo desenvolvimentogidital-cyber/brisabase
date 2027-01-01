@@ -67,7 +67,7 @@ async function listen(server:Server){await new Promise<void>(resolve=>server.lis
 async function close(server:Server){if(server.listening)await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
 const request=(url:string|URL,init:RequestInit={})=>fetch(url,{...init,redirect:'manual',signal:AbortSignal.timeout(15000)});
 const post=(path:string,body:unknown,token?:string)=>request(new URL(path,api),{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
-async function expect(r:Response,status:number){assert.equal(r.status,status,'Unexpected HTTP status: '+new URL(r.url).pathname);return r;}
+async function expect(r:Response,status:number,stage='HTTP check'){if(r.status!==status){let errorCode='unknown';try{const value=await r.clone().json() as any;if(typeof value.error?.code==='string'&&/^[A-Z_]{1,80}$/.test(value.error.code))errorCode=value.error.code;}catch{}assert.equal(r.status,status,stage+' '+new URL(r.url).pathname+' ('+errorCode+')');}return r;}
 async function main(){
  let pg:typeof import('../db/postgres').postgres|undefined,redis:typeof import('../redis').redisClient|undefined;
  const role='e02_oidc_'+suffix,password=crypto.randomBytes(32).toString('hex');
@@ -152,18 +152,17 @@ async function main(){
   await pg.execute("INSERT INTO project_environments(id,project_id,name,slug,type) VALUES($1,$2,'Development','development','development')",[environment,project]);
   const {realAuthRepository:auth}=await import('../auth/realAuthRepository');
   const {hashPasswordAsync}=await import('../auth/cryptoUtils');
-  const {signJwt}=await import('../auth/jwt');
   const pwd='DisposableOAuthPassword123!';
   const create=async(address:string)=>{
    const user=await auth.createUser({project_id:project,environment_id:environment,email:address,email_verified:true,display_name:'OAuth fixture',password_hash:await hashPasswordAsync(pwd),role:'user',status:'active',provider:'email',user_metadata:{},app_metadata:{}});
    await auth.createIdentity({user_id:user.id,project_id:project,environment_id:environment,provider:'email',provider_user_id:user.id,provider_email:address});
-   const session=await auth.createSession({user_id:user.id,project_id:project,environment_id:environment,expires_at:new Date(Date.now()+600000).toISOString()});
-   const token=signJwt({sub:user.id,project_id:project,environment_id:environment,session_id:session.id,role:'user',email:address},600);
-   return {user,token};
+   const login=await (await expect(await post('/api/auth/login',{email:address,password:pwd,project_id:project,environment_id:environment}),200,'fixture password login')).json() as any;
+   assert.equal(login.user.id,user.id);assert.ok(login.session.access_token);
+   return {user,token:login.session.access_token as string};
   };
   const a=await create(oauthEmail),b=await create('other@'+domain);
-  await auth.updateProviderConfig(project,environment,'google',{enabled:true,client_id:clientId,client_secret_encrypted:encryptSecret(secret)});
-  await pg.execute("UPDATE auth_provider_configs SET redirect_url=$3 WHERE project_id=$1 AND environment_id=$2 AND provider='google'",[project,environment,new URL('/api/auth/oauth/google/callback',routerOrigin).toString()]);
+  const configured=await auth.updateProviderConfig(project,environment,'google',{enabled:true,client_id:clientId,client_secret_encrypted:encryptSecret(secret)});
+  assert.ok(configured?.enabled);assert.equal(configured.redirect_url,new URL('/api/auth/oauth/google/callback',routerOrigin).toString());
   const begin=async(token?:string)=>{
    const path=token?'/api/auth/oauth/google/link':'/api/auth/oauth/google?project_id='+project+'&environment_id='+environment;
    const r=await expect(await request(routerOrigin+path,{headers:token?{authorization:'Bearer '+token}:{}}),token?200:302);
@@ -177,12 +176,15 @@ async function main(){
   const call=(flow:Awaited<ReturnType<typeof begin>>,cookie=flow.cookie)=>request(flow.path,{headers:{cookie}});
   const noLink=await expect(await call(await begin()),409);assert.equal((await noLink.json() as any).error.code,'ACCOUNT_LINK_REQUIRED');
   const valid=await begin(a.token);
-  await expect(await call(valid,'brisabase_oauth_state='+'0'.repeat(64)),400);
-  oauthVerified=false;await expect(await call(valid),400);oauthVerified=true;
+  await expect(await call(valid,'brisabase_oauth_state='+'0'.repeat(64)),400,'mismatched browser cookie');
+  oauthVerified=false;await expect(await call(valid),400,'unverified UserInfo');oauthVerified=true;
   assert.equal(await auth.findIdentity(project,environment,'google','oauth-'+suffix),null,'unverified provider response must never create identity');
   const outdated=await begin(a.token);
-  await pg.execute("UPDATE auth_provider_configs SET updated_at=now() WHERE project_id=$1 AND environment_id=$2 AND provider='google'",[project,environment]);
-  await expect(await call(outdated),400);
+  const prior=await auth.getProviderConfig(project,environment,'google');assert.ok(prior);
+  const changed=await auth.updateProviderConfig(project,environment,'google',{client_id:clientId+'-rotated'});
+  assert.equal(changed?.client_id,clientId+'-rotated');assert.notEqual(new Date(changed!.updated_at).toISOString(),new Date(prior.updated_at).toISOString());
+  const staleResponse=await expect(await call(outdated),400,'rotated provider config');assert.equal((await staleResponse.json() as any).error.code,'OAUTH_CONFIG_CHANGED');
+  const restored=await auth.updateProviderConfig(project,environment,'google',{client_id:clientId});assert.equal(restored?.client_id,clientId);
   const link=await begin(a.token);
   const race=await Promise.all([call(link),call(link)]);
   assert.deepEqual(race.map(r=>r.status).sort((x,y)=>x-y),[200,400]);
@@ -194,7 +196,7 @@ async function main(){
   const rotated=await (await expect(await post('/api/auth/refresh',{refresh_token:login.session.refresh_token}),200)).json() as any;
   const expired=await begin(a.token);
   await expect(await post('/api/auth/logout-all',{},rotated.access_token),200);
-  await expect(await call(expired),400);
+  const expiredResponse=await expect(await call(expired),400,'revoked linking session');assert.equal((await expiredResponse.json() as any).error.code,'OAUTH_LINK_INVALID');
   await expect(await post('/api/auth/refresh',{refresh_token:rotated.refresh_token}),401);
   const again=await (await expect(await post('/api/auth/login',{email:oauthEmail,password:pwd,project_id:project,environment_id:environment}),200)).json() as any;
   await expect(await request(new URL('/api/auth/identities/'+identity!.id,api),{method:'DELETE',headers:{authorization:'Bearer '+again.session.access_token}}),204);

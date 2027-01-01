@@ -66,7 +66,7 @@ export class RealAuthRepository {
       const current=(await client.query<RealAuthProviderConfig>('SELECT * FROM auth_provider_configs WHERE project_id=$1 AND environment_id=$2 AND provider=$3 FOR UPDATE',[projectId,environmentId,provider])).rows[0];
       if(!current)return null;
       const next={...current,...updates};
-      return (await client.query<RealAuthProviderConfig>('UPDATE auth_provider_configs SET enabled=$4,client_id=$5,client_secret_encrypted=$6,updated_at=now() WHERE project_id=$1 AND environment_id=$2 AND provider=$3 RETURNING *',[projectId,environmentId,provider,next.enabled,next.client_id||null,next.client_secret_encrypted||null])).rows[0]||null;
+      return (await client.query<RealAuthProviderConfig>('UPDATE auth_provider_configs SET enabled=$4,client_id=$5,client_secret_encrypted=$6,updated_at=GREATEST(clock_timestamp(),updated_at+interval \'1 millisecond\') WHERE project_id=$1 AND environment_id=$2 AND provider=$3 RETURNING *',[projectId,environmentId,provider,next.enabled,next.client_id||null,next.client_secret_encrypted||null])).rows[0]||null;
     });
   }
 
