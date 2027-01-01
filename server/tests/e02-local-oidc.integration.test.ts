@@ -3,9 +3,6 @@ import crypto from 'node:crypto';
 import https from 'node:https';
 import {createServer,Server} from 'node:http';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import express from 'express';
 import {Client} from 'pg';
 
@@ -22,11 +19,12 @@ const encode=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
 const codes=new Map<string,{nonce:string;challenge:string;redirect:string}>();
 const tokens=new Set<string>();
 let issuer='',callback='',mode='valid',exchanges=0;
-const directory=mkdtempSync(join(tmpdir(),'brisabase-local-oidc-'));
-const keyFile=join(directory,'key.pem'),certFile=join(directory,'cert.pem');
-execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',keyFile,'-out',certFile],{stdio:'ignore'});
-const cert=readFileSync(certFile,'utf8');
-const idp=https.createServer({key:readFileSync(keyFile),cert},async(req,res)=>{
+// Generate an ephemeral TLS key and public certificate entirely in memory.
+const tlsKeys=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
+const tlsKey=tlsKeys.privateKey.export({type:'pkcs8',format:'pem'});
+const cert=execFileSync('openssl',['req','-x509','-new','-key','/dev/stdin','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost'],{input:tlsKey,encoding:'utf8',stdio:['pipe','pipe','pipe']});
+assert.match(cert,/^-----BEGIN CERTIFICATE-----/);
+const idp=https.createServer({key:tlsKey,cert},async(req,res)=>{
  try{
   const url=new URL(req.url||'/',issuer);
   let value:unknown;
@@ -58,7 +56,7 @@ function browserAuthorize(value:string):Promise<string>{
  return new Promise((resolve,reject)=>{const req=https.get({hostname:'127.0.0.1',port:Number(url.port),servername:'localhost',path:url.pathname+url.search,headers:{host:url.host},ca:cert,rejectUnauthorized:true,signal:AbortSignal.timeout(10000)},res=>{res.resume();if(res.statusCode!==302||!res.headers.location)reject(Error('Fixture IdP authorization failed'));else resolve(res.headers.location);});req.on('error',reject);});
 }
 const req=(url:string,init:RequestInit={})=>fetch(url,{...init,redirect:'manual',signal:AbortSignal.timeout(15000)});
-async function expected(r:Response,status:number,stage:string){assert.equal(r.status,status,stage);return r;}
+async function expected(r:Response,status:number,stage:string){if(r.status!==status){let code='unknown';try{const data=await r.clone().json() as any;if(typeof data.error?.code==='string'&&/^[A-Z_]{1,80}$/.test(data.error.code))code=data.error.code;}catch{}assert.equal(r.status,status,stage+' ('+code+')');}return r;}
 async function main(){
  let pg:typeof import('../db/postgres').postgres|undefined,redis:typeof import('../redis').redisClient|undefined;
  let initialized=false,ownerConnected=false,roleCreated=false,domainId='',connection='';
@@ -76,9 +74,13 @@ async function main(){
   process.env.BRISABASE_EXTERNAL_MIGRATIONS='true';process.env.DATABASE_SSL='false';process.env.REDIS_URL='redis://127.0.0.1:'+redisPort;
   process.env.JWT_SECRET='brisabase-local-jwt-secret-with-at-least-thirty-two-bytes';process.env.AUTH_ENCRYPTION_KEY='brisabase-local-auth-encryption-with-at-least-thirty-two-bytes';
   process.env.APP_URL=origin;process.env.API_URL=origin;process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE='independent';process.env.BILLING_PROVIDER='disabled';
+  // No SMTP or telemetry delivery is used by this focused OIDC harness.
+  // The real independent Compose gates continue qualifying Mailpit.
+  process.env.SMTP_ENABLED='false';process.env.SMTP_HOST='';process.env.SMTP_USER='';process.env.SMTP_PASSWORD='';process.env.SMTP_SECURE='false';
+  process.env.ALERT_WEBHOOK_ENABLED='false';process.env.ALERT_WEBHOOK_URL='';process.env.ALERT_WEBHOOK_TOKEN='';process.env.OTEL_EXPORTER_OTLP_ENDPOINT='';
   const trust={organizationId:org,domain,issuer,authorizationEndpoint:issuer+'/authorize',tokenEndpoint:issuer+'/token',userinfoEndpoint:issuer+'/userinfo',jwksUri:issuer+'/jwks',clientId,ip:'127.0.0.1',caPem:cert,identities:[{subject,userId,email}]};
   process.env.BRISABASE_LOCAL_OIDC_TRUST=JSON.stringify(trust);
-  const {config}=await import('../config');assert.equal(config.externalProviderProfile,'independent');
+  const {config}=await import('../config');assert.equal(config.externalProviderProfile,'independent');assert.equal(config.smtp.enabled,false);
   pg=(await import('../db/postgres')).postgres;redis=(await import('../redis')).redisClient;await pg.initialize();initialized=true;await redis.connect();
   const {enterpriseEngine:engine}=await import('../enterprise/enterpriseEngine');
   const {parseLocalOidcTrust,requestLocalOidc}=await import('../enterprise/localOidc');
@@ -127,7 +129,7 @@ async function main(){
   console.log('E02-U independent local OIDC: real pinned HTTPS, configured domain and viewer, PKCE/nonce, subject binding, cookie, exact endpoint denial, one-time ticket, session refresh and privilege/revocation denial: PASS');
  }finally{
   try{if(pg&&initialized){if(connection)await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1',[connection]);if(domainId)await pg.execute('DELETE FROM enterprise_domains WHERE id=$1',[domainId]);await pg.execute('DELETE FROM users WHERE id=$1',[userId]);}}
-  finally{try{await redis?.close();await pg?.close();}finally{try{if(roleCreated){await owner.query('DROP OWNED BY '+role);await owner.query('DROP ROLE '+role);} }finally{try{if(ownerConnected)await owner.end();}finally{await close(appServer);await close(idp);rmSync(directory,{recursive:true,force:true});}}}}
+  finally{try{await redis?.close();await pg?.close();}finally{try{if(roleCreated){await owner.query('DROP OWNED BY '+role);await owner.query('DROP ROLE '+role);} }finally{try{if(ownerConnected)await owner.end();}finally{await close(appServer);await close(idp);}}}}
  }
 }
 main().catch(error=>{console.error('E02-U local OIDC qualification failed:',error instanceof Error?error.message:String(error));process.exitCode=1;});
