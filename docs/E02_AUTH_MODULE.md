@@ -45,3 +45,10 @@ E02-S: run 53144881057 aprovou 5/6 jobs, inclusive prova real de Custom Claims e
 ## Limites de T
 
 O adaptador Google real troca código e lê UserInfo via transporte local de fixture, sem acesso ao Google; não prova credenciais de terceiros em produção. O callback usa versão da configuração persistida, state e sessão ativa. Aceite de Custom Claims baseado em S já homologada. Android físico e implantação do IdP independente permanecem explícitos; não se declara fechamento integral sem essas provas.
+
+T inclui teste Playwright Chromium com autenticador virtual CTAP2/UV, registro e assertion pela API WebAuthn real, challenge único e revogação; roda apenas no stack descartável com localhost RP ID/origem permitida explicitamente. Não equivale ao Android físico.
+
+### Checklist de encerramento residual
+
+- Android físico: em instalação de teste com HTTPS e RP ID correspondente ao hostname, criar usuário descartável, cadastrar passkey com confirmação do sistema Android, sair, autenticar novamente, rejeitar assertion repetida, revogar sessão e excluir usuário/passkey; registrar modelo/versão, resultado e SHA sem exportar tokens ou credenciais. Não usar HTTP LAN ou desativar a validação de origem.
+- IdP independente: falta provisionar e qualificar um IdP self-hosted real em rede controlada, TLS/issuer/endpoints confiáveis, credenciais e chaves próprias, persistência e isolamento de tenant. Não habilitar provedor externo nem relaxar `publicHttps`, `assertExternalProviderAllowed` ou política de SSO obrigatório para contornar a dependência. A integração descartável homologada em S não substitui essa implantação.

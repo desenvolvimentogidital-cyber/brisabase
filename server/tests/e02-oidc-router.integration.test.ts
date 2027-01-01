@@ -178,7 +178,8 @@ async function main(){
   const noLink=await expect(await call(await begin()),409);assert.equal((await noLink.json() as any).error.code,'ACCOUNT_LINK_REQUIRED');
   const valid=await begin(a.token);
   await expect(await call(valid,'brisabase_oauth_state='+'0'.repeat(64)),400);
-  oauthVerified=false;await expect(await call(valid),403);oauthVerified=true;
+  oauthVerified=false;await expect(await call(valid),400);oauthVerified=true;
+  assert.equal(await auth.findIdentity(project,environment,'google','oauth-'+suffix),null,'unverified provider response must never create identity');
   const outdated=await begin(a.token);
   await pg.execute("UPDATE auth_provider_configs SET updated_at=now() WHERE project_id=$1 AND environment_id=$2 AND provider='google'",[project,environment]);
   await expect(await call(outdated),400);
