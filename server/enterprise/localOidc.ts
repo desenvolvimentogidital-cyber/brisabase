@@ -6,7 +6,7 @@ import { config } from '../config';
 import { postgres } from '../db/postgres';
 import { assertExternalProviderAllowed } from '../security/externalProviderPolicy';
 
-type Binding={subject:string;userId:string;email:string;provision?:boolean};
+type Binding={subject:string;userId:string;email:string;provision?:boolean;privileged?:boolean};
 type Trust={organizationId:string;domain:string;issuer:string;authorizationEndpoint:string;tokenEndpoint:string;userinfoEndpoint:string;jwksUri:string;clientId:string;ip:string;caPem:string;identities:Binding[];version:string};
 function invalid():never{throw new Error('Invalid operator local OIDC trust configuration.');}
 function bounded(value:unknown,max=1000):string{if(typeof value!=='string'||!value||value.length>max)return invalid();return value;}
@@ -37,7 +37,9 @@ export function parseLocalOidcTrust(raw:string):Trust{
   const row=entry as Record<string,unknown>,subject=bounded(row.subject,255),userId=bounded(row.userId,64),email=bounded(row.email,254);
   if(!/^[A-Za-z0-9_-]+$/.test(userId)||email!==email.toLowerCase()||!/^[^\s@]+@[^\s@]+$/.test(email)||email.split('@')[1]!==domain)return invalid();
   if(row.provision!==undefined&&typeof row.provision!=='boolean')return invalid();
-  return{subject,userId,email,...(row.provision===true?{provision:true}:{})};
+  if(row.privileged!==undefined&&typeof row.privileged!=='boolean')return invalid();
+  if(row.privileged===true&&row.provision===true)return invalid();
+  return{subject,userId,email,...(row.provision===true?{provision:true}:{}),...(row.privileged===true?{privileged:true}:{})};
  });
  for(const field of ['subject','userId','email'] as const)if(new Set(identities.map(i=>i[field])).size!==identities.length)return invalid();
  const trust={organizationId,domain,issuer:bounded(data.issuer),authorizationEndpoint:urls[0].href,tokenEndpoint:urls[1].href,userinfoEndpoint:urls[2].href,jwksUri:urls[3].href,clientId,ip,caPem,identities};
@@ -55,22 +57,33 @@ export function assertLocalConnection(trust:Trust,row:any):void{
  if(row.protocol!=='oidc'||row.organization_id!==trust.organizationId||row.domain!==trust.domain||row.issuer!==trust.issuer||row.client_id!==trust.clientId||
  row.authorization_endpoint!==trust.authorizationEndpoint||row.token_endpoint!==trust.tokenEndpoint||row.userinfo_endpoint!==trust.userinfoEndpoint||row.enforced||(row.jit_provisioning&&(!trust.identities.some(i=>i.provision===true)||row.default_role!=='viewer')))throw new Error('Local OIDC connection does not match operator trust.');
 }
-export function localMethod(trust:Trust,row:{id:string;updated_at:string}):string{
+export function localMethod(trust:Trust,row:{id:string;updated_at:string},factor?:string):string{
  if(!/^sso_[a-z0-9]{1,32}$/.test(row.id))throw new Error('Invalid local SSO connection ID.');
- const version=crypto.createHash('sha256').update(trust.version+':'+new Date(row.updated_at).toISOString()).digest('hex').slice(0,12);
- return 'sso:local_oidc:'+row.id+':'+version;
+ const version=crypto.createHash('sha256').update(trust.version+':'+new Date(row.updated_at).toISOString()+(factor?':mfa:'+factor:'')).digest('hex').slice(0,12);
+ return 'sso:local_oidc:'+row.id+':'+version+(factor?':mfa':'');
 }
 export function isLocalSso(method:unknown):boolean{return typeof method==='string'&&method.startsWith('sso:local_oidc:');}
+export function isPrivilegedLocalSso(method:unknown):boolean{return isLocalSso(method)&&String(method).endsWith(':mfa');}
 export async function localActor(trust:Trust,subject:string,email:string):Promise<string|null>{
  const binding=trust.identities.find(i=>i.subject===subject&&i.email===email);
  if(!binding)return null;
  const row=(await postgres.query<{id:string}>(`SELECT u.id FROM users u JOIN organization_members m ON m.user_id=u.id
-  WHERE u.id=$1 AND u.email=$2 AND u.status='active' AND u.role='viewer' AND u.mfa_enabled=false
-  AND m.organization_id=$3 AND m.role='viewer'
+  WHERE u.id=$1 AND u.email=$2 AND u.status='active' AND u.role='viewer'
+  AND m.organization_id=$3 AND (($4::boolean=false AND m.role='viewer' AND u.mfa_enabled=false) OR ($4::boolean=true AND m.role='admin' AND u.mfa_enabled=true AND u.mfa_secret_encrypted IS NOT NULL))
   AND NOT EXISTS(SELECT 1 FROM organization_members other WHERE other.user_id=u.id AND other.organization_id<>$3)
   AND NOT EXISTS(SELECT 1 FROM organizations o WHERE o.owner_id=u.id)
-  AND NOT EXISTS(SELECT 1 FROM enterprise_policies p WHERE p.organization_id=$3 AND p.key='require_admin_mfa' AND (p.value='true'::jsonb OR p.value->'enabled'='true'::jsonb))`,[binding.userId,binding.email,trust.organizationId]))[0];
+  AND ($4::boolean=true OR NOT EXISTS(SELECT 1 FROM enterprise_policies p WHERE p.organization_id=$3 AND p.key='require_admin_mfa' AND (p.value='true'::jsonb OR p.value->'enabled'='true'::jsonb)))`,[binding.userId,binding.email,trust.organizationId,binding.privileged===true]))[0];
  return row?.id||null;
+}
+/** Bind privileged session version to the enrolled factor ciphertext.
+ * A replaced or removed factor invalidates already-issued credentials. */
+export async function localProofMethod(trust:Trust,row:{id:string;updated_at:string},userId:string):Promise<string>{
+ const binding=trust.identities.find(i=>i.userId===userId);
+ if(!binding)throw new Error('Local OIDC identity is denied.');
+ if(!binding.privileged)return localMethod(trust,row);
+ const factor=(await postgres.query<{mfa_secret_encrypted:string}>(`SELECT mfa_secret_encrypted FROM users WHERE id=$1 AND mfa_enabled=true AND status='active'`,[userId]))[0]?.mfa_secret_encrypted;
+ if(!factor)throw new Error('Local OIDC MFA enrollment is required.');
+ return localMethod(trust,row,factor);
 }
 /** JIT is explicitly authorized per stable subject and never attaches a
  * pre-existing account or changes a role. Connection/domain locks serialize
@@ -96,15 +109,15 @@ export async function provisionLocalViewer(trust:Trust,connection:{id:string;upd
 /** Local credentials remain bound to current trust, live connection and nonprivileged account. */
 export async function localSessionValid(userId:string,organizationId:string|undefined,method:string):Promise<boolean>{
  const trust=localOidcTrust();if(!trust||organizationId!==trust.organizationId)return false;
- const match=/^sso:local_oidc:(sso_[a-z0-9]{1,32}):[a-f0-9]{12}$/.exec(method);if(!match)return false;
+ const match=/^sso:local_oidc:(sso_[a-z0-9]{1,32}):[a-f0-9]{12}(?::mfa)?$/.exec(method);if(!match)return false;
  const row=(await postgres.query<any>(`SELECT s.*,d.domain FROM enterprise_sso_connections s
  JOIN enterprise_domains d ON d.id=s.domain_id AND d.organization_id=s.organization_id AND d.status='verified'
  WHERE s.id=$1 AND s.organization_id=$2 AND s.enabled=true`,[match[1],organizationId]))[0];
  if(!row)return false;
  try{assertLocalConnection(trust,row);}catch{return false;}
- if(localMethod(trust,row)!==method)return false;
  const identity=trust.identities.find(i=>i.userId===userId);
- return Boolean(identity&&await localActor(trust,identity.subject,identity.email)===userId);
+ if(!identity||await localActor(trust,identity.subject,identity.email)!==userId)return false;
+ try{return await localProofMethod(trust,row,userId)===method;}catch{return false;}
 }
 /** No DNS lookup, no redirect, no proxy, fixed operator IP, verified TLS name
  * and CA. Only exact discovery/token/userinfo/JWKS URLs are callable. */

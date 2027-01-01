@@ -98,3 +98,8 @@ Preserva o aceite físico Android registrado em 083d4f20e57e23031727cb5e2f5e965a
 
 E02-W comprovado: run 53212467907, SHA 0ee4f1fc16e6e66127d36429b78536c313162e1c, 6/6, job 164784776617 confirma Keycloak 26.8.4 real, login HTTPS, PKCE/nonce, assinatura OIDC, identidade não autorizada negada, ticket único, refresh e revogação. Android preservado.
 JIT independente opcional por subject/e-mail/userId explícitos do operador, exclusivamente viewer, sem vincular e-mail preexistente. Criação transacional sob lock de conexão/domínio e prova de concorrência com Keycloak. Testes de negação com JIT desabilitado, identidade não autorizada, tentativa de privilégio e colisão de e-mail. Aguardando CI. MFA privilegiado, SAML nativo e política SSO obrigatório permanecem abertos. Auth 12/13; nenhum aceite antecipado.
+
+## E02-Y — MFA privilegiado (candidato)
+
+E02-X homologada 6/6: run 53216144554, SHA 35805354d472cebf2774c6c3180f04fbd7ff955c, job 164796417731 confirma JIT restrito com Keycloak, concorrência, colisão, negação e viewer. E02-W/V preservadas.
+Binding opcional privileged=true (incompatível com JIT) autoriza apenas usuário global viewer já existente, membro admin exclusivo da organização, não owner, com fator TOTP previamente inscrito. O ticket exige prova TOTP de uso único; mudança de fator ou função invalida sessão. Acesso de escrita exige escopo e MFA; gestão de fatores não é permitida pela sessão local SSO. Teste Keycloak amplia casos positivos/negativos e valida middleware real. Sem SAML nativo e enforcement nesta alteração; CI ainda não comprovada. Auth 12/13.

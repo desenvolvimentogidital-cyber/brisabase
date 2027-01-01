@@ -9,6 +9,7 @@ import { realAuthRepository } from '../auth/realAuthRepository';
 import { adminAuthRepository, AdminUser, AdminSession } from '../auth/adminAuthRepository';
 import { enterpriseEngine, cidrContains } from '../enterprise/enterpriseEngine';
 import { localBillingEngine } from '../billing/localBillingEngine';
+import { isLocalSso,isPrivilegedLocalSso } from '../enterprise/localOidc';
 
 export const CONTROL_PLANE_PROJECT = '__brisabase_control_plane__';
 export const CONTROL_PLANE_ENVIRONMENT = '__global__';
@@ -76,6 +77,7 @@ export async function resolveControlPlaneCredential(token: string, projectId?: s
     controlRepository.getEnvironment(environmentId),
   ]);
   if (!project || !environment || environment.project_id !== project.id) throw new Error('Administrative scope is invalid.');
+  if(isLocalSso(admin.session.auth_method)&&project.organization_id!==admin.session.organization_id)throw new Error('Local SSO organization scope is denied.');
   const role = await controlRepository.getOrganizationRole(admin.user.id, project.organization_id);
   if (!role) throw new Error('Administrative tenant access is denied.');
   return { ...admin, role, organizationId: project.organization_id, projectId, environmentId };
@@ -242,8 +244,11 @@ export async function controlPlaneAuthorizationMiddleware(req: AuthenticatedRequ
       return;
     }
 
-    if (String(req.adminSession?.auth_method||'').startsWith('sso:local_oidc:') && ((organizationId&&organizationId!==req.adminSession?.organization_id)||!['GET','HEAD'].includes(req.method))) {
-      deny(res,403,'LOCAL_SSO_SCOPE_FORBIDDEN','Local OIDC sessions are limited to read-only access within the approved organization.');return;
+    if(isLocalSso(req.adminSession?.auth_method)){
+      const write=!['GET','HEAD'].includes(req.method);
+      if((organizationId&&organizationId!==req.adminSession?.organization_id)||(write&&(!organizationId||!isPrivilegedLocalSso(req.adminSession?.auth_method)))){
+        deny(res,403,'LOCAL_SSO_SCOPE_FORBIDDEN','Local OIDC requires the approved organization and MFA for scoped writes.');return;
+      }
     }
     if (organizationId) {
       const role = await controlRepository.getOrganizationRole(req.user.id, organizationId);

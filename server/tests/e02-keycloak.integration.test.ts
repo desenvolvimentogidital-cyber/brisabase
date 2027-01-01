@@ -19,6 +19,7 @@ const suffix=crypto.randomBytes(6).toString('hex'),org='org_local_1',domain='key
 const otherEmail='other@'+domain,otherSubject=crypto.randomUUID();
 const jitEmail='jit@'+domain,jitSubject=crypto.randomUUID(),jitId='usr_jit_'+suffix;
 const collisionEmail='collision@'+domain,collisionSubject=crypto.randomUUID(),collisionId='usr_collision_'+suffix,existingId='usr_existing_'+suffix;
+const privilegedEmail='admin@'+domain,privilegedSubject=crypto.randomUUID(),privilegedId='usr_priv_'+suffix;
 const clientId='brisabase-'+suffix,secret=crypto.randomBytes(32).toString('hex'),realm='bb-'+suffix;
 const loginPassword=crypto.randomBytes(32).toString('hex')+'!Aa1';
 const container='brisabase-e02-kc-'+suffix;
@@ -57,7 +58,7 @@ async function main(){
   await owner.query("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");roleCreated=true;
   await owner.query('GRANT CONNECT ON DATABASE brisabase TO '+role);
   await owner.query('GRANT USAGE ON SCHEMA public TO '+role);
-  await owner.query('GRANT SELECT ON public.brisabase_schema_migrations,public.organizations,public.enterprise_policies TO '+role);
+  await owner.query('GRANT SELECT ON public.brisabase_schema_migrations,public.organizations,public.enterprise_policies,public.enterprise_ip_allowlist TO '+role);
   await owner.query('GRANT SELECT,INSERT,UPDATE,DELETE ON public.enterprise_domains,public.enterprise_sso_connections,public.users,public.organization_members,public.audit_logs,public.admin_sessions,public.admin_refresh_tokens TO '+role);
   process.env.DATABASE_URL='postgresql://'+role+':'+password+'@127.0.0.1:'+pgPort+'/brisabase';delete process.env.DATABASE_MIGRATION_URL;
   process.env.BRISABASE_EXTERNAL_MIGRATIONS='true';process.env.DATABASE_SSL='false';process.env.REDIS_URL='redis://127.0.0.1:'+redisPort;
@@ -65,7 +66,7 @@ async function main(){
   process.env.APP_URL=origin;process.env.API_URL=origin;process.env.BRISABASE_EXTERNAL_PROVIDER_PROFILE='independent';process.env.BILLING_PROVIDER='disabled';
   process.env.SMTP_ENABLED='false';process.env.SMTP_HOST='';process.env.SMTP_USER='';process.env.SMTP_PASSWORD='';process.env.SMTP_SECURE='false';
   process.env.ALERT_WEBHOOK_ENABLED='false';process.env.ALERT_WEBHOOK_URL='';process.env.ALERT_WEBHOOK_TOKEN='';process.env.OTEL_EXPORTER_OTLP_ENDPOINT='';
-  const trust={organizationId:org,domain,issuer,authorizationEndpoint:endpoint+'/auth',tokenEndpoint:endpoint+'/token',userinfoEndpoint:endpoint+'/userinfo',jwksUri:endpoint+'/certs',clientId,ip:'127.0.0.1',caPem:cert,identities:[{subject,userId,email},{subject:jitSubject,userId:jitId,email:jitEmail,provision:true},{subject:collisionSubject,userId:collisionId,email:collisionEmail,provision:true}]};
+  const trust={organizationId:org,domain,issuer,authorizationEndpoint:endpoint+'/auth',tokenEndpoint:endpoint+'/token',userinfoEndpoint:endpoint+'/userinfo',jwksUri:endpoint+'/certs',clientId,ip:'127.0.0.1',caPem:cert,identities:[{subject,userId,email},{subject:jitSubject,userId:jitId,email:jitEmail,provision:true},{subject:collisionSubject,userId:collisionId,email:collisionEmail,provision:true},{subject:privilegedSubject,userId:privilegedId,email:privilegedEmail,privileged:true}]};
   process.env.BRISABASE_LOCAL_OIDC_TRUST=JSON.stringify(trust);
   const {config}=await import('../config');assert.equal(config.externalProviderProfile,'independent');
   pg=(await import('../db/postgres')).postgres;redis=(await import('../redis')).redisClient;await pg.initialize();initialized=true;await redis.connect();
@@ -75,6 +76,9 @@ async function main(){
   const {adminAuthRouter}=await import('../routes/adminAuth');
   const app=express();app.disable('x-powered-by');app.use(express.json());app.use(createEnterprisePublicRouter());app.use(adminAuthRouter);
   app.get('/',(_req,res)=>{res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.type('html').send('<!doctype html><title>Disposable BrisaBase callback</title><p>SSO callback received.</p>');});
+  const {authMiddleware,controlPlaneAuthorizationMiddleware}=await import('../middleware/auth');
+  app.post('/api/organizations/:id/e02-mfa-probe',authMiddleware,controlPlaneAuthorizationMiddleware,(_req,res)=>res.json({ok:true}));
+  app.post('/api/e02-unscoped-probe',authMiddleware,controlPlaneAuthorizationMiddleware,(_req,res)=>res.json({ok:true}));
   appServer.on('request',app);
   stage='viewer and connection provisioning';
   const ownerId=(await pg.query<{owner_id:string}>('SELECT owner_id FROM organizations WHERE id=$1',[org]))[0].owner_id;
@@ -87,7 +91,7 @@ async function main(){
   const saved=await engine.saveSso(ctx,input);connection=saved.id;
   const callback=origin+'/enterprise/v1/sso/'+connection+'/callback';
   const kcUser=(id:string,address:string)=>({id,username:address,email:address,emailVerified:true,enabled:true,firstName:'Disposable',lastName:'Viewer',requiredActions:[],credentials:[{type:'password',value:loginPassword,temporary:false}]});
-  writeFileSync(realmFile,JSON.stringify({realm,enabled:true,sslRequired:'all',registrationAllowed:false,resetPasswordAllowed:false,loginWithEmailAllowed:true,duplicateEmailsAllowed:false,users:[kcUser(subject,email),kcUser(otherSubject,otherEmail),kcUser(jitSubject,jitEmail),kcUser(collisionSubject,collisionEmail)],clients:[{clientId,enabled:true,protocol:'openid-connect',publicClient:false,secret,standardFlowEnabled:true,directAccessGrantsEnabled:false,implicitFlowEnabled:false,serviceAccountsEnabled:false,redirectUris:[callback],webOrigins:[origin],defaultClientScopes:['profile','email'],attributes:{'pkce.code.challenge.method':'S256','id.token.signed.response.alg':'RS256'}}]}),{mode:0o644,flag:'wx'});
+  writeFileSync(realmFile,JSON.stringify({realm,enabled:true,sslRequired:'all',registrationAllowed:false,resetPasswordAllowed:false,loginWithEmailAllowed:true,duplicateEmailsAllowed:false,users:[kcUser(subject,email),kcUser(otherSubject,otherEmail),kcUser(jitSubject,jitEmail),kcUser(collisionSubject,collisionEmail),kcUser(privilegedSubject,privilegedEmail)],clients:[{clientId,enabled:true,protocol:'openid-connect',publicClient:false,secret,standardFlowEnabled:true,directAccessGrantsEnabled:false,implicitFlowEnabled:false,serviceAccountsEnabled:false,redirectUris:[callback],webOrigins:[origin],defaultClientScopes:['profile','email'],attributes:{'pkce.code.challenge.method':'S256','id.token.signed.response.alg':'RS256'}}]}),{mode:0o644,flag:'wx'});
   stage='Keycloak container startup';
   docker(['pull',image],240000);
   const imageId=docker(['image','inspect','--format','{{.Id}}',image]).trim();assert.match(imageId,/^sha256:[a-f0-9]{64}$/);
@@ -187,12 +191,43 @@ async function main(){
   }
   const rows=await pg.query<{role:string;password_hash:string|null;member_role:string}>('SELECT u.role,u.password_hash,m.role AS member_role FROM users u JOIN organization_members m ON m.user_id=u.id WHERE u.id=$1 AND m.organization_id=$2',[jitId,org]);
   assert.equal(rows.length,1);assert.equal(rows[0].role,'viewer');assert.equal(rows[0].member_role,'viewer');assert.equal(rows[0].password_hash,null);
+  stage='privileged SSO MFA setup';
+  const {generateTotpSecret,generateTotpCode}=await import('../auth/mfa');
+  const {encryptSecret}=await import('../auth/cryptoUtils');
+  const factor=generateTotpSecret().secret;
+  await pg.execute("INSERT INTO users(id,email,name,status,role,mfa_enabled) VALUES($1,$2,'Privileged member','active','viewer',false)",[privilegedId,privilegedEmail]);
+  await pg.execute("INSERT INTO organization_members(id,organization_id,user_id,role) VALUES($1,$2,$3,'admin')",['mem_priv_'+suffix,org,privilegedId]);
+  const unenrolled=await login(privilegedEmail);assert.equal(unenrolled.ticket,null);await unenrolled.page.context().close();
+  await pg.execute("UPDATE users SET mfa_enabled=true,mfa_secret_encrypted=$2 WHERE id=$1",[privilegedId,encryptSecret(factor)]);
+  async function exchangePrivileged(code?:string){
+   const attempt=await login(privilegedEmail);assert.match(attempt.ticket||'',/^[a-f0-9]{64}$/);
+   const result=await attempt.page.evaluate(async ({ticket,code})=>{
+    const r=await fetch('/api/admin/auth/sso/exchange',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ticket,totp_code:code})});
+    return {status:r.status,body:await r.json()};
+   },{ticket:attempt.ticket,code});
+   return{...result,page:attempt.page,ticket:attempt.ticket};
+  }
+  const missing=await exchangePrivileged();assert.equal(missing.status,401);assert.equal(missing.body.error.code,'MFA_REQUIRED');assert.equal(missing.body.access_token,undefined);await missing.page.context().close();
+  const invalid=await exchangePrivileged('not-a-totp');assert.equal(invalid.status,401);assert.equal(invalid.body.access_token,undefined);await invalid.page.context().close();
+  stage='privileged TOTP, scope and revocation';
+  const proof=generateTotpCode(factor);
+  const privileged=await exchangePrivileged(proof);assert.equal(privileged.status,200);assert.equal(privileged.body.user.id,privilegedId);assert.equal(privileged.body.user.role,'viewer');
+  const privilegedToken=privileged.body.access_token;
+  const probe=(pathname:string)=>privileged.page.evaluate(async ({pathname,token})=>(await fetch(pathname,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'})).status,{pathname,token:privilegedToken});
+  assert.equal(await probe('/api/organizations/'+org+'/e02-mfa-probe'),200);
+  assert.equal(await probe('/api/organizations/org_denied/e02-mfa-probe'),403);
+  assert.equal(await probe('/api/e02-unscoped-probe'),403);
+  const replay=await exchangePrivileged(proof);assert.equal(replay.status,401);assert.equal(replay.body.error.code,'INVALID_MFA_CODE');await replay.page.context().close();
+  await pg.execute("UPDATE users SET mfa_secret_encrypted=$2 WHERE id=$1",[privilegedId,encryptSecret(generateTotpSecret().secret)]);
+  assert.equal(await privileged.page.evaluate(async token=>(await fetch('/api/admin/auth/me',{headers:{authorization:'Bearer '+token}})).status,privilegedToken),401);
+  await privileged.page.context().close();
+  console.log('E02-Y privileged local OIDC: enrollment required, TOTP required, one-time factor proof, scoped admin authorization, cross-tenant and unscoped write denial, factor rotation revocation: PASS');
   console.log('E02-X restricted JIT: explicit subject, disabled denial, no email takeover, concurrent viewer creation, no password or privilege escalation: PASS');
   console.log('E02-W Keycloak real self-hosted IdP: HTTPS, real browser login, signed OIDC, PKCE/nonce, unknown identity denied, one-time ticket, refresh, privilege and connection revocation: PASS');
  }finally{
   try{await browser?.close();if(containerStarted){try{docker(['rm','-f',container]);}catch{/* --rm may already have removed it */}}}
   finally{
-   try{if(pg&&initialized){if(connection)await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1',[connection]);if(domainId)await pg.execute('DELETE FROM enterprise_domains WHERE id=$1',[domainId]);await pg.execute('DELETE FROM users WHERE id=ANY($1::varchar[])',[[userId,jitId,collisionId,existingId]]);}}
+   try{if(pg&&initialized){if(connection)await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1',[connection]);if(domainId)await pg.execute('DELETE FROM enterprise_domains WHERE id=$1',[domainId]);await pg.execute('DELETE FROM users WHERE id=ANY($1::varchar[])',[[userId,jitId,collisionId,existingId,privilegedId]]);}}
    finally{try{await redis?.close();await pg?.close();}finally{try{if(roleCreated){await owner.query('DROP OWNED BY '+role);await owner.query('DROP ROLE '+role);}}finally{try{if(ownerConnected)await owner.end();}finally{if(appServer)await close(appServer);rmSync(directory,{recursive:true,force:true});}}}}
   }
  }

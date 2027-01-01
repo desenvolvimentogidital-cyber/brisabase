@@ -12,6 +12,7 @@ import { config } from '../config';
 import { emailService } from '../auth/emailService';
 import { controlRepository } from '../db/controlRepository';
 import { enterpriseEngine } from '../enterprise/enterpriseEngine';
+import { isLocalSso,isPrivilegedLocalSso,localSessionValid } from '../enterprise/localOidc';
 import { CONTROL_PLANE_ENVIRONMENT, CONTROL_PLANE_PROJECT } from '../middleware/auth';
 
 export const adminAuthRouter = Router();
@@ -86,7 +87,7 @@ async function activeMfaAdmin(req:Request):Promise<AdminUser|null>{
   if(!token)return null;
   const payload=verifyControlPlaneJwt(token);
   const [session,user]=await Promise.all([adminAuthRepository.findSession(payload.session_id),adminAuthRepository.findUserById(payload.sub)]);
-  if(!session||session.user_id!==payload.sub||!user||user.status!=='active')return null;
+  if(!session||session.user_id!==payload.sub||!user||user.status!=='active'||isLocalSso(session.auth_method))return null;
   return user;
 }
 
@@ -164,12 +165,25 @@ adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('admin
 // POST /api/admin/auth/sso/exchange — one-time enterprise SSO ticket exchange.
 adminAuthRouter.post('/api/admin/auth/sso/exchange', async (req, res) => {
   try {
-    const ticket = String(req.body?.ticket || '');
-    if (!ticket) return send(res, 400, 'INVALID_INPUT', 'ticket is required.');
+    const ticket = req.body?.ticket;
+    if (typeof ticket!=='string'||!/^[a-f0-9]{64}$/.test(ticket)) return send(res, 400, 'INVALID_INPUT', 'A valid SSO ticket is required.');
     const exchange = await enterpriseEngine.consumeSsoTicket(ticket);
     if (!exchange?.userId || !exchange?.organizationId || !exchange?.authMethod) return send(res, 401, 'INVALID_SSO_TICKET', 'SSO ticket is invalid or expired.');
     const user = await adminAuthRepository.findUserById(exchange.userId);
     if (!user || user.status !== 'active') return send(res, 403, 'ACCOUNT_BLOCKED', 'This account is disabled.');
+    // An IdP login is not proof of an enrolled BrisaBase TOTP factor.
+    // The ticket is consumed before the attempt. Missing/invalid proof must
+    // restart SSO; no session or refresh token is minted on that path.
+    if(isPrivilegedLocalSso(exchange.authMethod)&&!user.mfa_enabled)return send(res,401,'MFA_REQUIRED','A current enrolled MFA factor is required.');
+    if(user.mfa_enabled){
+      if(!await rate(`login:${req.ip}:${user.email}`,10,300))return send(res,429,'RATE_LIMIT_EXCEEDED','Too many login attempts.');
+      const proof=parseMfaProof(req.body?.totp_code,undefined);
+      if(proof?.kind!=='totp'||!user.mfa_secret_encrypted)return send(res,401,'MFA_REQUIRED','Restart SSO and supply a current TOTP code.');
+      if(!await claimTotpLogin(decryptSecret(user.mfa_secret_encrypted),proof.value,'admin:'+user.id,(key,ttl)=>redisClient.claimOnce(key,ttl)))return send(res,401,'INVALID_MFA_CODE','Invalid or already used TOTP code.');
+      const current=await adminAuthRepository.findUserById(user.id);
+      if(!current||current.status!=='active'||!current.mfa_enabled||current.mfa_secret_encrypted!==user.mfa_secret_encrypted)return send(res,401,'AUTH_STATE_CHANGED','Restart SSO.');
+    }
+    if(isLocalSso(exchange.authMethod)&&!await localSessionValid(user.id,exchange.organizationId,exchange.authMethod))return send(res,401,'AUTH_STATE_CHANGED','Restart SSO.');
     await adminAuthRepository.updateUser(user.id, { last_login_at: new Date().toISOString() });
     const updated = (await adminAuthRepository.findUserById(user.id))!;
     const session = await issue(updated, req, exchange.authMethod, exchange.organizationId);

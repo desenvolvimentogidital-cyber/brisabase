@@ -59,3 +59,8 @@ Painel corrente: Auth 12/13 aceites técnicos, 1 parcial (03-18 SSO empresarial)
 
 E02-W comprovado: run 53212467907, SHA 0ee4f1fc16e6e66127d36429b78536c313162e1c, 6/6, job 164784776617 confirma Keycloak 26.8.4 real, login HTTPS, PKCE/nonce, assinatura OIDC, identidade não autorizada negada, ticket único, refresh e revogação. Android preservado.
 E02-X acrescenta JIT restrito, sem declarar conclusão de MFA privilegiado, SAML nativo ou SSO obrigatório. Auth 12/13; E02 28/102 aceites técnicos, 56 parciais, 18 pendentes. Sem contratação ou promoção de main.
+
+## E02-X homologada / E02-Y candidata
+
+E02-X homologada 6/6: run 53216144554, SHA 35805354d472cebf2774c6c3180f04fbd7ff955c, job 164796417731 confirma JIT restrito com Keycloak, concorrência, colisão, negação e viewer. E02-W/V preservadas.
+Y adiciona MFA privilegiado restrito e testes reais de escopo. SAML nativo, SSO obrigatório e integração de interface ainda abertos. Auth 12/13; E02 28/102 aceites, 56 parciais, 18 pendentes. Sem contratação, deploy ou promoção de main.
