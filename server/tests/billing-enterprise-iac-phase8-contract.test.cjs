@@ -31,7 +31,7 @@ assert(enterprise.includes("url.protocol!=='https:'")&&enterprise.includes('addr
 assert(enterprise.includes('encryptSecret(String(input.clientSecret))')&&enterprise.includes('encryptSecret(String(input.samlGatewaySecret))'),'SSO secrets must be encrypted');
 assert(enterprise.includes('token_hash')&&enterprise.includes('hashToken(raw)'),'SCIM bearer tokens must be hashed at rest');
 assert(enterprise.includes('code_challenge_method')&&enterprise.includes("'S256'"),'OIDC enterprise SSO must use PKCE S256');
-assert(enterprise.includes('profile.email_verified!==true'),'OIDC identity must require a verified email');
+assert(enterprise.includes('exchangeOidcIdentity(')&&read('server/enterprise/oidcProof.ts').includes('profile.email_verified!==true'),'OIDC identity must require a verified email');
 assert(enterprise.includes("crypto.createHmac('sha256',decryptSecret(connection.saml_gateway_secret_encrypted))"),'SAML gateway identity must be signed');
 assert(enterprise.includes('JIT provisioning is disabled'),'SSO JIT policy must be enforceable');
 assert(enterprise.includes('Compliance Center provides technical evidence and does not constitute legal certification.'),'Compliance Center must not claim legal certification');
