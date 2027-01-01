@@ -37,3 +37,7 @@ A partir da evolução E02, trocar token (inclusive logout/refresh) invalida cac
 ## Passkeys (WebAuthn no navegador)
 
 Em navegador compatível e origem HTTPS/RP ID configurados, após login execute `await client.auth.registerPasskey('Meu Android')` em resposta a uma ação do usuário. Para entrar novamente, use `await client.auth.signInWithPasskey(email)`. `listPasskeys()` e `deletePasskey(id)` permitem gerenciar credenciais. O SDK converte os dados binários WebAuthn em base64url e atualiza a sessão autenticada; a biometria permanece no autenticador. Cancelamento e erro do navegador são propagados, sem fallback inseguro. O cliente Android nativo Kotlin e a prova física ainda dependem da E04/E10; não usar HTTP em rede LAN ou RP ID incompatível. O navegador Chromium virtual é teste de compatibilidade, não certificação Android.
+
+### Laboratório de aparelho físico
+
+A página opt-in `/passkey-lab.html` usa os métodos reais do SDK, incluindo `auth.signOutAll()`, listagem, exclusão, refresh e verificação explícita de revogação. Consulte [procedimento Android](../../docs/ANDROID_PASSKEY_LAB.md). Não publique o laboratório ou use credenciais reais.

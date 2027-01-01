@@ -48,3 +48,40 @@ test('E02-T Chromium WebAuthn registration, sign-in, one-time challenge and logo
   finally{if(authenticatorId)await cdp.send('WebAuthn.removeVirtualAuthenticator',{authenticatorId});await cdp.detach();}
  }
 });
+
+test('E02-V same-origin device lab exercises complete SDK flow',async({page,context})=>{
+ test.skip(process.env.BRISABASE_E02_BROWSER_PASSKEY!=='true','Disposable local release stack only.');
+ const api=new URL(process.env.ADMIN_UI_URL||'');expect(api.hostname).toBe('127.0.0.1');
+ const origin='http://localhost:'+api.port;
+ const {session,scope}=await ensureReleaseScope(api.origin);
+ const headers={authorization:'Bearer '+session.access_token,'x-organization-id':scope.organizationId,'x-project-id':scope.projectId,'x-environment-id':scope.environmentId,'content-type':'application/json'};
+ const users='/api/projects/'+scope.projectId+'/environments/'+scope.environmentId+'/auth/users';
+ const email='sdk-passkey-lab-'+crypto.randomBytes(6).toString('hex')+'@fixture.invalid';
+ const password='DisposableBrowserPasskey123!';
+ const cdp=await context.newCDPSession(page);
+ let authenticatorId:string|undefined,userId:string|undefined;
+ try{
+  await cdp.send('WebAuthn.enable');
+  authenticatorId=(await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})).authenticatorId;
+  const user=await fetch(new URL(users,api),{method:'POST',headers,body:JSON.stringify({email,password,role:'user',provider:'email'})});
+  expect(user.status).toBe(201);userId=(await user.json()).id;
+  expect((await page.goto(origin+'/passkey-lab.html'))?.status()).toBe(200);
+  await expect(page.locator('#support')).toContainText('WebAuthn disponíveis');
+  await page.locator('#mode').selectOption('virtual');
+  await page.locator('#project').fill(scope.projectId);
+  await page.locator('#environment').fill(scope.environmentId);
+  await page.locator('#email').fill(email);
+  await page.locator('#password').fill(password);
+  await page.locator('#release').fill('a'.repeat(40));
+  for(const step of ['login','register','logout','passkey','refresh','finish']){
+   await page.locator('#'+step).click();
+   await expect(page.locator('#results li').last()).toHaveText(step+': APROVADO',{timeout:15000});
+  }
+  await expect(page.locator('#status')).toContainText('Fluxo concluído');
+  const download=page.waitForEvent('download');await page.locator('#report').click();
+  expect((await download).suggestedFilename()).toBe('brisabase-passkey-lab.json');
+ }finally{
+  try{if(userId)expect((await fetch(new URL(users+'/'+userId,api),{method:'DELETE',headers})).status).toBe(204);}
+  finally{if(authenticatorId)await cdp.send('WebAuthn.removeVirtualAuthenticator',{authenticatorId});await cdp.detach();}
+ }
+});

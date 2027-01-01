@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>BrisaBase — Passkey Lab</title>
+</head>
+<body>
+<main>
+  <p class="eyebrow">BRISABASE CLOUD / E02-V</p>
+  <h1>Homologação Passkeys</h1>
+  <p>Teste o SDK em um ambiente descartável. Use somente um usuário de teste, sem dados reais. A autenticação ocorre na mesma origem desta página.</p>
+  <section>
+    <h2>Ambiente</h2>
+    <p id="support" role="status">Verificando suporte...</p>
+    <label>Projeto<input id="project" autocomplete="off" maxlength="64"></label>
+    <label>Ambiente<input id="environment" autocomplete="off" maxlength="64"></label>
+    <label>Conta de teste<input id="email" type="email" autocomplete="off" maxlength="254"></label>
+    <label>Senha de teste<input id="password" type="password" autocomplete="off" maxlength="256"></label>
+    <label>Identificador da versão (SHA)<input id="release" autocomplete="off" maxlength="64" placeholder="SHA do build homologado"></label>
+    <label>Modo do teste<select id="mode"><option value="physical-android">Android físico — declaração do operador</option><option value="virtual">Chromium virtual / automação</option></select></label>
+    <label>Modelo e versão Android (opcional)<input id="device" maxlength="120" placeholder="Ex.: Galaxy A54, Android 16"></label>
+  </section>
+  <section>
+    <h2>Etapas</h2>
+    <button type="button" id="login">1. Entrar com senha</button>
+    <button type="button" id="register" disabled>2. Cadastrar Passkey</button>
+    <button type="button" id="logout" disabled>3. Sair e verificar revogação</button>
+    <button type="button" id="passkey" disabled>4. Entrar com Passkey</button>
+    <button type="button" id="refresh" disabled>5. Renovar sessão</button>
+    <button type="button" id="finish" disabled>6. Excluir Passkey de teste e sair</button>
+    <p id="status" role="status" aria-live="polite">Aguardando.</p>
+    <ol id="results"></ol>
+    <button type="button" id="report">Salvar relatório JSON</button>
+    <p class="muted">O relatório registra resultados declarados e verificações HTTP; não contém senha, e-mail, IDs de conta, tokens ou material de Passkey. Não comprova por si só aparelho físico. Ao terminar, remova a credencial de teste também do gerenciador de senhas, se necessário.</p>
+  </section>
+</main>
+<script type="module" src="/developer/passkey-lab.ts"></script>
+</body>
+</html>

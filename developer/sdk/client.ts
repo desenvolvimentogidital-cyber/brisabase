@@ -248,11 +248,19 @@ export class BrisaBaseClient {
       this.acceptAuthPayload(payload);
       return payload;
     },
-    listPasskeys: () => this.request('/api/auth/passkeys',{method:'GET',auth:'required'}),
+    listPasskeys: () => this.request<Array<{id:string;device_name:string}>>('/api/auth/passkeys',{method:'GET',auth:'required'}),
     deletePasskey: (id:string) => this.request('/api/auth/passkeys/'+encodeURIComponent(id),{method:'DELETE',auth:'required'}),
     signOut: async () => {
+      if(!this.session?.accessToken)throw new BrisaBaseError('Authentication is required.',401,'UNAUTHORIZED');
+      const revision=this.sessionRevision;
       try { await this.request('/api/auth/logout', { method: 'POST', auth: 'required' }); }
-      finally { this.setSession(null); }
+      finally { if(this.sessionRevision===revision)this.setSession(null); }
+    },
+    signOutAll: async () => {
+      if(!this.session?.accessToken)throw new BrisaBaseError('Authentication is required.',401,'UNAUTHORIZED');
+      const revision=this.sessionRevision;
+      try { await this.request('/api/auth/logout-all',{method:'POST',auth:'required'}); }
+      finally { if(this.sessionRevision===revision)this.setSession(null); }
     },
     getUser: () => this.request('/api/auth/user', { method: 'GET', auth: 'required' }),
     refresh: () => this.refreshSession(),

@@ -79,3 +79,7 @@ E02-U run 53192019892: 5/6 aprovados, CodeQL verde, certificado TLS gerado e ban
 
 E02-U homologada 6/6 no run 53193883044, SHA 3f2888379b48cebcd11dad08c8abe4dead5425e0. Job 164725821854 confirma SSO OIDC independente com TLS real e WebAuthn Chromium usando adaptador SDK; CodeQL job 164725821861 aprovado.
 11/13 aceites técnicos integrais, 2 parciais e zero sem evidência funcional. OIDC independente restrito a viewer e adaptador WebAuthn do SDK homologados em laboratório. Não declarar 13/13 integrais: Android físico/Kotlin e qualificação de IdP real com escopo empresarial restante ainda requerem provas. Nenhum serviço pago ou deploy externo. E02 permanece aberta.
+
+## E02-V — candidato para prova física
+
+Página de laboratório opt-in de mesma origem, build separado Vite, RP ID configurável na stack local, teste Playwright do fluxo SDK completo e relatório sanitizado. Ainda requer CI verde, uma instância descartável HTTPS acessível ao celular e confirmação física. Ver docs/ANDROID_PASSKEY_LAB.md. SSO empresarial permanece parcial; nenhuma flexibilização de proteção ou implantação de IdP neste lote.

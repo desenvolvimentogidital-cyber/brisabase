@@ -152,6 +152,14 @@ async function startServer() {
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
     return !/^\/(?:api|rest|graphql|storage|functions|internal|messaging|hosting|realtime|health|config|experiments|analytics|quality|search|ai|billing|enterprise|scim)(?:\/|$)/.test(req.path);
   };
+  // Opt-in same-origin device qualification page. No new privileged API.
+  app.get('/passkey-lab.html', (req,res,next) => {
+    if(process.env.BRISABASE_PASSKEY_LAB_ENABLED!=='true')return res.status(404).json({error:{code:'NOT_FOUND',message:'Not found.'}});
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Referrer-Policy','no-referrer');
+    if(process.env.NODE_ENV!=='production'&&process.env.SERVE_STATIC!=='true')return next();
+    return res.sendFile(path.join(process.cwd(),'dist','client','passkey-lab.html'));
+  });
   if (process.env.NODE_ENV !== 'production' && process.env.SERVE_STATIC !== 'true') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });

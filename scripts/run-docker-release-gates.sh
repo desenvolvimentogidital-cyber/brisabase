@@ -107,6 +107,8 @@ export BRISABASE_PUBLIC_URL="$LOCAL_API_URL"
 # software fixture also requires the numeric-loopback API origin.
 export BRISABASE_WEBAUTHN_ORIGINS="$LOCAL_API_URL,http://localhost:$LOCAL_API_PORT"
 export BRISABASE_E02_BROWSER_PASSKEY=true
+export BRISABASE_WEBAUTHN_RP_ID=localhost
+export BRISABASE_PASSKEY_LAB_ENABLED=true
 export BRISABASE_REALTIME_PUBLIC_URL="ws://127.0.0.1:$LOCAL_API_PORT/realtime/v1/websocket"
 export ADMIN_UI_URL="$LOCAL_API_URL"
 export BRISABASE_API_URL="$LOCAL_API_URL"
