@@ -21,7 +21,7 @@ const jwk={...keys.publicKey.export({format:'jwk'}),kid:'local-key',alg:'RS256',
 const encode=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
 const codes=new Map<string,{nonce:string;challenge:string;redirect:string}>();
 const tokens=new Set<string>();
-let issuer='',callback='',mode='valid',exchanges=0;
+let issuer='',callback='',mode='valid',exchanges=0,stage='TLS setup';
 // Generate a fresh TLS key in memory; OpenSSL needs a real file for -key
 // on runners where /dev/stdin refers to a socket. Keep it private and ephemeral.
 // Only the newly generated public certificate is captured from stdout.
@@ -79,7 +79,7 @@ async function main(){
  const owner=new Client({connectionString:'postgresql://brisabase:brisabase@127.0.0.1:'+pgPort+'/brisabase'});
  try{
   issuer='https://localhost:'+await listen(idp);const origin='http://127.0.0.1:'+await listen(appServer);
-  await owner.connect();ownerConnected=true;
+  stage='database role setup';await owner.connect();ownerConnected=true;
   await owner.query("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");roleCreated=true;
   await owner.query('GRANT CONNECT ON DATABASE brisabase TO '+role);
   await owner.query('GRANT USAGE ON SCHEMA public TO '+role);
@@ -95,9 +95,9 @@ async function main(){
   process.env.ALERT_WEBHOOK_ENABLED='false';process.env.ALERT_WEBHOOK_URL='';process.env.ALERT_WEBHOOK_TOKEN='';process.env.OTEL_EXPORTER_OTLP_ENDPOINT='';
   const trust={organizationId:org,domain,issuer,authorizationEndpoint:issuer+'/authorize',tokenEndpoint:issuer+'/token',userinfoEndpoint:issuer+'/userinfo',jwksUri:issuer+'/jwks',clientId,ip:'127.0.0.1',caPem:cert,identities:[{subject,userId,email}]};
   process.env.BRISABASE_LOCAL_OIDC_TRUST=JSON.stringify(trust);
-  const {config}=await import('../config');assert.equal(config.externalProviderProfile,'independent');assert.equal(config.smtp.enabled,false);
-  pg=(await import('../db/postgres')).postgres;redis=(await import('../redis')).redisClient;await pg.initialize();initialized=true;await redis.connect();
-  const {enterpriseEngine:engine}=await import('../enterprise/enterpriseEngine');
+  stage='independent config';const {config}=await import('../config');assert.equal(config.externalProviderProfile,'independent');assert.equal(config.smtp.enabled,false);
+  stage='database and Redis initialization';pg=(await import('../db/postgres')).postgres;redis=(await import('../redis')).redisClient;await pg.initialize();initialized=true;await redis.connect();
+  stage='local trust negative cases';const {enterpriseEngine:engine}=await import('../enterprise/enterpriseEngine');
   const {parseLocalOidcTrust,requestLocalOidc}=await import('../enterprise/localOidc');
   assert.throws(()=>parseLocalOidcTrust(JSON.stringify({...trust,ip:'8.8.8.8'})));
   assert.throws(()=>parseLocalOidcTrust(JSON.stringify({...trust,jwksUri:'https://foreign.invalid/jwks'})));
@@ -105,15 +105,16 @@ async function main(){
   const {createEnterprisePublicRouter}=await import('../routes/enterprise');
   const {adminAuthRouter}=await import('../routes/adminAuth');
   const app=express();app.use(express.json());app.use(createEnterprisePublicRouter());app.use(adminAuthRouter);appServer.on('request',app);
-  const ownerId=(await pg.query<{owner_id:string}>('SELECT owner_id FROM organizations WHERE id=$1',[org]))[0].owner_id;
+  stage='viewer provisioning';const ownerId=(await pg.query<{owner_id:string}>('SELECT owner_id FROM organizations WHERE id=$1',[org]))[0].owner_id;
   const ctx={organizationId:org,userId:ownerId,role:'owner'};
   await pg.execute("INSERT INTO users(id,email,name,status,role,mfa_enabled) VALUES($1,$2,'Local OIDC viewer','active','viewer',false)",[userId,email]);
   await pg.execute("INSERT INTO organization_members(id,organization_id,user_id,role) VALUES($1,$2,$3,'viewer')",['mem_oidc_'+suffix,org,userId]);
-  const created=await engine.createDomain(ctx,domain);domainId=created.id;assert.equal((await engine.verifyDomain(ctx,domainId)).status,'verified');
+  stage='domain creation';const created=await engine.createDomain(ctx,domain);domainId=created.id;
+  stage='domain verification';assert.equal((await engine.verifyDomain(ctx,domainId)).status,'verified');
   const input={domainId,name:'Local fixture',protocol:'oidc',issuer,authorizationEndpoint:trust.authorizationEndpoint,tokenEndpoint:trust.tokenEndpoint,userinfoEndpoint:trust.userinfoEndpoint,clientId,clientSecret:secret,enabled:true,enforced:false,jitProvisioning:false,defaultRole:'viewer'};
-  await assert.rejects(engine.saveSso(ctx,{...input,jitProvisioning:true}),/operator trust/);
+  stage='connection policy';await assert.rejects(engine.saveSso(ctx,{...input,jitProvisioning:true}),/operator trust/);
   await assert.rejects(engine.saveSso(ctx,{...input,tokenEndpoint:issuer+'/other'}),/operator trust/);
-  const saved=await engine.saveSso(ctx,input);connection=saved.id;callback=origin+'/enterprise/v1/sso/'+connection+'/callback';
+  stage='connection creation';const saved=await engine.saveSso(ctx,input);connection=saved.id;callback=origin+'/enterprise/v1/sso/'+connection+'/callback';
   const post=(path:string,body:unknown,token?:string)=>req(origin+path,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
   async function flow(){
    const start=await expected(await req(origin+'/enterprise/v1/sso/'+connection+'/start'),302,'start');
@@ -121,30 +122,37 @@ async function main(){
    return{target:await browserAuthorize(start.headers.get('location')||''),cookie:cookie.split(';')[0]};
   }
   const call=(f:Awaited<ReturnType<typeof flow>>,cookie=f.cookie)=>req(f.target,{headers:{cookie}});
-  const good=await flow();await expected(await call(good,'brisabase_local_sso='+'0'.repeat(64)),400,'browser binding');
-  const before=exchanges;mode='nonce';await expected(await call(await flow()),400,'nonce');assert.ok(exchanges>before);
-  mode='unverified';await expected(await call(await flow()),400,'unverified email');
-  mode='subject';await expected(await call(await flow()),403,'unapproved subject');
-  mode='jwks';await expected(await call(await flow()),403,'unapproved JWKS');
+  stage='browser binding';const good=await flow();await expected(await call(good,'brisabase_local_sso='+'0'.repeat(64)),400,'browser binding');
+  stage='nonce rejection';const before=exchanges;mode='nonce';await expected(await call(await flow()),400,'nonce');assert.ok(exchanges>before);
+  stage='unverified email rejection';mode='unverified';await expected(await call(await flow()),400,'unverified email');
+  stage='subject rejection';mode='subject';await expected(await call(await flow()),403,'unapproved subject');
+  stage='JWKS rejection';mode='jwks';await expected(await call(await flow()),403,'unapproved JWKS');
   mode='valid';
-  const callbackResults=await Promise.all([call(good),call(good)]);assert.deepEqual(callbackResults.map(r=>r.status).sort((a,b)=>a-b),[302,400]);
+  stage='callback concurrency';const callbackResults=await Promise.all([call(good),call(good)]);assert.deepEqual(callbackResults.map(r=>r.status).sort((a,b)=>a-b),[302,400]);
   const successful=callbackResults.find(r=>r.status===302)!;const ticket=new URL(successful.headers.get('location')||'').searchParams.get('sso_ticket');assert.match(ticket||'',/^[a-f0-9]{64}$/);
-  const issued=await Promise.all([post('/api/admin/auth/sso/exchange',{ticket}),post('/api/admin/auth/sso/exchange',{ticket})]);assert.deepEqual(issued.map(r=>r.status).sort((a,b)=>a-b),[200,401]);
+  stage='ticket exchange';const issued=await Promise.all([post('/api/admin/auth/sso/exchange',{ticket}),post('/api/admin/auth/sso/exchange',{ticket})]);assert.deepEqual(issued.map(r=>r.status).sort((a,b)=>a-b),[200,401]);
   const session=await issued.find(r=>r.status===200)!.json() as any;assert.equal(session.user.id,userId);assert.equal(session.organization_id,org);
   const me=(token:string)=>req(origin+'/api/admin/auth/me',{headers:{authorization:'Bearer '+token}});
-  await expected(await me(session.access_token),200,'active local session');
+  stage='session lifecycle';await expected(await me(session.access_token),200,'active local session');
   const renewed=await (await expected(await post('/api/admin/auth/refresh',{refresh_token:session.refresh_token}),200,'refresh')).json() as any;
   await expected(await me(renewed.access_token),200,'renewed local session');
-  await pg.execute("UPDATE organization_members SET role='admin' WHERE organization_id=$1 AND user_id=$2",[org,userId]);
+  stage='privilege revocation';await pg.execute("UPDATE organization_members SET role='admin' WHERE organization_id=$1 AND user_id=$2",[org,userId]);
   await expected(await me(renewed.access_token),401,'privilege change denies session');
   await expected(await post('/api/admin/auth/refresh',{refresh_token:renewed.refresh_token}),401,'privilege change denies refresh');
   await pg.execute("UPDATE organization_members SET role='viewer' WHERE organization_id=$1 AND user_id=$2",[org,userId]);
-  await expected(await post('/api/admin/auth/logout-all',{},renewed.access_token),200,'revoke local session');
-  await expected(await me(renewed.access_token),401,'logout denied');
+  await expected(await me(renewed.access_token),401,'revoked session must not revive after role restoration');
+  await expected(await post('/api/admin/auth/refresh',{refresh_token:renewed.refresh_token}),401,'revoked refresh must not revive');
+  stage='explicit logout';
+  const freshCallback=await expected(await call(await flow()),302,'new authorization after role restoration');
+  const freshTicket=new URL(freshCallback.headers.get('location')||'').searchParams.get('sso_ticket');
+  const fresh=await (await expected(await post('/api/admin/auth/sso/exchange',{ticket:freshTicket}),200,'new session')).json() as any;
+  await expected(await post('/api/admin/auth/logout-all',{},fresh.access_token),200,'revoke local session');
+  await expected(await me(fresh.access_token),401,'logout denied');
+  await expected(await post('/api/admin/auth/refresh',{refresh_token:fresh.refresh_token}),401,'logout refresh denied');
   console.log('E02-U independent local OIDC: real pinned HTTPS, configured domain and viewer, PKCE/nonce, subject binding, cookie, exact endpoint denial, one-time ticket, session refresh and privilege/revocation denial: PASS');
  }finally{
   try{if(pg&&initialized){if(connection)await pg.execute('DELETE FROM enterprise_sso_connections WHERE id=$1',[connection]);if(domainId)await pg.execute('DELETE FROM enterprise_domains WHERE id=$1',[domainId]);await pg.execute('DELETE FROM users WHERE id=$1',[userId]);}}
   finally{try{await redis?.close();await pg?.close();}finally{try{if(roleCreated){await owner.query('DROP OWNED BY '+role);await owner.query('DROP ROLE '+role);} }finally{try{if(ownerConnected)await owner.end();}finally{await close(appServer);await close(idp);}}}}
  }
 }
-main().catch(error=>{console.error('E02-U local OIDC qualification failed:',error instanceof Error?error.message:String(error));process.exitCode=1;});
+main().catch(error=>{console.error('E02-U local OIDC qualification failed at '+stage+':',error instanceof Error?error.message:String(error));process.exitCode=1;});

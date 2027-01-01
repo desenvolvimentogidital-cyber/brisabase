@@ -106,7 +106,10 @@ export class AdminAuthRepository {
 
   public async findSession(sessionId: string): Promise<AdminSession | null> {
     const session=(await postgres.query<AdminSession>('SELECT * FROM admin_sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at > now()', [sessionId]))[0]||null;
-    if(session&&isLocalSso(session.auth_method)&&!await localSessionValid(session.user_id,session.organization_id,session.auth_method!))return null;
+    if(session&&isLocalSso(session.auth_method)&&!await localSessionValid(session.user_id,session.organization_id,session.auth_method!)){
+      await this.revokeSession(session.id);
+      return null;
+    }
     return session;
   }
 
