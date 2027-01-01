@@ -893,6 +893,18 @@ async function run(): Promise<void> {
     await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`,{headers:{authorization:`Bearer ${accessA}`,'x-project-id':projectId,'x-environment-id':isolationEnvironmentId}}),401,'storage user token cannot change environment');
   }
   console.log('Storage signed capability: strict grammar, signature/path/operation denial and scoped credential checks: PASS');
+  const shortSigned=await jsonRequest(`/storage/v1/object/signed/${bucket}`,'POST',{path:'proof.txt',expiresIn:1},serviceHeaders);
+  const expires=Date.parse(shortSigned.expiresAt);
+  assert.ok(Number.isFinite(expires));
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now())+150));
+  const expiredPath=new URL(shortSigned.signedUrl);
+  await expectStatus(await request(expiredPath.pathname+expiredPath.search),403,'expired signed URL denied');
+  const validAgain=await jsonRequest(`/storage/v1/object/signed/${bucket}`,'POST',{path:'proof.txt',expiresIn:60},serviceHeaders);
+  const newRead=new URL(validAgain.signedUrl);
+  const readAgain=await request(newRead.pathname+newRead.search);
+  assert.equal(readAgain.status,200);
+  assert.equal(await readAgain.text(),'second MinIO version');
+  console.log('E02 Storage signed URL expiry: expired capability denied, fresh capability works: PASS');
   await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`, { method: 'DELETE', headers: serviceHeaders }), 200, 'storage soft delete');
   await expectStatus(await request(`/storage/v1/object/${bucket}/proof.txt`, { headers: serviceHeaders }), 404, 'soft-deleted object must not download');
   await jsonRequest(`/storage/v1/object/restore/${bucket}`, 'POST', { path: 'proof.txt' }, serviceHeaders);

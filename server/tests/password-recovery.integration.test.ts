@@ -96,6 +96,34 @@ function resetTokenFromMessage(message: any): string {
   return match[1];
 }
 
+// Use distinct disposable recipient addresses and actual SMTP, never database
+// token reads. Do not return or log mail contents on an assertion failure.
+async function waitForAuthMail(email:string,subject:RegExp):Promise<string>{
+  for(let i=0;i<50;i++){
+    const response=await fetch(mailpitUrl+'/api/v1/search?query='+encodeURIComponent('to:"'+email+'"')+'&limit=20');
+    if(response.ok){
+      const result=await response.json() as {messages?:Array<{ID?:string;Subject?:string}>};
+      const item=result.messages?.find(m=>m.ID&&subject.test(String(m.Subject||'')));
+      if(item?.ID){
+        const detail=await fetch(mailpitUrl+'/api/v1/message/'+encodeURIComponent(item.ID));
+        if(detail.ok){
+          const message=await detail.json() as any;
+          if(Array.isArray(message.To)&&message.To.some((recipient:any)=>String(recipient.Address||recipient.address||'').toLowerCase()===email.toLowerCase())){
+            return String(message.Text||message.HTML||'');
+          }
+        }
+      }
+    }
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  throw new Error('Expected disposable authentication email was not captured.');
+}
+function authMailToken(content:string):string{
+  const match=content.match(/[?&]token=([A-Za-z0-9_-]+)/);
+  if(!match?.[1])throw new Error('Expected opaque authentication token.');
+  return match[1];
+}
+
 async function main(): Promise<void> {
   const admin = await adminLogin();
   const controlHeaders: Record<string, string> = {
@@ -299,6 +327,64 @@ async function main(): Promise<void> {
       console.log('Administrative claims/status: stale sessions revoked, disabled login denied, reactivation does not revive session: PASS');
     } finally {
       await expectStatus(await patchLimit(originalLimit),200,'restore disposable session limit');
+    }
+    // Qualify additional local authentication paths in this same disposable
+    // stack, after the original recovery/session tests have finished.
+    const authPost=(path:string,value:unknown,access?:string)=>request('/api/auth/'+path,{method:'POST',headers:{'content-type':'application/json',...(access?{authorization:'Bearer '+access}:{})},body:JSON.stringify(value)});
+    const scope={project_id:projectId,environment_id:environmentId};
+    const patchSettings=(value:unknown)=>request(settingsPath,{method:'PATCH',headers:controlHeaders,body:JSON.stringify(value)});
+    const accountBase='/api/projects/'+projectId+'/environments/'+environmentId+'/auth/users/';
+    let anonymousId:string|undefined;
+    try {
+      await expectStatus(await patchSettings({anonymous_auth_enabled:false}),200,'disable anonymous fixture');
+      await expectStatus(await authPost('anonymous',scope),403,'anonymous disabled');
+      await expectStatus(await patchSettings({anonymous_auth_enabled:true,magic_link_enabled:true,email_otp_enabled:true}),200,'enable local disposable auth paths');
+      const anon=await expectStatus(await authPost('anonymous',scope),201,'create anonymous fixture');
+      anonymousId=anon.user.id;
+      assert.ok(anonymousId&&anon.session.access_token);
+      assert.equal(anon.user.is_anonymous,true);
+      assert.equal(anon.user.email,'');
+      const convertedEmail='converted-'+runId+'@brisabase.local';
+      const convertedPassword='Converted-'+runId+'-Password!';
+      await expectStatus(await authPost('anonymous/convert',{email:recoveryEmail,password:convertedPassword},anon.session.access_token),409,'cannot take existing identity');
+      const converted=await expectStatus(await authPost('anonymous/convert',{email:convertedEmail,password:convertedPassword},anon.session.access_token),200,'convert anonymous fixture');
+      assert.equal(converted.user.id,anonymousId);
+      assert.equal(converted.user.is_anonymous,false);
+      assert.equal(converted.user.email_verified,false);
+      await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),403,'unverified account login denied');
+      const verifyToken=authMailToken(await waitForAuthMail(convertedEmail,/Confirme seu e-mail/i));
+      await expectStatus(await authPost('verify-email',{token:verifyToken}),200,'verify converted email from SMTP');
+      await expectStatus(await authPost('verify-email',{token:verifyToken}),400,'verification replay denied');
+      const verified=await expectStatus(await authPost('login',{...scope,email:convertedEmail,password:convertedPassword}),200,'verified account login');
+      assert.equal(verified.user.id,anonymousId);
+      console.log('E02 anonymous conversion and verification: disabled mode, conflict, same identity, SMTP verification, replay denial: PASS');
+
+      // New recipient for OTP success: no ambiguity with exhausted earlier code.
+      const otpInput={...scope,email:convertedEmail};
+      await expectStatus(await authPost('email-otp/request',otpInput),200,'request fresh OTP');
+      const otpCode=(await waitForAuthMail(convertedEmail,/Código de acesso/i)).match(/\b[0-9]{6}\b/)?.[0];
+      if(!otpCode)throw new Error('Expected six digit email OTP.');
+      const otpSession=await expectStatus(await authPost('email-otp/verify',{...otpInput,code:otpCode}),200,'consume valid OTP');
+      assert.equal(otpSession.user.id,anonymousId);
+      assert.ok(otpSession.session.access_token);
+      await expectStatus(await authPost('email-otp/verify',{...otpInput,code:otpCode}),400,'OTP replay denied');
+      console.log('E02 email OTP: actual SMTP, valid code, scoped identity and replay denial: PASS');
+
+      const magicScope={...scope,email:recoveryEmail};
+      await expectStatus(await authPost('magic-link/request',{...magicScope,redirect_url:'https://untrusted.invalid/redirect'}),200,'request local magic link');
+      const magicToken=authMailToken(await waitForAuthMail(recoveryEmail,/Seu link de acesso/i));
+      const magicSession=await expectStatus(await authPost('magic-link/verify',{...magicScope,token:magicToken}),200,'consume valid magic link');
+      assert.equal(magicSession.user.id,recoveryUserId);
+      assert.ok(magicSession.session.access_token);
+      assert.equal(magicSession.redirect_url,undefined,'untrusted redirect must not be reflected');
+      await expectStatus(await authPost('magic-link/verify',{...magicScope,token:magicToken}),400,'magic link replay denied');
+      console.log('E02 magic link: actual SMTP, valid token, untrusted redirect denied and replay rejected: PASS');
+    } finally {
+      try {
+        if(anonymousId)await expectStatus(await request(accountBase+anonymousId,{method:'DELETE',headers:controlHeaders}),204,'remove disposable anonymous fixture');
+      } finally {
+        await expectStatus(await patchSettings({anonymous_auth_enabled:settingsBefore.anonymous_auth_enabled,magic_link_enabled:settingsBefore.magic_link_enabled,email_otp_enabled:settingsBefore.email_otp_enabled}),200,'restore auth fixture settings');
+      }
     }
     console.log('✅ Password recovery E2E passed: SMTP delivery, privacy response, password policy, one-time token, session revocation, and new-password login.');
   } finally {

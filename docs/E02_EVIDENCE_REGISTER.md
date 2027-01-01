@@ -1,6 +1,6 @@
 # E02 — registro individual de evidências e lacunas (102 IDs)
 
-Base exata `82e385f44ef8dbf6a5dc90c17f34860fa25734e7`, [run 53055845470](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470), todos os seis jobs verdes; [run E02-E 53055045659](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055045659) também verde. Aceite técnico somente desenvolvimento descartável: 17/102; evidência parcial ou candidato implementado: 62/102; sem prova específica suficiente: 23/102. Evidência parcial não é aprovação; itens H não estão testados. Não mudar status original do dossiê. A matriz tem todos os IDs, não equivale a 102 implementações novas. Gate H exige revalidação cumulativa.
+Base exata `82e385f44ef8dbf6a5dc90c17f34860fa25734e7`, [run 53055845470](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470), todos os seis jobs verdes; [run E02-E 53055045659](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055045659) também verde. Aceite técnico somente desenvolvimento descartável: 17/102; evidência parcial ou candidato implementado: 62/102; sem prova específica suficiente: 23/102. Evidência parcial não é aprovação. E02-H confirmado 6/6 no run 53058714584; candidatos I aguardam homologação. Não mudar status original do dossiê. A matriz tem todos os IDs, não equivale a 102 implementações novas. Gate H exige revalidação cumulativa.
 
 Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164288851963), [Redis 164289307449](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307449), [Valkey 164289307506](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307506), [Docker/browser 164289307478](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307478), [CodeQL 164289307475](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307475), [RustFS/executor/PITR 164289307522](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53055845470/job/164289307522).
 
@@ -16,13 +16,13 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 27-08 | Parcial | Contratos SSRF, DNS/topologia e egress descartável; redirecionamento/DNS rebinding em todos provedores pendentes. |
 | 27-09 | Parcial | Auditoria de cotas e escopo, logs persistidos; cobertura e retenção de todos eventos pendentes. |
 | 27-10 | Aceite técnico | npm audit cumulativo zero vulnerabilidades reportadas; não garantia de ausência universal. |
-| 27-11 | Aceite técnico | CodeQL security-extended: 0 resultados, 551 artifacts, job 164289307475. |
+| 27-11 | Aceite técnico | CodeQL security-extended: 0 resultados, 552 artifacts, job 164298541828 (H). |
 | 27-12 | Aceite técnico | CycloneDX SBOM 315 componentes no gate Docker; não inventário integral de imagens/OS. |
 | 27-13 | Pendente | Provar IP allowlist em todas rotas e proxies confiáveis. |
 | 27-15 | Pendente | WAF local: política, falsos positivos, limites e testes de bypass; rate limiting não equivale a WAF. |
 | 27-17 | Pendente | Atestação Android real sem Firebase: dependências E04/E10; não declarar prova por passkey. |
-| 27-18 | Parcial | Alertas por limiar existentes; novos insights H em validação, não detecção adaptativa. |
-| 27-19 | Parcial | Simulação de políticas existente; recomendações locais H em validação. |
+| 27-18 | Parcial | H comprovou limiares, amostra limitada, isolamento e privacidade com eventos reais; detecção adaptativa não comprovada. |
+| 27-19 | Parcial | H comprovou recomendações determinísticas locais e isolamento; cobertura contextual completa ainda pendente. |
 | 28-01 | Parcial | Snapshot real e scheduler existente; execução automática/retomada multi-instância pendente. |
 | 28-02 | Parcial | Criação/pausa/exclusão e negativos de agendamento reais; tick real e concorrência entre processos pendentes. |
 | 28-03 | Aceite técnico | AES-256-GCM, rotação chave, tamper e chave revogada; artefato criptografado real verificado. |
@@ -32,7 +32,7 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 28-07 | Aceite técnico | Preview e restore real de banco/Storage/segurança em três stacks; gate de certificação negativo. |
 | 28-08 | Parcial | Restauração real de banco e tabelas, preservação de projeto estrangeiro; produção e granularidade pendentes. |
 | 28-09 | Parcial | PITR físico timestamp real aprovado job 164289307522; API, cópia WAL criptografada e perda de host pendentes. |
-| 28-10 | Parcial | Extração seletiva H implementada em fixture, resultado pendente; API granular continua desabilitada. |
+| 28-10 | Parcial | H job 164298541838: extração seletiva aprovada para volume novo, tabela alheia preservada; API granular continua desabilitada. |
 | 28-11 | Parcial | Restauração de componente Storage real; granularidade de arquivo isolado pendente. |
 | 28-13 | Parcial | Banco, Storage, segurança restaurados; Auth/config/functions reais e coordenação transacional pendentes. |
 | 29-01 | Aceite técnico | Stacks self-hosted descartáveis Redis/Valkey, sem credenciais externas no perfil independente. |
@@ -69,22 +69,22 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 30-20 | Pendente | Relatórios financeiros locais, privacidade e reconciliação; cobrança desativada. |
 | 03-01 | Parcial | Signup/login reais; falta prova negativa completa de cadastro/concorrência e política de verificação em todos modos. |
 | 03-02 | Aceite técnico | SMTP local, privacidade, token único, reset concorrente, revogação e login com nova senha (jobs Redis/Valkey/Docker). |
-| 03-03 | Parcial | AUTH SIGNUP VERIFICATION CONSISTENCY aprovado; falta entrega/consumo de token de verificação real. |
-| 03-04 | Pendente | Provar login anônimo desativado por padrão, habilitação e conversão sem vazamento. |
-| 03-10 | Pendente | Provar magic link real SMTP, expiração, consumo único e escopo. |
-| 03-11 | Parcial | OTP e-mail concorrente e exaustão comprovados; falta ciclo completo de entrega e expiração em todos modos. |
+| 03-03 | Parcial | AUTH SIGNUP VERIFICATION CONSISTENCY aprovado; I adiciona prova SMTP/consumo/replay, pendente de homologação. |
+| 03-04 | Pendente | I adiciona prova real de modo desativado, habilitação, conflito de identidade e conversão/SMTP; resultado pendente. |
+| 03-10 | Pendente | I adiciona prova real de SMTP, consumo único, identidade e redirect não autorizado; expiração e escopo adicionais pendentes. |
+| 03-11 | Parcial | OTP e-mail concorrente e exaustão comprovados; I adiciona sucesso via SMTP e replay negado; expiração completa pendente. |
 | 03-12 | Parcial | MFA browser TOTP válido/inválido, recovery/disable; falta passagens completas de tickets e Android. |
 | 03-13 | Pendente | Provar WebAuthn real e Android; não confundir browser responsivo com dispositivo. |
 | 03-14 | Parcial | SDK, seis logins/duas sessões, troca de senha e claims; falta concorrência logout-all/refresh em todas modalidades. |
 | 03-15 | Pendente | Provar vinculação/desvinculação sem provedor pago, conflito de identidades e revogação. |
 | 03-16 | Parcial | Claims alteradas e sessão revogada, leitura atual; falta aplicação em todos consumidores. |
 | 03-18 | Pendente | SSO independente requer IdP local e prova de integração; não ativar provedor externo. |
-| 03-20 | Parcial | Eventos auth.login_failed existentes; insights H implementado, ainda não homologado. |
+| 03-20 | Parcial | H job 164298541804: eventos reais auth.login_failed e advisory local, agregação/privacidade/escopo aprovados; não detecção adaptativa. |
 | 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. |
 | 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
 | 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
 | 04-04 | Aceite técnico | Gate Docker: SDK retomou 112 MiB após recriação do runtime, SHA-256 e limites físicos. |
-| 04-05 | Parcial | URL válida, assinatura, segmento, path/operação adulterados negados; expiração e upload assinado completos pendentes. |
+| 04-05 | Parcial | URL válida, assinatura, segmento, path/operação adulterados negados; I adiciona expiração real e reemissão; upload assinado completo pendente. |
 | 04-06 | Parcial | Versões reais listadas e testes de rollback em suíte; falta prova integral de restauração/versionamento sob concorrência. |
 | 04-07 | Parcial | Storage RLS, credencial e escopo negativos; falta matriz completa de operações. |
 | 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. |
@@ -112,3 +112,5 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 ## Bloqueios de encerramento
 
 Não encerrar E02 nem iniciar E03 como etapa homologada antes de resolver ou formalizar explicitamente as dependências, sem reclassificação silenciosa. 05-13 e 27-17 dependem de E05/E04/E10, mas permanecem contabilizados na E02. SSO/OIDC/SAML/SCIM e domínio exigem ambiente controlado local, sem contratação. PITR/extração não liberam API ou produção. Licenciamento de redistribuição e egress de host continuam bloqueados. H é lote consolidado, não aceite final integral.
+
+E02-H: run 53058714584, SHA dd2234f01d3e08904f06b9d53e47c78069de1d55, 6/6 success; evidências H confirmadas sem inflar aceites integrais. E02-I adiciona testes reais de autenticação e Storage, sem novas dependências. 17 aceites, 62 parciais, 23 pendentes permanecem até provas de I e nova revisão.
