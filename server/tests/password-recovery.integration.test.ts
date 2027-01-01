@@ -337,8 +337,22 @@ async function main(): Promise<void> {
       const newClaims=await expectStatus(await loginWith(alternatives[winnerIndex]),200,'login with new claims');
       const currentUser=await expectStatus(await readUser(newClaims.session.access_token),200,'current scoped claims');
       assert.equal(currentUser.custom_claims?.e02_fixture,true);
+      const checkClaims=(token:string)=>{
+        const decoded=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
+        assert.equal(decoded.sub,recoveryUserId);
+        assert.equal(decoded.project_id,projectId);
+        assert.equal(decoded.environment_id,environmentId);
+        assert.equal(decoded.role,'user');
+        assert.equal(decoded.e02_fixture,true);
+      };
+      checkClaims(newClaims.session.access_token);
+      const refreshedClaims=await expectStatus(await refreshRequest(newClaims.session.refresh_token),200,'refresh current claims');
+      checkClaims(refreshedClaims.access_token);
+      await expectStatus(await readUser(refreshedClaims.access_token),200,'refreshed claims token accepted');
       await expectStatus(await patchAccount('status',{status:'disabled'}),200,'disable account');
       await expectStatus(await readUser(newClaims.session.access_token),401,'disabled account token denied');
+      await expectStatus(await readUser(refreshedClaims.access_token),401,'disabled refreshed claims token denied');
+      await expectStatus(await refreshRequest(refreshedClaims.refresh_token),401,'disabled account refresh denied');
       await expectStatus(await loginWith(alternatives[winnerIndex]),403,'disabled account login denied');
       await expectStatus(await patchAccount('status',{status:'active'}),200,'reactivate account');
       await expectStatus(await readUser(newClaims.session.access_token),401,'reactivation must not revive old session');
@@ -378,12 +392,39 @@ async function main(): Promise<void> {
       assert.equal(verified.user.id,anonymousId);
       console.log('E02 anonymous conversion and verification: disabled mode, conflict, same identity, SMTP verification, replay denial: PASS');
 
+      // Only the fixed disposable qualification project may exercise a
+      // second environment; release jobs remove the whole test stack.
+      assert.equal(projectId,'proj_local_1');
+      assert.equal(environmentId,'env_proj_local_1_development');
+      assert.ok(['127.0.0.1','localhost'].includes(new URL(apiUrl).hostname),'local isolation fixture only');
+      const envPath='/api/projects/'+projectId+'/environments';
+      const environments=await expectStatus(await request(envPath,{headers:controlHeaders}),200,'list disposable environments');
+      const foreign=environments.find((e:any)=>e.id!==environmentId&&e.type==='staging')??await expectStatus(await request(envPath,{
+        method:'POST',headers:controlHeaders,body:JSON.stringify({name:'Auth isolation '+runId,type:'staging'}),
+      }),201,'create disposable auth isolation environment');
+      assert.ok(foreign?.id&&foreign.id!==environmentId);
+      const foreignHeaders={...controlHeaders,'x-environment-id':foreign.id};
+      const foreignSettingsPath='/api/projects/'+projectId+'/environments/'+foreign.id+'/auth/settings';
+      const foreignBefore=await expectStatus(await request(foreignSettingsPath,{headers:foreignHeaders}),200,'read foreign auth settings');
+      const foreignPatch=(value:unknown)=>request(foreignSettingsPath,{method:'PATCH',headers:foreignHeaders,body:JSON.stringify(value)});
+      const foreignScope={project_id:projectId,environment_id:foreign.id};
+      // Restore settings after each negative assertion, even on failure.
+      const denyForeign=async(path:string,body:Record<string,unknown>,code:string)=>{
+        try{
+          await expectStatus(await foreignPatch({magic_link_enabled:true,email_otp_enabled:true}),200,'enable both methods in other environment');
+          const denied=await expectStatus(await authPost(path,{...body,...foreignScope}),400,'valid credential cannot cross environment');
+          assert.equal(denied.error?.code,code);
+        }finally{
+          await expectStatus(await foreignPatch({magic_link_enabled:foreignBefore.magic_link_enabled,email_otp_enabled:foreignBefore.email_otp_enabled}),200,'restore foreign auth settings');
+        }
+      };
       // New recipient for OTP success: no ambiguity with exhausted earlier code.
       const otpInput={...scope,email:convertedEmail};
       await expectStatus(await authPost('email-otp/request',otpInput),200,'request fresh OTP');
       const otpCode=(await waitForAuthMail(convertedEmail,/Código de acesso/i)).match(/\b[0-9]{6}\b/)?.[0];
       if(!otpCode)throw new Error('Expected six digit email OTP.');
-      const otpSession=await expectStatus(await authPost('email-otp/verify',{...otpInput,code:otpCode}),200,'consume valid OTP');
+      await denyForeign('email-otp/verify',{email:convertedEmail,code:otpCode},'INVALID_OTP');
+      const otpSession=await expectStatus(await authPost('email-otp/verify',{...otpInput,code:otpCode}),200,'consume valid OTP after foreign denial');
       assert.equal(otpSession.user.id,anonymousId);
       assert.ok(otpSession.session.access_token);
       await expectStatus(await authPost('email-otp/verify',{...otpInput,code:otpCode}),400,'OTP replay denied');
@@ -392,12 +433,16 @@ async function main(): Promise<void> {
       const magicScope={...scope,email:recoveryEmail};
       await expectStatus(await authPost('magic-link/request',{...magicScope,redirect_url:'https://untrusted.invalid/redirect'}),200,'request local magic link');
       const magicToken=authMailToken(await waitForAuthMail(recoveryEmail,/Seu link de acesso/i));
-      const magicSession=await expectStatus(await authPost('magic-link/verify',{...magicScope,token:magicToken}),200,'consume valid magic link');
+      await denyForeign('magic-link/verify',{email:recoveryEmail,token:magicToken},'INVALID_OR_EXPIRED_TOKEN');
+      const magicSession=await expectStatus(await authPost('magic-link/verify',{...magicScope,token:magicToken}),200,'consume valid magic link after foreign denial');
       assert.equal(magicSession.user.id,recoveryUserId);
       assert.ok(magicSession.session.access_token);
       assert.equal(magicSession.redirect_url,undefined,'untrusted redirect must not be reflected');
       await expectStatus(await authPost('magic-link/verify',{...magicScope,token:magicToken}),400,'magic link replay denied');
       console.log('E02 magic link: actual SMTP, valid token, untrusted redirect denied and replay rejected: PASS');
+      await expectStatus(await authPost('logout-all',{},magicSession.session.access_token),200,'logout all via magic link session');
+      await expectStatus(await authPost('refresh',{refresh_token:magicSession.session.refresh_token}),401,'magic link refresh revoked');
+      console.log('E02 passwordless cross-environment: valid credentials denied in second enabled environment, original credentials still usable: PASS');
 
       await expectStatus(await patchSettings({passkeys_enabled:true}),200,'enable disposable passkey fixture');
       const access=verified.session.access_token as string;
@@ -438,8 +483,14 @@ async function main(): Promise<void> {
       await expectStatus(await authPost('passkeys/authenticate/verify',assertion(stale,1)),401,'passkey stale counter denied');
       const passkeyAccess=authenticated.session.access_token as string;
       const revokedFlow=await expectStatus(await authPost('passkeys/register/options',{},passkeyAccess),200,'registration before logout');
+      const mixedSessions=[verified.session,otpSession.session,authenticated.session];
+      for(const session of mixedSessions)await expectStatus(await request('/api/auth/user',{headers:{authorization:'Bearer '+session.access_token}}),200,'password, OTP and passkey sessions simultaneously active');
       await expectStatus(await authPost('logout-all',{},passkeyAccess),200,'logout all scoped sessions');
-      await expectStatus(await authPost('refresh',{refresh_token:authenticated.session.refresh_token}),401,'logout all rejects refresh');
+      for(const session of mixedSessions){
+        await expectStatus(await request('/api/auth/user',{headers:{authorization:'Bearer '+session.access_token}}),401,'logout all rejects every previous access token');
+        await expectStatus(await authPost('refresh',{refresh_token:session.refresh_token}),401,'logout all rejects every previous refresh token');
+      }
+      console.log('E02 mixed session revocation: password, OTP and passkey access and refresh all denied after logout-all: PASS');
       await expectStatus(await authPost('passkeys/register/verify',registration(revokedFlow)),401,'revoked registration session denied');
       const finalOpts=await expectStatus(await authOpts(),200,'passkey new challenge after logout');
       const current=await expectStatus(await authPost('passkeys/authenticate/verify',assertion(finalOpts,2)),200,'passkey new session');
