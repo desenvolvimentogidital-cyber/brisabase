@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 import https from 'node:https';
 import {createServer,Server} from 'node:http';
 import {execFileSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import express from 'express';
 import {Client} from 'pg';
 
@@ -19,11 +22,23 @@ const encode=(x:unknown)=>Buffer.from(JSON.stringify(x)).toString('base64url');
 const codes=new Map<string,{nonce:string;challenge:string;redirect:string}>();
 const tokens=new Set<string>();
 let issuer='',callback='',mode='valid',exchanges=0;
-// Generate an ephemeral TLS key and public certificate entirely in memory.
+// Generate a fresh TLS key in memory; OpenSSL needs a real file for -key
+// on runners where /dev/stdin refers to a socket. Keep it private and ephemeral.
+// Only the newly generated public certificate is captured from stdout.
 const tlsKeys=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
 const tlsKey=tlsKeys.privateKey.export({type:'pkcs8',format:'pem'});
-const cert=execFileSync('openssl',['req','-x509','-new','-key','/dev/stdin','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost'],{input:tlsKey,encoding:'utf8',stdio:['pipe','pipe','pipe']});
-assert.match(cert,/^-----BEGIN CERTIFICATE-----/);
+function createCertificate():string{
+ const directory=mkdtempSync(join(tmpdir(),'brisabase-tls-'));
+ try{
+  const path=join(directory,'key.pem');
+  writeFileSync(path,tlsKey,{mode:0o600,flag:'wx'});
+  return execFileSync('openssl',['req','-x509','-new','-key',path,'-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ }finally{rmSync(directory,{recursive:true,force:true});}
+}
+const cert=createCertificate();
+const parsedCert=new crypto.X509Certificate(cert);
+assert.equal(parsedCert.checkHost('localhost'),'localhost');
+assert.ok(parsedCert.checkPrivateKey(tlsKeys.privateKey));
 const idp=https.createServer({key:tlsKey,cert},async(req,res)=>{
  try{
   const url=new URL(req.url||'/',issuer);
