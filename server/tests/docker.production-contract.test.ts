@@ -241,9 +241,28 @@ async function runContract(): Promise<void> {
   assert.equal((await response(publicPath,{headers:{origin:'https://other.invalid'}})).status,403);
   await json(storageApi,200,'PATCH',{isPublic:false},scopeA);
   assert.equal((await response(publicPath)).status,404);
+  assert.equal((await response(publicPath,{method:'DELETE'})).status,405);
+  assert.equal((await put('versioned.txt','first version')).status,201);
+  assert.equal((await put('versioned.txt','second version')).status,201);
+  const restorePath=storageApi+'/versions/restore';
+  const rollback=()=>response(restorePath,{method:'POST',headers:{...scopeA,'content-type':'application/json'},body:JSON.stringify({path:'versioned.txt',version:1,expectedVersion:2})});
+  const rollbackResults=await Promise.all([rollback(),rollback()]);
+  assert.deepEqual(rollbackResults.map(r=>r.status).sort((a,b)=>a-b),[200,409]);
+  const winner=await rollbackResults.find(r=>r.status===200)!.json();assert.equal(winner.version,3);
+  assert.equal(await (await response(storageApi+'/download/versioned.txt',{headers:scopeA})).text(),'first version');
+  const retained=await json(storageApi+'/versions?path=versioned.txt',200,'GET',undefined,scopeA);
+  assert.deepEqual(retained.map((v:any)=>v.version),[2,1]);assert.ok(retained.every((v:any)=>!v.storageKey));
+  const foreignRestore=await response(restorePath,{method:'POST',headers:{...scopeB,'content-type':'application/json'},body:JSON.stringify({path:'versioned.txt',version:1,expectedVersion:3})});
+  assert.equal(foreignRestore.status,404);
+  const beforeDelete=await issueSigned('deleted-bucket.txt');
+  const remaining=await json(storageApi+'/objects',200,'GET',undefined,scopeA);
+  for(const item of remaining.objects)await json(storageApi+'/objects/'+item.path.split('/').map(encodeURIComponent).join('/')+'?soft=false',200,'DELETE',undefined,scopeA);
+  await json(storageApi,200,'DELETE',undefined,scopeA);
+  await json('/api/storage/buckets',201,'POST',{name:storageProof},scopeA);
+  assert.equal((await response(beforeDelete.route,{method:'PUT',headers:{'content-type':'text/plain'},body:'old capability'})).status,409);
   await json(storageApi,200,'DELETE',undefined,scopeA);
   await json('/api/storage/reconcile',200,'POST',undefined,scopeA);
-  console.log('E02-ST-A Storage real: size and MIME policy, literal prefix, ranges and 416, four image formats and limits, atomic create-only signed upload and expiry, private/public and bucket CORS: PASS');
+  console.log('E02-ST-A Storage real: size and MIME policy, literal prefix, ranges and 416, four image formats and limits, atomic create-only signed upload and expiry, private/public and bucket CORS, concurrent version rollback and stale bucket capability: PASS');
 
   // Real concurrent client requests, resumable state, checksums and bounded
   // staging over the production-mode RustFS adapter.

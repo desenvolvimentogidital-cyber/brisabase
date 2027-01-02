@@ -48,7 +48,7 @@ function bucketSizeLimit(value:unknown):number{
 }
 function bucketMimeTypes(value:unknown):string[]|null{
  if(value===undefined||value===null)return null;
- if(!Array.isArray(value)||value.length>100||value.some(v=>typeof v!=='string'||v.length>255||!(/^[a-z0-9!#function normalizeCorsRules(input?: StorageCorsRule[]): StorageCorsRule[] {^_.+-]+\/[a-z0-9!#function normalizeCorsRules(input?: StorageCorsRule[]): StorageCorsRule[] {^_.+-]+$/i).test(v)))throw new Error('Invalid bucket MIME types.');
+ if(!Array.isArray(value)||value.length>100||value.some(v=>typeof v!=='string'||v.length>255||!(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i).test(v)))throw new Error('Invalid bucket MIME types.');
  return [...new Set(value.map(v=>v.toLowerCase()))];
 }
 function normalizeCorsRules(input?: StorageCorsRule[]): StorageCorsRule[] {
@@ -253,6 +253,39 @@ export class RealStorageEngine {
     });
   }
   public async versions(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectVersionDef[]> { const found = await this.object(ctx,bucketName,rawPath); if (!found) throw new Error('Object not found.'); return (await postgres.query('SELECT * FROM storage_object_versions WHERE object_id=$1 ORDER BY version DESC',[found.id])).map(version); }
+  /** Restore an immutable retained revision as a NEW version. Compare-and-swap
+   * prevents two callers authorizing the same stale revision from overwriting
+   * each other. Historical bytes are checksummed before publishing. */
+  public async restoreVersion(ctx:StorageOpContext,bucketName:string,rawPath:string,targetVersion:number,expected:{id:string;version:number}):Promise<StorageObjectDef>{
+    requireBucketAccess(ctx,bucketName);
+    const normalized=StoragePathUtils.normalizePath(rawPath);
+    if(!normalized||!Number.isSafeInteger(targetVersion)||targetVersion<1||!Number.isSafeInteger(expected.version)||targetVersion>=expected.version)throw new Error('Invalid version restoration input.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const b=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
+      if(!b||!b.versioning_enabled)throw new Error('Versioned bucket not found.');
+      const current=(await client.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL FOR UPDATE',[b.id,normalized])).rows[0];
+      if(!current||current.id!==expected.id||Number(current.version)!==expected.version)throw Object.assign(new Error('Object version changed; reload before restoring.'),{code:'STORAGE_VERSION_CONFLICT'});
+      const old=(await client.query('SELECT * FROM storage_object_versions WHERE object_id=$1 AND bucket_id=$2 AND project_id=$3 AND environment_id=$4 AND path=$5 AND version=$6',[current.id,b.id,ctx.projectId,ctx.environmentId,normalized,targetVersion])).rows[0];
+      if(!old)throw Object.assign(new Error('Historical object version not found.'),{code:'STORAGE_VERSION_NOT_FOUND'});
+      const size=Number(old.size),checksum=String(old.checksum||'');
+      if(!Number.isSafeInteger(size)||size<0||size>MAX_MULTIPART_BYTES||!(/^[a-f0-9]{64}$/).test(checksum))throw new Error('Historical version cannot be verified.');
+      this.allowed(bucket(b),old.mime_type,size);
+      const disk=await statfs(tmpdir());
+      if(disk.bavail*disk.bsize<size+64*1024*1024)throw new Error('Insufficient staging disk capacity.');
+      const dir=await mkdtemp(path.join(tmpdir(),'brisabase-version-')),file=path.join(dir,'object');
+      try{
+        const handle=await open(file,'wx',0o600),hash=createHash('sha256');
+        let seen=0;
+        try{
+          const source=await adapter.getObjectStream(old.storage_key);if(!source)throw new Error('Historical object bytes are missing.');
+          try{for await(const chunk of source){const bytes=Buffer.from(chunk);seen+=bytes.length;if(seen>size)throw new Error('Historical object size mismatch.');hash.update(bytes);await handle.writeFile(bytes);}}finally{source.destroy();}
+        }finally{await handle.close();}
+        if(seen!==size||hash.digest('hex')!==checksum)throw new Error('Historical object checksum mismatch.');
+        return await this.publishObject(client,ctx,bucket(b),normalized,old.mime_type,size,checksum,{metadata:old.metadata||{},cacheControl:current.cache_control||undefined,contentDisposition:current.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),old.mime_type,size,checksum));
+      }finally{await rm(dir,{recursive:true,force:true});}
+    });
+  }
   public async usage(ctx: StorageOpContext): Promise<StorageUsageDef> { const buckets = await this.listBuckets(hostingStorageContext(ctx)); const usage = (await postgres.query<any>('SELECT * FROM storage_usage WHERE project_id=$1 AND environment_id=$2',[ctx.projectId,ctx.environmentId]))[0] || {}; return { projectId: ctx.projectId, environmentId: ctx.environmentId, totalFiles: buckets.reduce((total,item) => total+item.fileCount,0), totalBytes: buckets.reduce((total,item) => total+item.sizeBytes,0), bucketCount: buckets.length, uploadedBytes: Number(usage.uploaded_bytes || 0), downloadedBytes: Number(usage.downloaded_bytes || 0), uploadsCount: Number(usage.uploads_count || 0), downloadsCount: Number(usage.downloads_count || 0) }; }
   public async copyObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string):Promise<StorageObjectDef>{const source=await this.object(ctx,bucketName,fromRaw);const to=StoragePathUtils.normalizePath(toRaw);if(!source||!to)throw new Error('Source object or destination path is invalid.');if(await this.object(ctx,bucketName,to))throw new Error('Destination object already exists.');const bytes=await adapter.getObject(source.storageKey);if(!bytes)throw new Error('Source object bytes are unavailable.');return this.upload(ctx,bucketName,to,bytes,source.mimeType,{metadata:source.metadata,cacheControl:source.cacheControl,contentDisposition:source.contentDisposition});}
   public async moveObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string):Promise<StorageObjectDef>{const copied=await this.copyObject(ctx,bucketName,fromRaw,toRaw);const removed=await this.remove(ctx,bucketName,fromRaw,false);if(!removed)throw new Error('Source object could not be removed after copy.');return copied;}
