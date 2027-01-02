@@ -222,7 +222,12 @@ async function runContract(): Promise<void> {
   assert.throws(()=>assertStorageBuffer('guard.txt',['text/plain'],Buffer.from('ok')),invalidContent);
   assert.throws(()=>assertStorageContent('guard.txt','text/plain','2',Buffer.from('ok'),Buffer.from('ok')),invalidContent);
   assert.throws(()=>assertStorageContent('guard.txt','text/plain',2,[],Buffer.from('ok')),invalidContent);
+  const lengthTrap={get length():never{throw new Error('Untrusted length accessed');}};
+  assert.throws(()=>assertStorageBuffer('guard.txt','text/plain',lengthTrap),invalidContent);
   assert.doesNotThrow(()=>assertStorageBuffer('guard.txt','text/plain',Buffer.from('ok')));
+  const binaryWindow=Buffer.from('prefix-ok-suffix').subarray(7,9);
+  assert.doesNotThrow(()=>assertStorageBuffer('guard.txt','text/plain',binaryWindow));
+  assert.doesNotThrow(()=>assertStorageBuffer('guard.txt','text/plain',Buffer.alloc(0)));
   console.log('E02-ST-D2 runtime storage content type guards: PASS');
   const invalidPng=await put('fake.png','not an image','image/png');assert.equal(invalidPng.status,400);assert.equal((await invalidPng.json()).error.code,'INVALID_FILE_CONTENT');
   assert.equal((await put('wrong-extension.png','not an image','text/plain')).status,400);
