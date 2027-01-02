@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { postgres } from '../db/postgres';
-import { isLocalSso,localSessionValid } from '../enterprise/localOidc';
+import { isLocalSso,localSessionValid,isLocalRecovery,localRecoveryValid,localMandatorySessionAllowed } from '../enterprise/localOidc';
 import { hashPasswordAsync, hashToken, generateRandomToken, encryptSecret, decryptSecret, normalizeEmail } from './cryptoUtils';
 
 export type AdminUser = {
@@ -79,6 +79,8 @@ export class AdminAuthRepository {
 
   public async createSession(input: { user_id: string; expires_at: string; ip_address?: string; user_agent?: string; auth_method?: string; organization_id?: string }, verifiedPasswordState?:AdminUser): Promise<{ session: AdminSession; refreshToken: string }> {
     if(isLocalSso(input.auth_method)&&!await localSessionValid(input.user_id,input.organization_id,input.auth_method!))throw new Error('Local SSO session is invalid.');
+    if(isLocalRecovery(input.auth_method)&&!await localRecoveryValid(input.user_id,input.auth_method!))throw new Error('Local recovery session is invalid.');
+    if(!await localMandatorySessionAllowed(input.user_id,input.organization_id,input.auth_method||'password'))throw Object.assign(new Error('Local SSO is required.'),{code:'LOCAL_SSO_REQUIRED'});
     const refreshToken = generateRandomToken(32);
     const session: AdminSession = {
       id: id('asess'),
@@ -106,7 +108,7 @@ export class AdminAuthRepository {
 
   public async findSession(sessionId: string): Promise<AdminSession | null> {
     const session=(await postgres.query<AdminSession>('SELECT * FROM admin_sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at > now()', [sessionId]))[0]||null;
-    if(session&&isLocalSso(session.auth_method)&&!await localSessionValid(session.user_id,session.organization_id,session.auth_method!)){
+    if(session&&((isLocalSso(session.auth_method)&&!await localSessionValid(session.user_id,session.organization_id,session.auth_method!))||(isLocalRecovery(session.auth_method)&&!await localRecoveryValid(session.user_id,session.auth_method!))||!await localMandatorySessionAllowed(session.user_id,session.organization_id,session.auth_method||'password'))){
       await this.revokeSession(session.id);
       return null;
     }

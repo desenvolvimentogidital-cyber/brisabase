@@ -134,3 +134,5 @@ E02-X candidato; painel preservado 28 aceites, 56 parciais, 18 pendentes (102); 
 
 E02-X homologada 6/6: run 53216144554, SHA 35805354d472cebf2774c6c3180f04fbd7ff955c, job 164796417731 confirma JIT restrito com Keycloak, concorrência, colisão, negação e viewer. E02-W/V preservadas.
 E02-Y candidato: MFA privilegiado API e escopo. Painel mantém 28 aceites, 56 parciais, 18 pendentes; Auth 12/13.
+
+E02-Y2 candidato: política SSO obrigatória opt-in e recuperação owner por senha/TOTP, teste de Keycloak real ampliado. MFA privilegiado e política ainda aguardam CI; SAML nativo permanece aberto. Auth 12/13; 28 aceites, 56 parciais, 18 pendentes.

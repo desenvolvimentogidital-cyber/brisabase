@@ -7,7 +7,7 @@ import { postgres } from '../db/postgres';
 import { assertExternalProviderAllowed } from '../security/externalProviderPolicy';
 
 type Binding={subject:string;userId:string;email:string;provision?:boolean;privileged?:boolean};
-type Trust={organizationId:string;domain:string;issuer:string;authorizationEndpoint:string;tokenEndpoint:string;userinfoEndpoint:string;jwksUri:string;clientId:string;ip:string;caPem:string;identities:Binding[];version:string};
+type Trust={organizationId:string;domain:string;issuer:string;authorizationEndpoint:string;tokenEndpoint:string;userinfoEndpoint:string;jwksUri:string;clientId:string;ip:string;caPem:string;identities:Binding[];recoveryUserId?:string;version:string};
 function invalid():never{throw new Error('Invalid operator local OIDC trust configuration.');}
 function bounded(value:unknown,max=1000):string{if(typeof value!=='string'||!value||value.length>max)return invalid();return value;}
 function endpoint(value:unknown):URL{
@@ -42,7 +42,9 @@ export function parseLocalOidcTrust(raw:string):Trust{
   return{subject,userId,email,...(row.provision===true?{provision:true}:{}),...(row.privileged===true?{privileged:true}:{})};
  });
  for(const field of ['subject','userId','email'] as const)if(new Set(identities.map(i=>i[field])).size!==identities.length)return invalid();
- const trust={organizationId,domain,issuer:bounded(data.issuer),authorizationEndpoint:urls[0].href,tokenEndpoint:urls[1].href,userinfoEndpoint:urls[2].href,jwksUri:urls[3].href,clientId,ip,caPem,identities};
+ const recoveryUserId=data.recoveryUserId===undefined?undefined:bounded(data.recoveryUserId,64);
+ if(recoveryUserId&&(!/^[A-Za-z0-9_-]+$/.test(recoveryUserId)||identities.some(i=>i.userId===recoveryUserId)))return invalid();
+ const trust={organizationId,domain,...(recoveryUserId?{recoveryUserId}:{}),issuer:bounded(data.issuer),authorizationEndpoint:urls[0].href,tokenEndpoint:urls[1].href,userinfoEndpoint:urls[2].href,jwksUri:urls[3].href,clientId,ip,caPem,identities};
  return{...trust,version:crypto.createHash('sha256').update(JSON.stringify(trust)).digest('hex')};
 }
 export function localOidcTrust():Trust|null{
@@ -118,6 +120,74 @@ export async function localSessionValid(userId:string,organizationId:string|unde
  const identity=trust.identities.find(i=>i.userId===userId);
  if(!identity||await localActor(trust,identity.subject,identity.email)!==userId)return false;
  try{return await localProofMethod(trust,row,userId)===method;}catch{return false;}
+}
+type RecoveryActor={id:string;status:string;role:string;password_hash?:string;mfa_enabled:boolean;mfa_secret_encrypted?:string};
+const RECOVERY_PREFIX='password:local_recovery:';
+export function isLocalRecovery(method:unknown):boolean{return typeof method==='string'&&method.startsWith(RECOVERY_PREFIX);}
+export function localRecoveryMethod(user:RecoveryActor):string|null{
+ const trust=localOidcTrust();
+ if(!trust?.recoveryUserId||user.id!==trust.recoveryUserId||user.status!=='active'||user.role!=='owner'||!user.password_hash||!user.mfa_enabled||!user.mfa_secret_encrypted)return null;
+ return RECOVERY_PREFIX+crypto.createHash('sha256').update(trust.version+':'+user.mfa_secret_encrypted).digest('hex').slice(0,24);
+}
+async function recoveryActor(trust:Trust):Promise<RecoveryActor|null>{
+ if(!trust.recoveryUserId)return null;
+ return (await postgres.query<RecoveryActor>(`SELECT u.id,u.status,u.role,u.password_hash,u.mfa_enabled,u.mfa_secret_encrypted
+ FROM users u JOIN organizations o ON o.owner_id=u.id WHERE o.id=$1 AND u.id=$2`,[trust.organizationId,trust.recoveryUserId]))[0]||null;
+}
+export async function localRecoveryValid(userId:string,method:string):Promise<boolean>{
+ const trust=localOidcTrust();if(!trust?.recoveryUserId||userId!==trust.recoveryUserId)return false;
+ const actor=await recoveryActor(trust);
+ return Boolean(actor&&localRecoveryMethod(actor)===method);
+}
+function validLocalMandatoryShape(trust:Trust|null,org:string,value:any):boolean{
+ return Boolean(trust?.recoveryUserId&&org===trust.organizationId&&value?.enabled===true&&value?.mode==='local_oidc'&&value?.recoveryUserId===trust.recoveryUserId);
+}
+const mandatoryValuePredicate="(value = 'true'::jsonb OR COALESCE(value->'enabled','false'::jsonb) NOT IN ('false'::jsonb,'null'::jsonb,'0'::jsonb,'\"\"'::jsonb))";
+/** A mandatory local organization blocks password sessions for its members
+ * globally, including unscoped routes. Owner recovery is the sole exception.
+ * Denial is fail-closed if a persisted policy no longer matches trust. */
+export async function localMandatorySessionAllowed(userId:string,organizationId:string|undefined,method:string):Promise<boolean>{
+ if(config.externalProviderProfile!=='independent')return true;
+ const rows=await postgres.query<{organization_id:string;value:any}>(`SELECT p.organization_id,p.value FROM enterprise_policies p
+ JOIN organizations o ON o.id=p.organization_id
+ WHERE p.key='enforce_sso' AND ${mandatoryValuePredicate}
+ AND (o.owner_id=$1 OR EXISTS(SELECT 1 FROM organization_members m WHERE m.organization_id=o.id AND m.user_id=$1))`,[userId]);
+ if(!rows.length)return true;
+ const trust=localOidcTrust();
+ if(rows.length!==1||!validLocalMandatoryShape(trust,rows[0].organization_id,rows[0].value))return false;
+ if(isLocalRecovery(method))return localRecoveryValid(userId,method);
+ return isLocalSso(method)&&organizationId===rows[0].organization_id&&await localSessionValid(userId,organizationId,method);
+}
+/** Refuse legacy or malformed mandatory policies at startup. A valid local
+ * policy permits startup during IdP outage so MFA owner recovery stays usable. */
+export async function independentMandatorySsoBlocked():Promise<boolean>{
+ const forced=(await postgres.query<{blocked:boolean}>("SELECT EXISTS(SELECT 1 FROM enterprise_sso_connections WHERE enabled=true AND enforced=true) AS blocked"))[0];
+ if(forced?.blocked!==false)return true;
+ const rows=await postgres.query<{organization_id:string;value:any}>(`SELECT organization_id,value FROM enterprise_policies WHERE key='enforce_sso' AND ${mandatoryValuePredicate}`);
+ if(!rows.length)return false;
+ const trust=localOidcTrust();
+ if(rows.length!==1||!validLocalMandatoryShape(trust,rows[0].organization_id,rows[0].value)||!trust)return true;
+ const actor=await recoveryActor(trust);
+ return !actor||!localRecoveryMethod(actor);
+}
+/** Activation and deactivation require a real password+MFA recovery session.
+ * Activation additionally requires a current privileged SSO session, and every
+ * existing non-owner member to have a live operator-approved identity. */
+export async function prepareLocalMandatoryPolicy(trust:Trust,ctx:{organizationId:string;userId:string;role:string;sessionId?:string},enabled:boolean):Promise<any>{
+ if(!trust.recoveryUserId||ctx.organizationId!==trust.organizationId||ctx.userId!==trust.recoveryUserId||ctx.role!=='owner'||!ctx.sessionId)throw new Error('Local mandatory SSO requires the designated recovery owner session.');
+ const session=(await postgres.query<{auth_method:string}>(`SELECT auth_method FROM admin_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>now()`,[ctx.sessionId,ctx.userId]))[0];
+ if(!session||!isLocalRecovery(session.auth_method)||!await localRecoveryValid(ctx.userId,session.auth_method))throw new Error('Local mandatory SSO requires password and MFA recovery proof.');
+ if(!enabled)return false;
+ const members=await postgres.query<{id:string}>(`SELECT user_id AS id FROM organization_members WHERE organization_id=$1 AND user_id<>$2`,[ctx.organizationId,ctx.userId]);
+ for(const member of members){
+  const identity=trust.identities.find(i=>i.userId===member.id);
+  if(!identity||await localActor(trust,identity.subject,identity.email)!==member.id)throw new Error('Every non-owner member must have an approved local SSO identity before enforcement.');
+ }
+ const candidates=await postgres.query<{user_id:string;auth_method:string}>(`SELECT user_id,auth_method FROM admin_sessions WHERE organization_id=$1 AND revoked_at IS NULL AND expires_at>now() AND last_seen_at>now()-interval '15 minutes' AND auth_method LIKE 'sso:local_oidc:%:mfa' LIMIT 100`,[ctx.organizationId]);
+ let ready=false;
+ for(const candidate of candidates){if(await localSessionValid(candidate.user_id,ctx.organizationId,candidate.auth_method)){ready=true;break;}}
+ if(!ready)throw new Error('A recent valid privileged local SSO session is required before enforcement.');
+ return{enabled:true,mode:'local_oidc',recoveryUserId:trust.recoveryUserId};
 }
 /** No DNS lookup, no redirect, no proxy, fixed operator IP, verified TLS name
  * and CA. Only exact discovery/token/userinfo/JWKS URLs are callable. */

@@ -10,7 +10,7 @@ import { matchesOAuthState } from '../auth/cryptoUtils';
 export const enterpriseManagementRouter=Router();
 export const scimRouter=Router();
 
-function ctx(req:any):EnterpriseContext{if(!req.organizationId||!req.user?.id||!req.user?.role)throw new Error('Organization and administrative user scope are required.');return{organizationId:req.organizationId,userId:req.user.id,role:req.user.role,ip:req.ip,userAgent:req.headers['user-agent']};}
+function ctx(req:any):EnterpriseContext{if(!req.organizationId||!req.user?.id||!req.user?.role)throw new Error('Organization and administrative user scope are required.');return{organizationId:req.organizationId,userId:req.user.id,role:req.user.role,ip:req.ip,userAgent:req.headers['user-agent'],sessionId:req.adminSessionId};}
 function fail(res:any,error:any,code='ENTERPRISE_ERROR'){const m=String(error?.message||'Enterprise operation failed.');const status=/not found/i.test(m)?404:/requires owner|permission|denied/i.test(m)?403:/invalid|required|must|verified|disabled|expired|match|HTTPS|private|reserved|unsupported|future/i.test(m)?400:500;return res.status(status).json({error:{code,message:status===500&&process.env.NODE_ENV==='production'?'Enterprise operation failed.':m}});}
 
 enterpriseManagementRouter.get('/api/enterprise/domains',async(req,res)=>{try{res.json(await enterpriseEngine.listDomains(ctx(req)));}catch(e){fail(res,e);}});

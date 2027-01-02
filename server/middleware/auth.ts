@@ -9,7 +9,7 @@ import { realAuthRepository } from '../auth/realAuthRepository';
 import { adminAuthRepository, AdminUser, AdminSession } from '../auth/adminAuthRepository';
 import { enterpriseEngine, cidrContains } from '../enterprise/enterpriseEngine';
 import { localBillingEngine } from '../billing/localBillingEngine';
-import { isLocalSso,isPrivilegedLocalSso } from '../enterprise/localOidc';
+import { isLocalSso,isPrivilegedLocalSso,isLocalRecovery,localOidcTrust } from '../enterprise/localOidc';
 
 export const CONTROL_PLANE_PROJECT = '__brisabase_control_plane__';
 export const CONTROL_PLANE_ENVIRONMENT = '__global__';
@@ -271,7 +271,7 @@ export async function controlPlaneAuthorizationMiddleware(req: AuthenticatedRequ
           return;
         }
       }
-      if (enterprisePolicy.enforceSso && req.authKind === 'admin' && !String(req.adminSession?.auth_method || '').startsWith('sso:')) {
+      if (enterprisePolicy.enforceSso && req.authKind === 'admin' && !String(req.adminSession?.auth_method || '').startsWith('sso:') && !(isLocalRecovery(req.adminSession?.auth_method)&&localOidcTrust()?.organizationId===organizationId)) {
         deny(res, 403, 'SSO_REQUIRED', 'This organization requires Enterprise SSO.');
         return;
       }

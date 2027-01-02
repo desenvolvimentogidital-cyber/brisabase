@@ -12,7 +12,7 @@ import { config } from '../config';
 import { emailService } from '../auth/emailService';
 import { controlRepository } from '../db/controlRepository';
 import { enterpriseEngine } from '../enterprise/enterpriseEngine';
-import { isLocalSso,isPrivilegedLocalSso,localSessionValid } from '../enterprise/localOidc';
+import { isLocalSso,isPrivilegedLocalSso,localSessionValid,localRecoveryMethod,isLocalRecovery } from '../enterprise/localOidc';
 import { CONTROL_PLANE_ENVIRONMENT, CONTROL_PLANE_PROJECT } from '../middleware/auth';
 
 export const adminAuthRouter = Router();
@@ -87,7 +87,7 @@ async function activeMfaAdmin(req:Request):Promise<AdminUser|null>{
   if(!token)return null;
   const payload=verifyControlPlaneJwt(token);
   const [session,user]=await Promise.all([adminAuthRepository.findSession(payload.session_id),adminAuthRepository.findUserById(payload.sub)]);
-  if(!session||session.user_id!==payload.sub||!user||user.status!=='active'||isLocalSso(session.auth_method))return null;
+  if(!session||session.user_id!==payload.sub||!user||user.status!=='active'||isLocalSso(session.auth_method)||isLocalRecovery(session.auth_method))return null;
   return user;
 }
 
@@ -153,10 +153,12 @@ adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('admin
       if(!verified)return send(res,401,'INVALID_MFA_CODE','Invalid MFA or recovery code.');
     }
     // Session creation rechecks the exact password/MFA state under the user row lock.
-    const session = await issue(user,req,'password',undefined,user);
+    const recovery=user.mfa_enabled?localRecoveryMethod(user):null;
+    const session = recovery?await issue(user,req,recovery,undefined,user):await issue(user,req,'password',undefined,user);
     setRefreshCookie(res, session.refresh_token);
     res.json(session);
   } catch (error: any) {
+    if(error?.code==='LOCAL_SSO_REQUIRED')return send(res,403,'SSO_REQUIRED','This organization requires Enterprise SSO.');
     if(error?.code==='AUTH_STATE_CHANGED')return send(res,409,'AUTH_STATE_CHANGED','Authentication settings changed. Please sign in again.');
     send(res, 500, 'ADMIN_AUTH_ERROR', error?.message || 'Unable to sign in.');
   }
