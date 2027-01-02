@@ -106,6 +106,8 @@ export class RealtimeWebSocketServer {
       const context=await RealtimePermissionEngine.validateTokenOrKeyAsync(credential.token,credential.apiKey,c.projectId,c.environmentId);
       if(!realtimeEngine.connectionManager.getConnection(c.id)||c.socket.readyState!==WebSocket.OPEN)return;
       if(!RealtimePermissionEngine.canConnect(context).allowed||context.organizationId!==c.organizationId||context.projectId!==c.projectId||context.environmentId!==c.environmentId||context.userId!==c.userId||context.sessionId!==c.sessionId||context.role!==c.role||context.apiKeyType!==c.apiKeyType)throw Error('credential revoked');
+      if([...c.channels].some(channel=>!RealtimePermissionEngine.canJoinPrivate(channel,context)))throw Error('channel grant revoked');
+      c.claims=context.claims;
       const expiry=credential.token?verifyJwt(credential.token.replace(/^Bearer /,'')).exp*1000:Infinity;
       c.authorizedUntil=Math.min(Date.now()+10000,expiry);
       await sharedPresence.renew(c);
@@ -331,7 +333,7 @@ export class RealtimeWebSocketServer {
   private async broadcast(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     if (!connection.channels.has(channel)) return this.sendError(connection.socket, 'NOT_JOINED', 'Join a channel before broadcasting.');
-    const permission = RealtimePermissionEngine.canBroadcast(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, apiKeyType: connection.apiKeyType, role: connection.role }), channel);
+    const permission = RealtimePermissionEngine.canBroadcast(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, claims: connection.claims, apiKeyType: connection.apiKeyType, role: connection.role }), channel);
     if (!permission.allowed) return this.sendError(connection.socket, 'FORBIDDEN', permission.reason || 'Broadcast is not permitted.');
     const rate = await realtimeEngine.rateLimiter.checkBroadcastDistributed(connection.projectId, connection.environmentId);
     if (!rate.allowed) return this.sendError(connection.socket, 'BROADCAST_RATE_LIMITED', 'Broadcast rate limit exceeded.');
@@ -352,7 +354,7 @@ export class RealtimeWebSocketServer {
   private async presence(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     if (!connection.channels.has(channel)) return this.sendError(connection.socket, 'NOT_JOINED', 'Join a channel before using presence.');
-    const permission = RealtimePermissionEngine.canPresence(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, apiKeyType: connection.apiKeyType, role: connection.role }), channel);
+    const permission = RealtimePermissionEngine.canPresence(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, claims: connection.claims, apiKeyType: connection.apiKeyType, role: connection.role }), channel);
     if (!permission.allowed) return this.sendError(connection.socket, 'FORBIDDEN', permission.reason || 'Presence is not permitted.');
     if (!['track', 'untrack', 'sync'].includes(message.event || 'sync')) return this.sendError(connection.socket, 'INVALID_PRESENCE_EVENT', 'Unsupported presence event.');
     if (message.event === 'track') {

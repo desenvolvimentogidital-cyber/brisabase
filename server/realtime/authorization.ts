@@ -164,7 +164,12 @@ export class RealtimePermissionEngine {
         if (!user || user.status !== 'active' || user.project_id !== payload.project_id || user.environment_id !== payload.environment_id) throw new Error('JWT user is inactive or out of scope.');
         if (!session || session.user_id !== payload.sub || session.project_id !== payload.project_id || session.environment_id !== payload.environment_id || !project) throw new Error('JWT session is invalid or revoked.');
         await realAuthRepository.touchSession(session.id);
-        return { valid: true, organizationId: project.organization_id, projectId: payload.project_id, environmentId: payload.environment_id, userId: payload.sub, sessionId: payload.session_id, role: payload.role === 'admin' ? 'admin' : 'authenticated', claims: Object.fromEntries(Object.entries(payload).filter(([key]) => !['sub', 'role', 'project_id', 'environment_id', 'session_id', 'iat', 'exp', 'iss', 'aud'].includes(key))) };
+        const claims = Object.fromEntries(Object.entries(payload).filter(([key]) => !['sub', 'role', 'project_id', 'environment_id', 'session_id', 'iat', 'exp', 'iss', 'aud'].includes(key)));
+        // A custom channel grant must be both signed and still present on the
+        // scoped user. Never derive it from user_metadata or a client frame.
+        const current = user.custom_claims?.realtime_private_channels;
+        if (JSON.stringify(claims.realtime_private_channels) !== JSON.stringify(current)) delete claims.realtime_private_channels;
+        return { valid: true, organizationId: project.organization_id, projectId: payload.project_id, environmentId: payload.environment_id, userId: payload.sub, sessionId: payload.session_id, role: payload.role === 'admin' ? 'admin' : 'authenticated', claims };
       } catch {
         return this.invalid('Invalid, expired, or revoked JWT.');
       }
@@ -250,11 +255,22 @@ export class RealtimePermissionEngine {
 
   // Reserved private names are case-insensitive in the channel manager.
   // User channels are self-only; service channels require a service key.
-  public static canJoinPrivate(channel:string,context:{userId?:string;apiKeyType?:string}):boolean{
+  public static canJoinPrivate(channel:string,context:{userId?:string;apiKeyType?:string;claims?:Record<string,unknown>}):boolean{
+    if(!this.isValidChannel(channel))return false;
     const name=channel.toLowerCase();
     if(!name.startsWith('private:'))return true;
     if(name==='private:service'||name.startsWith('private:service:'))return context.apiKeyType==='service';
-    return !!context.userId&&!context.apiKeyType&&name==='private:user:'+context.userId.toLowerCase();
+    if(!context.userId||context.apiKeyType)return false;
+    if(name==='private:user:'+context.userId.toLowerCase())return true;
+    // Opt-in, exact-name ACL: administrators assign up to 32 custom channel
+    // grants through the existing scoped user authorization endpoint.
+    // Unknown namespaces, wildcard grants and malformed lists fail closed.
+    const prefix='private:custom:';
+    if(!name.startsWith(prefix)||name.length===prefix.length)return false;
+    const grants=context.claims?.realtime_private_channels;
+    if(!Array.isArray(grants)||grants.length>32)return false;
+    if(!grants.every(g=>typeof g==='string'&&this.isValidChannel(g)&&g.toLowerCase().startsWith(prefix)&&g.length>prefix.length))return false;
+    return grants.some(g=>g.toLowerCase()===name);
   }
 
   public static isValidChannel(channel: string): boolean {

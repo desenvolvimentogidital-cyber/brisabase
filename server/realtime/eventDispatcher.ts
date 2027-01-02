@@ -38,7 +38,7 @@ export class RealtimeEventDispatcher {
     return dispatched;
   }
   public buildMessage(event:RealtimeCdcEvent,subscription:RealtimeSubscription,connection:RealtimeConnection):RealtimeServerMessage|null{
-    if(subscription.organizationId!==event.organizationId||subscription.projectId!==event.projectId||subscription.environmentId!==event.environmentId||!connection.channels.has(subscription.channel)||!EventFilterEngine.matches(subscription,event))return null;
+    if(subscription.organizationId!==event.organizationId||subscription.projectId!==event.projectId||subscription.environmentId!==event.environmentId||!connection.channels.has(subscription.channel)||!RealtimePermissionEngine.canJoinPrivate(subscription.channel,connection)||!EventFilterEngine.matches(subscription,event))return null;
       // Authorization check (re-verify at dispatch time)
       const auth = RealtimePermissionEngine.canReceive(subscription.authorization || {
         organizationId: subscription.organizationId,

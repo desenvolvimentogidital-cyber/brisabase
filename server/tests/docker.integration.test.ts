@@ -937,7 +937,8 @@ async function run(): Promise<void> {
   },controlHeaders,201);
   await expectStatus(await request(claimObjectUrl,{method:'POST',headers:{...serviceHeaders,'content-type':'text/plain'},body:'claim protected fixture'}),201,'create private claims object');
   const authorizationPath='/api/projects/'+projectId+'/environments/'+environmentId+'/auth/users/'+userA.id+'/authorization';
-  const setReader=(enabled:boolean)=>jsonRequest(authorizationPath,'PATCH',{role:'user',claims:enabled?{e02_reader:true}:{}},controlHeaders);
+  const privateChannel='private:custom:e02-'+runId;
+  const setReader=(enabled:boolean)=>jsonRequest(authorizationPath,'PATCH',{role:'user',claims:enabled?{e02_reader:true,realtime_private_channels:[privateChannel]}:{}},controlHeaders);
   const claimSlug='claim-'+runId.replace(/_/g,'-');
   const claimFunction=await jsonRequest('/api/functions','POST',{name:'E02 claims '+runId,slug:claimSlug,access:'authenticated',executionMode:'user',
     code:'export default async (req,ctx)=>{const rows=await ctx.database.from('+JSON.stringify(table)+').eq("id","bob-row").select("id");const st=ctx.storage.from('+JSON.stringify(bucket)+');let downloaded=null,signed=false,wrote=false;try{downloaded=(await st.download("claims-proof.txt")).base64}catch{}try{signed=Boolean((await st.createSignedUrl("claims-proof.txt",30)).signedUrl)}catch{}try{await st.upload("claims-proof.txt","must not overwrite");wrote=true}catch{}return {status:200,body:{visible:rows.some(r=>r.id==="bob-row"),downloaded,signed,wrote}};}'
@@ -973,8 +974,36 @@ async function run(): Promise<void> {
       return ws;
     }catch(error){ws.close();throw error;}
   };
-  let claimSocket:WebSocket|undefined;
+  async function privateSocket(token:string){
+    const ws=new WebSocket(apiUrl.replace(/^http/,'ws')+'/realtime/v1/websocket');
+    try{
+      await new Promise<void>((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject);});
+      const ready=waitForSocketMessage(ws,m=>m.type==='connected'&&m.payload?.connectionId);
+      ws.send(JSON.stringify({type:'connect',token,projectId,environmentId}));
+      await ready;
+      return ws;
+    }catch(error){ws.terminate();throw error;}
+  }
+  const privateRequest=(ws:WebSocket,frame:Record<string,unknown>,expected:string)=>{
+    const response=waitForSocketMessage(ws,m=>m.type===expected||m.type==='error');
+    ws.send(JSON.stringify(frame));return response;
+  };
+  async function deniedPrivate(token:string){
+    const ws=await privateSocket(token);
+    try{
+      const join=await privateRequest(ws,{type:'join',channel:privateChannel},'joined');
+      assert.equal(join.error?.code,'FORBIDDEN');
+      const subscribe=await privateRequest(ws,{type:'subscribe',channel:privateChannel,schema:'public',table,event:'UPDATE'},'subscribed');
+      assert.equal(subscribe.error?.code,'FORBIDDEN');
+      const broadcast=await privateRequest(ws,{type:'broadcast',channel:privateChannel,event:'proof',payload:{}},'broadcast');
+      assert.equal(broadcast.error?.code,'NOT_JOINED');
+      const presence=await privateRequest(ws,{type:'presence',channel:privateChannel,event:'sync'},'presence_state');
+      assert.equal(presence.error?.code,'NOT_JOINED');
+    }finally{ws.terminate();}
+  }
+  let claimSocket:WebSocket|undefined,privatePeer:WebSocket|undefined;
   try{
+    await deniedPrivate(accessA);
     await checkReader(accessA,false,true);
     await checkFunction(accessA,false,true);
     await setReader(true);
@@ -986,6 +1015,22 @@ async function run(): Promise<void> {
     await checkReader(refreshed.access_token,true);
     await checkFunction(refreshed.access_token,true);
     claimSocket=await realtimeReader(refreshed.access_token);
+    privatePeer=await privateSocket(refreshed.access_token);
+    await deniedPrivate(accessB);
+    for(const ws of [claimSocket,privatePeer]){
+      assert.equal((await privateRequest(ws,{type:'join',channel:privateChannel},'joined')).type,'joined');
+      assert.equal((await privateRequest(ws,{type:'join',channel:privateChannel+'-other'},'joined')).error?.code,'FORBIDDEN');
+      assert.equal((await privateRequest(ws,{type:'join',channel:'private:service'},'joined')).error?.code,'FORBIDDEN');
+    }
+    assert.equal((await privateRequest(claimSocket,{type:'subscribe',channel:privateChannel,schema:'public',table,event:'UPDATE'},'subscribed')).type,'subscribed');
+    const privateDelivery=waitForSocketMessage(privatePeer,m=>m.type==='broadcast'&&m.channel===privateChannel&&m.event==='private-proof');
+    claimSocket.send(JSON.stringify({type:'broadcast',channel:privateChannel,event:'private-proof',payload:{proof:true}}));
+    assert.deepEqual((await privateDelivery).payload,{proof:true});
+    const tracked=await privateRequest(claimSocket,{type:'presence',channel:privateChannel,event:'track',state:{proof:true}},'presence_state');
+    assert.equal(tracked.type,'presence_state');
+    assert.ok(tracked.state.some((entry:any)=>entry.metadata?.proof===true));
+    const synced=await privateRequest(privatePeer,{type:'presence',channel:privateChannel,event:'sync'},'presence_state');
+    assert.ok(synced.state.some((entry:any)=>entry.metadata?.proof===true));
     const claimEvent=waitForSocketMessage(claimSocket,m=>m.type==='event'&&m.table===table&&m.payload?.new?.id==='bob-row'&&m.payload?.new?.message==='private bob claim proof');
     await jsonRequest('/rest/v1/'+table+'/bob-row','PATCH',{message:'private bob claim proof'},serviceHeaders);
     await claimEvent;
@@ -993,8 +1038,13 @@ async function run(): Promise<void> {
       const timer=setTimeout(()=>reject(new Error('Realtime credential was not revoked')),20000);
       claimSocket!.once('close',code=>{clearTimeout(timer);resolve(code);});
     });
+    const revokedPeer=new Promise<number>((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('Private channel peer credential was not revoked')),20000);
+      privatePeer!.once('close',code=>{clearTimeout(timer);resolve(code);});
+    });
     await setReader(false);
-    assert.equal(await revokedSocket,1008,'Realtime session must close after claim removal');
+    const closed=await Promise.all([revokedSocket,revokedPeer]);
+    assert.deepEqual(closed,[1008,1008],'Both active sockets must close after claim removal');
     console.log('E02 Custom Claims: real Realtime row grant and active socket revocation: PASS');
     await expectStatus(await invokeClaim(refreshed.access_token),401,'claim removal revokes Function credential');
     await expectStatus(await request(claimObjectUrl,{headers:{authorization:'Bearer '+refreshed.access_token}}),401,'claim removal revokes storage token');
@@ -1003,12 +1053,14 @@ async function run(): Promise<void> {
     const denied=await login(userAEmail,password);
     accessA=denied.session.access_token;
     sdkA=new BrisaBaseClient({url:apiUrl,projectId,environmentId,accessToken:accessA});
+    await deniedPrivate(accessA);
     await checkReader(accessA,false,true);
     await checkFunction(accessA,false,true);
+    console.log('E02-RT 05-06 exact private channel ACL: grant, other user/name denial, subscribe, broadcast, presence, active revocation and fresh-login denial: PASS');
     console.log('E02-S Custom Claims: user Function database and Storage RPC read/signed grant, forged headers, write denial and revoked token: PASS');
     console.log('E02 Custom Claims: REST, GraphQL and private Storage honor signed grants, refresh, forged header denial and revocation: PASS');
   }finally{
-    claimSocket?.close();
+    claimSocket?.close();privatePeer?.close();
     await expectStatus(await request('/api/functions/'+claimFunction.id,{method:'DELETE',headers:controlHeaders}),204,'remove claims Function fixture');
     await jsonRequest('/rest/v1/'+table+'/bob-row','PATCH',{message:'private bob row'},serviceHeaders);
     await setReader(false);
