@@ -251,6 +251,18 @@ sleep 61
 "${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "UPDATE storage_multipart_uploads SET created_at=now()-interval '2 days' WHERE path LIKE 'old%/pending'; UPDATE storage_objects SET updated_at=now()-interval '2 days' WHERE path IN ('old_%/expire.txt','old_X/keep.txt')"
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
+# Prove the existing lifecycle timer, not merely its manual HTTP operation.
+# Prepare exact disposable fixtures, age them, then recreate the restricted
+# runtime with the short interval allowed exclusively by the QA overlay.
+assert_disposable_project "$PRODUCTION_PROJECT"
+BRISABASE_STORAGE_SCHEDULER_STAGE=prepare BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts
+"${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "UPDATE storage_multipart_uploads SET created_at=now()-interval '2 days' WHERE path IN ('old_%/scheduled-pending','old_X/scheduled-pending') AND status='pending'; UPDATE storage_objects SET updated_at=now()-interval '2 days' WHERE path IN ('old_%/scheduled-expire.txt','old_X/scheduled-keep.txt') AND deleted_at IS NULL"
+BRISABASE_STORAGE_LIFECYCLE_TEST_INTERVAL_SECONDS=5 "${PRODUCTION_COMPOSE[@]}" up --detach --no-deps --force-recreate brisabase
+if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'runtime com scheduler descartável'; then exit 1; fi
+BRISABASE_STORAGE_SCHEDULER_STAGE=verify BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts
+# Restore the default hourly timer before the Redis outage qualification.
+"${PRODUCTION_COMPOSE[@]}" up --detach --no-deps --force-recreate brisabase
+if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'runtime com scheduler padrão'; then exit 1; fi
 # Replay path uses PostgreSQL and its own bounded recovery budget. Simulate
 # loss of Redis after the runtime is ready, then restore the disposable service.
 "${PRODUCTION_COMPOSE[@]}" stop redis

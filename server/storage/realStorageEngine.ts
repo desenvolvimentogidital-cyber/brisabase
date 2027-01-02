@@ -77,15 +77,16 @@ function normalizeLifecycleRules(input?: StorageLifecycleRule[]): StorageLifecyc
   if (!Array.isArray(input) || input.length > 20) throw new Error('A bucket may define at most 20 lifecycle rules.');
   const ids = new Set<string>();
   return input.map((rule, index) => {
+    if(!rule||typeof rule!=='object'||(rule.enabled!==undefined&&typeof rule.enabled!=='boolean')||(rule.prefix!==undefined&&typeof rule.prefix!=='string'))throw new Error('Invalid lifecycle rule.');
     const ruleId = String(rule.id || `rule-${index + 1}`).trim();
     if (!/^[A-Za-z0-9._-]{1,80}$/.test(ruleId) || ids.has(ruleId)) throw new Error('Lifecycle rule IDs must be unique and safe.');
     ids.add(ruleId);
     const prefix = rule.prefix ? StoragePathUtils.normalizePrefix(rule.prefix) : '';
     if (rule.prefix && prefix === null) throw new Error('Lifecycle rule prefix is invalid.');
-    const expireAfterDays = rule.expireAfterDays === undefined ? undefined : Math.floor(Number(rule.expireAfterDays));
-    const abortIncompleteMultipartAfterDays = rule.abortIncompleteMultipartAfterDays === undefined ? undefined : Math.floor(Number(rule.abortIncompleteMultipartAfterDays));
-    if (expireAfterDays !== undefined && (expireAfterDays < 1 || expireAfterDays > 36500)) throw new Error('Lifecycle expiration must be between 1 and 36500 days.');
-    if (abortIncompleteMultipartAfterDays !== undefined && (abortIncompleteMultipartAfterDays < 1 || abortIncompleteMultipartAfterDays > 365)) throw new Error('Multipart lifecycle expiration must be between 1 and 365 days.');
+    const expireAfterDays = rule.expireAfterDays;
+    const abortIncompleteMultipartAfterDays = rule.abortIncompleteMultipartAfterDays;
+    if (expireAfterDays !== undefined && (!Number.isSafeInteger(expireAfterDays) || expireAfterDays < 1 || expireAfterDays > 36500)) throw new Error('Lifecycle expiration must be between 1 and 36500 days.');
+    if (abortIncompleteMultipartAfterDays !== undefined && (!Number.isSafeInteger(abortIncompleteMultipartAfterDays) || abortIncompleteMultipartAfterDays < 1 || abortIncompleteMultipartAfterDays > 365)) throw new Error('Multipart lifecycle expiration must be between 1 and 365 days.');
     if (expireAfterDays === undefined && abortIncompleteMultipartAfterDays === undefined) throw new Error('Lifecycle rule must define an action.');
     return { id: ruleId, enabled: Boolean(rule.enabled), prefix: prefix || undefined, expireAfterDays, abortIncompleteMultipartAfterDays };
   });
@@ -337,7 +338,20 @@ export class RealStorageEngine {
   public async moveObject(ctx:StorageOpContext,bucketName:string,from:string,to:string,expected?:{id:string;version:number},authorize?:(source:StorageObjectDef,destination:string)=>void):Promise<StorageObjectDef>{return this.transferObject(ctx,bucketName,from,to,true,expected,authorize);}
   private lifecycleTimer:NodeJS.Timeout|null=null;
   private reconciliationCursor='';
-  public startLifecycleScheduler():void{if(this.lifecycleTimer)return;this.lifecycleTimer=setInterval(()=>void this.sweepLifecycle().catch(()=>undefined),60*60*1000);this.lifecycleTimer.unref?.();}
+  private lifecycleRunning=false;
+  public startLifecycleScheduler():void{
+    if(this.lifecycleTimer)return;
+    // Production remains hourly. A shorter interval is only available in
+    // the already explicitly disposable release qualification environment.
+    const seconds=Number(process.env.BRISABASE_STORAGE_LIFECYCLE_TEST_INTERVAL_SECONDS??3600);
+    if(!Number.isSafeInteger(seconds)||seconds<5||seconds>3600||(seconds!==3600&&process.env.BRISABASE_DISPOSABLE_RECOVERY_FIXTURE!=='true'))throw new Error('Invalid lifecycle scheduler interval.');
+    this.lifecycleTimer=setInterval(()=>{
+      if(this.lifecycleRunning)return;
+      this.lifecycleRunning=true;
+      void this.sweepLifecycle().catch(()=>{console.warn('Storage lifecycle sweep failed; retry on next interval.');}).finally(()=>{this.lifecycleRunning=false;});
+    },seconds*1000);
+    this.lifecycleTimer.unref?.();
+  }
   public stopLifecycleScheduler():void{if(this.lifecycleTimer)clearInterval(this.lifecycleTimer);this.lifecycleTimer=null;}
   public async sweepLifecycle():Promise<{buckets:number;expiredObjects:number;abortedMultipart:number}>{
     const expired=await postgres.query<any>("SELECT m.id,m.project_id,m.environment_id,p.organization_id FROM storage_multipart_uploads m JOIN projects p ON p.id=m.project_id WHERE m.status='pending' AND m.expires_at<=now() ORDER BY m.expires_at LIMIT 100");
@@ -536,28 +550,34 @@ export class RealStorageEngine {
   }
   public async applyLifecycle(ctx:StorageOpContext,bucketName:string):Promise<{expiredObjects:number;abortedMultipart:number}>{
     if(!['owner','admin','developer','service'].includes(ctx.role)||ctx.apiKeyType)throw new Error('Lifecycle management is not allowed.');
-    const bucketDef=await this.getBucket(ctx,bucketName);if(!bucketDef)throw new Error('Bucket not found.');
-    let expiredObjects=0,abortedMultipart=0;
-    const service={...ctx,role:'service',bypassRls:true};
-    for(const rule of bucketDef.lifecycleRules||[]){
-      if(!rule.enabled)continue;
-      const prefix=rule.prefix?StoragePathUtils.normalizePrefix(rule.prefix):'';
-      if(prefix===null)throw new Error('Invalid lifecycle prefix.');
-      if(rule.expireAfterDays&&rule.expireAfterDays>0){
-        expiredObjects+=await postgres.transaction(async client=>{
-          await this.lockOrganization(client,ctx);
-          return (await client.query("UPDATE storage_objects SET deleted_at=now(),deleted_by='lifecycle' WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2 AND updated_at<now()-($3||' days')::interval RETURNING id",[bucketDef.id,prefix,String(rule.expireAfterDays)])).rowCount||0;
-        });
+    requireBucketAccess(ctx,bucketName);
+    const result=await postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      // The current policy and object mutations share the bucket/organization
+      // lock: an edited or removed rule cannot be used from a stale snapshot.
+      const row=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
+      if(!row)throw new Error('Bucket not found.');
+      const rules=normalizeLifecycleRules(row.lifecycle_rules),aborted=new Set<string>();
+      let expiredObjects=0;
+      for(const rule of rules){
+        if(!rule.enabled)continue;
+        const prefix=rule.prefix||'';
+        if(rule.expireAfterDays){
+          expiredObjects+=(await client.query("UPDATE storage_objects SET deleted_at=now(),deleted_by='lifecycle' WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2 AND updated_at<now()-($3||' days')::interval RETURNING id",[row.id,prefix,String(rule.expireAfterDays)])).rowCount||0;
+        }
+        if(rule.abortIncompleteMultipartAfterDays){
+          const uploads=await client.query<{id:string}>("UPDATE storage_multipart_uploads SET status='aborted',updated_at=now() WHERE bucket_id=$1 AND status='pending' AND left(path,length($2))=$2 AND created_at<now()-($3||' days')::interval RETURNING id",[row.id,prefix,String(rule.abortIncompleteMultipartAfterDays)]);
+          for(const upload of uploads.rows)aborted.add(upload.id);
+        }
       }
-      if(rule.abortIncompleteMultipartAfterDays&&rule.abortIncompleteMultipartAfterDays>0){
-        const uploads=await postgres.query<any>("SELECT id FROM storage_multipart_uploads WHERE bucket_id=$1 AND status='pending' AND left(path,length($2))=$2 AND created_at<now()-($3||' days')::interval",[bucketDef.id,prefix,String(rule.abortIncompleteMultipartAfterDays)]);
-        for(const upload of uploads)if(await this.abortMultipart(service,upload.id))abortedMultipart++;
-      }
-    }
-    // Absolute expiry is enforced independently of configured lifecycle rules.
-    const expired=await postgres.query<any>("SELECT id FROM storage_multipart_uploads WHERE bucket_id=$1 AND status='pending' AND expires_at<=now()",[bucketDef.id]);
-    for(const upload of expired)if(await this.abortMultipart(service,upload.id))abortedMultipart++;
-    return {expiredObjects,abortedMultipart};
+      const expired=await client.query<{id:string}>("UPDATE storage_multipart_uploads SET status='aborted',updated_at=now() WHERE bucket_id=$1 AND status='pending' AND expires_at<=now() RETURNING id",[row.id]);
+      for(const upload of expired.rows)aborted.add(upload.id);
+      return {expiredObjects,aborted:[...aborted]};
+    });
+    // Commit terminal state before deleting physical parts. Failed cleanup is
+    // retried by the existing durable sweep; never delete a pending part.
+    for(const uploadId of result.aborted)await this.cleanupMultipart(uploadId).catch(()=>undefined);
+    return {expiredObjects:result.expiredObjects,abortedMultipart:result.aborted.length};
   }
   public corsHeaders(bucketDef:StorageBucketDef,origin:string,method:string,requestedHeaders:string[]=[]):Record<string,string>{
     // Public object delivery is GET/HEAD only. CORS is not an authentication grant.

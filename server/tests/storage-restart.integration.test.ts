@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readRestartFixture} from './restartFixture';
+import {readRestartFixture,writeRestartFixture} from './restartFixture';
 import {createClient,BrisaBaseError} from '../../developer/sdk/client';
 
 async function main(){
@@ -8,6 +8,39 @@ async function main(){
   assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
   const fixture=await readRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!);
   const sdk=createClient({url:base,projectId:fixture.projectId,environmentId:fixture.environmentId,apiKey:fixture.apiKey});
+  const stage=process.env.BRISABASE_STORAGE_SCHEDULER_STAGE;
+  if(stage==='prepare'){
+    // Only disposable data, following the bucket's existing literal-prefix
+    // policy. Keep both matching and nonmatching aged controls.
+    await sdk.storage.upload(fixture.bucket,'old_%/scheduled-expire.txt','scheduled expiration','text/plain');
+    await sdk.storage.upload(fixture.bucket,'old_X/scheduled-keep.txt','scheduled preservation','text/plain');
+    const matching=await sdk.storage.initiateMultipart(fixture.bucket,'old_%/scheduled-pending');
+    const nonmatching=await sdk.storage.initiateMultipart(fixture.bucket,'old_X/scheduled-pending');
+    await sdk.storage.uploadPart(matching.id,1,Buffer.from('expired staging'));
+    await sdk.storage.uploadPart(nonmatching.id,1,Buffer.from('preserved staging'));
+    await writeRestartFixture(process.env.BRISABASE_STORAGE_RESTART_FIXTURE!,{...fixture,oldSession:matching.id,otherSession:nonmatching.id});
+    console.log('Storage scheduler disposable fixtures prepared.');
+    return;
+  }
+  if(stage==='verify'){
+    let expired=false;
+    for(let attempt=0;attempt<15;attempt++){
+      const status=await sdk.storage.multipartStatus(fixture.oldSession);
+      const object=await fetch(base+'/storage/v1/object/'+encodeURIComponent(fixture.bucket)+'/old_%25/scheduled-expire.txt',{headers:{apikey:fixture.apiKey}});
+      await object.text();
+      assert.ok([200,404].includes(object.status),'Unexpected scheduler read status: '+object.status);
+      if(status.status==='aborted'&&object.status===404){expired=true;break;}
+      await new Promise(resolve=>setTimeout(resolve,5000));
+    }
+    assert.ok(expired,'The real runtime scheduler did not apply the aged policy.');
+    assert.equal((await sdk.storage.multipartStatus(fixture.otherSession)).status,'pending');
+    assert.equal(await (await sdk.storage.download(fixture.bucket,'old_X/scheduled-keep.txt')).text(),'scheduled preservation');
+    assert.equal(await (await sdk.storage.download(fixture.bucket,'old_X/keep.txt')).text(),'keep');
+    await sdk.storage.abortMultipart(fixture.otherSession);
+    console.log('E02-ST-C real lifecycle scheduler: automatic expiration, multipart abort, literal prefix and aged nonmatching data preserved across runtime recreation: PASS');
+    return;
+  }
+  assert.equal(stage,undefined,'Invalid scheduler qualification stage.');
   const status=await sdk.storage.multipartStatus(fixture.uploadId);
   assert.deepEqual(status.parts.map(p=>p.partNumber),[1,2]);assert.equal(status.uploadedBytes,56*1024*1024);
   const chunk=Buffer.alloc(28*1024*1024,71);

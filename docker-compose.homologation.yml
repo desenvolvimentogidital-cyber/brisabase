@@ -19,6 +19,7 @@ services:
     environment:
       # Only the disposable homologation overlay permits synthetic evidence.
       BRISABASE_DISPOSABLE_RECOVERY_FIXTURE: "true"
+      BRISABASE_STORAGE_LIFECYCLE_TEST_INTERVAL_SECONDS: ${BRISABASE_STORAGE_LIFECYCLE_TEST_INTERVAL_SECONDS:-3600}
       SMTP_ENABLED: "true"
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"

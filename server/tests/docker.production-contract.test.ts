@@ -186,6 +186,7 @@ async function runContract(): Promise<void> {
   await json('/api/storage/buckets',400,'POST',{name:storageProof,fileSizeLimit:-1},scopeA);
   await json('/api/storage/buckets',201,'POST',{name:storageProof,versioningEnabled:true,fileSizeLimit:1024*1024,allowedMimeTypes:['text/plain','image/png'],corsConfig:[{allowedOrigins:['https://allowed.invalid'],allowedMethods:['GET','HEAD'],allowedHeaders:['Range'],maxAgeSeconds:0}]},scopeA);
   await json('/api/security/policies',201,'POST',{name:'Storage qualification '+run,resourceType:'storage',resource:storageProof+'/*',operation:'*',condition:'true'},scopeA);
+  for(const days of ['invalid',1.5,0,36501])await json(storageApi,400,'PATCH',{lifecycleRules:[{id:'invalid',enabled:true,expireAfterDays:days}]},scopeA);
   const put=(path:string,data:string|Buffer,mime='text/plain')=>response(storageApi+'/upload',{method:'POST',headers:{...scopeA,'content-type':mime,'x-storage-path':path},body:data as BodyInit});
   assert.equal((await put('range.txt','0123456789')).status,201);
   const getRange=(range:string)=>response(storageApi+'/download/range.txt',{headers:{...scopeA,range}});
