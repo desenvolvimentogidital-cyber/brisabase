@@ -87,12 +87,13 @@ export class RealtimeConnectionManager {
     channelName: string,
     message: RealtimeServerMessage,
     excludeConnectionId?: string,
+    organizationId?: string,
   ): number {
     let sent = 0;
     for (const connectionId of channelManager.getChannelConnections(projectId, environmentId, channelName)) {
       if (connectionId === excludeConnectionId) continue;
       const connection = this.connections.get(connectionId);
-      if (connection && this.sendToConnection(connection, message)) sent += 1;
+      if (connection && connection.projectId===projectId && connection.environmentId===environmentId && (organizationId===undefined||connection.organizationId===organizationId) && this.sendToConnection(connection, message)) sent += 1;
     }
     return sent;
   }

@@ -13,7 +13,7 @@ import { RealtimePresenceManager } from './presenceManager';
 import { RealtimeBroadcastManager } from './broadcastManager';
 import { RealtimeRateLimiter } from './rateLimiter';
 import { RealtimeMetricsCollector } from './metrics';
-import { RealtimeTransport } from './realtimeTransport';
+import { RealtimeTransport, ScopedBroadcast } from './realtimeTransport';
 import { RealtimePublicationManager } from './publicationManager';
 import { RealtimePermissionEngine } from './authorization';
 import { observability } from '../observability';
@@ -76,7 +76,9 @@ export class RealtimeEngine extends EventEmitter {
 
     // Initialize Redis transport for multi-instance support
     this.transport = new RealtimeTransport();
-    await this.transport.init(async (event) => this.ingestRemoteEvent(event));
+    await this.transport.init(async (event) => this.ingestRemoteEvent(event),event=>{
+      this.broadcastManager.broadcast(event.projectId,event.environmentId,event.channel,event.event,event.payload,event.senderConnectionId,event.organizationId);
+    });
 
     // Wire up dispatcher to connection manager
     this.dispatcher.setConnectionManager(this.connectionManager);
@@ -228,6 +230,13 @@ export class RealtimeEngine extends EventEmitter {
 
   public setCdcAvailable(available: boolean): void {
     this.cdcAvailable = available;
+  }
+
+  /** Client broadcasts are ephemeral; Redis fanout is not a durable delivery acknowledgement. */
+  public async publishClientBroadcast(event:ScopedBroadcast):Promise<boolean>{
+    if(!config.testMode && !await this.transport?.publishBroadcast(event))return false;
+    this.broadcastManager.broadcast(event.projectId,event.environmentId,event.channel,event.event,event.payload,event.senderConnectionId,event.organizationId);
+    return true;
   }
 
   /** Emits an application event to one isolated project/environment channel. */

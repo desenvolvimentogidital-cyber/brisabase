@@ -81,6 +81,12 @@ class RedisRuntime {
     await this.requireClient().publish(prefixed, JSON.stringify(value));
   }
 
+  public async publishReady(channel:string,value:unknown):Promise<void>{
+    const client=this.requireClient();
+    if(!client.isReady)throw Error('Redis publish unavailable.');
+    await client.publish(this.key(channel),JSON.stringify(value));
+  }
+
   public async subscribe(channel: string, listener: (value: unknown) => void): Promise<void> {
     if (config.testMode && !this.client) return;
     if (!this.subscriber) {

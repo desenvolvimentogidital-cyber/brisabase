@@ -20,7 +20,8 @@ export class RealtimeBroadcastManager {
     channelName: string,
     eventName: string,
     payload: any,
-    senderConnectionId?: string
+    senderConnectionId?: string,
+    organizationId?: string
   ): number {
     if (!this.connectionManager) return 0;
 
@@ -37,7 +38,8 @@ export class RealtimeBroadcastManager {
       environmentId,
       channelName,
       message,
-      senderConnectionId
+      senderConnectionId,
+      organizationId
     );
 
     return sent;

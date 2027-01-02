@@ -4,6 +4,10 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { redisClient } from '../redis';
 import { RealtimeRateLimiter } from '../realtime/rateLimiter';
+import { RealtimeTransport } from '../realtime/realtimeTransport';
+import { RealtimeBroadcastManager } from '../realtime/broadcastManager';
+import { RealtimeConnectionManager } from '../realtime/connectionManager';
+import { channelManager } from '../realtime/channelManager';
 
 const scope=process.env.BRISABASE_RT_RATE_SCOPE || randomUUID();
 const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -15,6 +19,28 @@ async function run(){
   limiter.setLimits({maxMessagesPerSecond:12,maxBroadcastsPerSecond:12});
   await redisClient.connect();
   try{
+    if(process.argv[2]==='broadcast-worker'){
+      assert.ok(process.send);
+      const manager=new RealtimeConnectionManager(), broadcaster=new RealtimeBroadcastManager(), transport=new RealtimeTransport();
+      broadcaster.setConnectionManager(manager);
+      const seen:Record<string,unknown[]>={same:[],foreign:[],other:[],otherChannel:[],sender:[],otherOrg:[]};
+      const add=(id:string,projectId:string,environmentId:string,channel:string,organizationId=scope)=>{
+        manager.addConnection({id,organizationId,projectId,environmentId,role:'service',channels:new Set([channel]),subscriptions:new Map(),connectedAt:'',lastSeen:'',ip:'',userAgent:'',socket:{send:(payload:string)=>seen[id].push(JSON.parse(payload))},isAlive:true,bufferedMessages:0,authorizedUntil:Date.now()+20000});
+        channelManager.joinChannel(projectId,environmentId,channel,id);
+      };
+      add('same',scope,'a','room');add('foreign','foreign','a','room');add('other',scope,'b','room');add('otherChannel',scope,'a','other');add('sender',scope,'a','room');add('otherOrg',scope,'a','room','foreign');
+      await transport.init(async()=>{},event=>broadcaster.broadcast(event.projectId,event.environmentId,event.channel,event.event,event.payload,event.senderConnectionId,event.organizationId));
+      const done=once(process,'message');
+      process.send('ready');
+      await done;
+      await delay(600);
+      assert.equal(seen.same.length,1);
+      assert.deepEqual((seen.same[0] as {payload:unknown}).payload,{proof:'distributed'});
+      for(const key of ['foreign','other','otherChannel','sender','otherOrg'])assert.equal(seen[key].length,0,key+' must receive nothing');
+      await transport.close();await redisClient.close();
+      await new Promise<void>((resolve,reject)=>process.send!('broadcast-pass',err=>err?reject(err):resolve()));
+      process.disconnect();return;
+    }
     if(process.argv[2]==='worker'){
       assert.ok(process.send);
       const go=once(process,'message');
@@ -57,6 +83,19 @@ async function run(){
       assert.equal((await limiter.checkMessageDistributed(scope,'orphan')).allowed,false);
       await delay(1200);
       assert.equal((await limiter.checkMessageDistributed(scope,'orphan')).allowed,true,'Atomic increment repairs missing TTL.');
+      const receiver=fork(process.argv[1],['broadcast-worker'],{execArgv:['--import','tsx'],env:{...process.env,BRISABASE_RT_RATE_SCOPE:scope},stdio:['ignore','ignore','inherit','ipc']});
+      const transport=new RealtimeTransport();let echo=0;
+      try{
+        await once(receiver,'message');
+        await transport.init(async()=>{},()=>{echo++;});
+        const result=once(receiver,'message');
+        assert.equal(await transport.publishBroadcast({organizationId:scope,projectId:scope,environmentId:'a',channel:'room',event:'proof',payload:{proof:'distributed'},senderConnectionId:'sender'}),true);
+        assert.equal(await transport.publishBroadcast({organizationId:scope,projectId:scope,environmentId:'a',channel:'room',event:'x'.repeat(129),payload:{proof:'invalid'},senderConnectionId:'sender'}),false);
+        receiver.send('verify');
+        assert.deepEqual(await result,['broadcast-pass']);
+        assert.equal(echo,0);
+        console.log('E02-RT-C actual cache Pub/Sub between processes, scoped recipient fanout, sender/echo exclusion: PASS');
+      }finally{if(receiver.connected)receiver.kill();await transport.close();}
       await redisClient.close();
       assert.equal((await limiter.checkMessageDistributed(scope,'a')).allowed,false);
       assert.equal((await limiter.checkBroadcastDistributed(scope,'a')).allowed,false);

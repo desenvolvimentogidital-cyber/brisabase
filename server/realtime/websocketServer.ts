@@ -331,7 +331,9 @@ export class RealtimeWebSocketServer {
     const size = realtimeEngine.rateLimiter.checkMessageSize(message.payload);
     if (!size.allowed) return this.sendError(connection.socket, 'MESSAGE_TOO_LARGE', size.reason || 'Message is too large.');
     if(connection.socket.readyState!==WebSocket.OPEN||(connection.authorizedUntil??0)<=Date.now())return;
-    realtimeEngine.broadcastManager.broadcast(connection.projectId, connection.environmentId, channel, message.event || 'broadcast', message.payload, connection.id);
+    const event=message.event??'broadcast';
+    if(typeof event!=='string'||Buffer.byteLength(event,'utf8')===0||Buffer.byteLength(event,'utf8')>128)return this.sendError(connection.socket,'INVALID_BROADCAST_EVENT','Invalid broadcast event.');
+    if(!await realtimeEngine.publishClientBroadcast({organizationId:connection.organizationId,projectId:connection.projectId,environmentId:connection.environmentId,channel,event,payload:message.payload??null,senderConnectionId:connection.id}))return this.sendError(connection.socket,'BROADCAST_UNAVAILABLE','Realtime broadcast transport unavailable.');
     realtimeEngine.metrics.recordBroadcast();
     void webhookEngine.emit({organizationId:connection.organizationId,projectId:connection.projectId,environmentId:connection.environmentId,userId:connection.userId},'realtime.broadcast',{channel,event:message.event||'broadcast',payload:message.payload});
     realtimeEngine.logAudit('realtime.broadcast', {
