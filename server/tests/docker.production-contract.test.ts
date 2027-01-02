@@ -7,6 +7,7 @@ import {createClient} from '../../developer/sdk/client';
 import {WebSocket} from 'ws';
 import {chromium} from '@playwright/test';
 import sharp from 'sharp';
+import {assertStorageBuffer,assertStorageContent} from '../storage/contentValidation';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -212,6 +213,17 @@ async function runContract(): Promise<void> {
     assert.equal(metadata.format==='heif'&&metadata.compression==='av1'?'avif':metadata.format,format);
   }
   for(const query of ['width=0','width=4097','quality=NaN','format=gif','width=32&width=64'])assert.equal((await response(storageApi+'/transform/source.png?'+query,{headers:scopeA})).status,400);
+  // Runtime input guards must reject array-like values before reading length or slicing.
+  const invalidContent={code:'INVALID_FILE_CONTENT'};
+  for(const candidate of [null,undefined,[],new Uint8Array([1]),{length:4,subarray:()=>Buffer.alloc(4)},'text']){
+    assert.throws(()=>assertStorageBuffer('guard.txt','text/plain',candidate),invalidContent);
+  }
+  assert.throws(()=>assertStorageBuffer(['guard.txt'],'text/plain',Buffer.from('ok')),invalidContent);
+  assert.throws(()=>assertStorageBuffer('guard.txt',['text/plain'],Buffer.from('ok')),invalidContent);
+  assert.throws(()=>assertStorageContent('guard.txt','text/plain','2',Buffer.from('ok'),Buffer.from('ok')),invalidContent);
+  assert.throws(()=>assertStorageContent('guard.txt','text/plain',2,[],Buffer.from('ok')),invalidContent);
+  assert.doesNotThrow(()=>assertStorageBuffer('guard.txt','text/plain',Buffer.from('ok')));
+  console.log('E02-ST-D2 runtime storage content type guards: PASS');
   const invalidPng=await put('fake.png','not an image','image/png');assert.equal(invalidPng.status,400);assert.equal((await invalidPng.json()).error.code,'INVALID_FILE_CONTENT');
   assert.equal((await put('wrong-extension.png','not an image','text/plain')).status,400);
   assert.equal((await put('truncated.png',png.subarray(0,32),'image/png')).status,400);

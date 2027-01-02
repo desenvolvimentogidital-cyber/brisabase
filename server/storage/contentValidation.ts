@@ -3,7 +3,8 @@ import {open} from 'node:fs/promises';
 // Bounded signature checks, not malware scanning or full document parsing.
 const types:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',pdf:'application/pdf'};
 function invalid():never{throw Object.assign(new Error('File content does not match its declared type.'),{code:'INVALID_FILE_CONTENT'});}
-export function assertStorageContent(name:string,mime:string,size:number,head:Buffer,tail:Buffer):void{
+export function assertStorageContent(name:unknown,mime:unknown,size:unknown,head:unknown,tail:unknown):void{
+ if(typeof name!=='string'||typeof mime!=='string'||typeof size!=='number'||!Buffer.isBuffer(head)||!Buffer.isBuffer(tail))invalid();
  if(!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mime)||!Number.isSafeInteger(size)||size<0)invalid();
  const ext=path.posix.extname(name).slice(1).toLowerCase(),declared=mime.toLowerCase(),expected=Object.hasOwn(types,ext)?types[ext]:undefined;
  if(expected&&expected!==declared)invalid();
@@ -23,8 +24,12 @@ export function assertStorageContent(name:string,mime:string,size:number,head:Bu
  case'application/pdf':if(size<12||!begins('255044462d')||!tail.toString('latin1').trimEnd().endsWith('%%EOF'))invalid();break;
  }
 }
-export function assertStorageBuffer(name:string,mime:string,content:Buffer):void{assertStorageContent(name,mime,content.length,content.subarray(0,4096),content.subarray(-4096));}
+export function assertStorageBuffer(name:unknown,mime:unknown,content:unknown):void{
+ if(typeof name!=='string'||typeof mime!=='string'||!Buffer.isBuffer(content))invalid();
+ assertStorageContent(name,mime,content.length,content.subarray(0,4096),content.subarray(-4096));
+}
 export async function assertStorageFile(name:string,mime:string,file:string,size:number):Promise<void>{
+ if(typeof name!=='string'||typeof mime!=='string'||typeof file!=='string'||typeof size!=='number'||!Number.isSafeInteger(size)||size<0)invalid();
  const handle=await open(file,'r');
  try{
  if((await handle.stat()).size!==size)invalid();
