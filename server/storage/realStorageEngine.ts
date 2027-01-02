@@ -13,6 +13,7 @@ import { S3StorageAdapter } from './s3StorageAdapter';
 import { assertBackupSize, readBoundedBackupStream, MAX_BACKUP_CAPTURE_BYTES } from '../backup/backupLimits';
 import { StoragePathUtils } from './pathUtils';
 import {assertStorageBuffer,assertStorageFile} from './contentValidation';
+import {scanStorageContent} from './malwareScanner';
 import { StorageBucketDef, StorageObjectDef, StorageObjectVersionDef, StorageOpContext, StorageUploadOptions, StorageUsageDef, StorageCorsRule, StorageLifecycleRule, StorageImageTransformOptions, StorageMultipartUploadDef } from './types';
 
 // Hosting artifacts are not general-purpose Storage objects. This capability
@@ -191,6 +192,7 @@ export class RealStorageEngine {
     if(!normalized)throw new Error('Invalid object path.');
     if(fileSize>MAX_DIRECT_BYTES)throw Object.assign(new Error('Direct upload exceeds 100 MiB; use multipart.'),{code:'UPLOAD_TOO_LARGE'});
     assertStorageBuffer(normalized,mime,content);
+    await scanStorageContent(fileSize,()=>Readable.from([content]));
     const write=async (client:PoolClient)=>{
       await this.lockOrganization(client,ctx);
       const row=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
@@ -260,6 +262,7 @@ export class RealStorageEngine {
       const deleted=(await client.query('SELECT o.* FROM storage_objects o JOIN storage_buckets b ON b.id=o.bucket_id WHERE b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NOT NULL FOR UPDATE OF o',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
       if(!deleted)return null;
       authorizeWrite?.(object(deleted));
+      await scanStorageContent(Number(deleted.size),()=>adapter.getObjectStream(deleted.storage_key));
       const row=(await client.query('UPDATE storage_objects SET deleted_at=NULL,deleted_by=NULL,updated_at=now() WHERE id=$1 RETURNING *',[deleted.id])).rows[0];
       return row?object(row):null;
     });
@@ -295,6 +298,7 @@ export class RealStorageEngine {
         }finally{await handle.close();}
         if(seen!==size||hash.digest('hex')!==checksum)throw new Error('Historical object checksum mismatch.');
         await assertStorageFile(normalized,old.mime_type,file,size);
+        await scanStorageContent(size,()=>createReadStream(file));
         return await this.publishObject(client,ctx,bucket(b),normalized,old.mime_type,size,checksum,{metadata:old.metadata||{},cacheControl:current.cache_control||undefined,contentDisposition:current.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),old.mime_type,size,checksum));
       }finally{await rm(dir,{recursive:true,force:true});}
     });
@@ -317,6 +321,7 @@ export class RealStorageEngine {
       const destination=(await client.query('SELECT id FROM storage_objects WHERE bucket_id=$1 AND path=$2 FOR UPDATE',[b.id,to])).rows[0];
       if(destination)throw Object.assign(new Error('Destination object already exists.'),{code:'STORAGE_VERSION_CONFLICT'});
       if(move){
+        await scanStorageContent(Number(source.size),()=>adapter.getObjectStream(source.storage_key));
         // A rename preserves the object ID, physical key, owner and all
         // historical revisions. No duplicate bytes or intermediate state.
         const filename=path.posix.basename(to),extension=path.posix.extname(filename).replace(/^\./,'').toLowerCase();
@@ -338,6 +343,7 @@ export class RealStorageEngine {
         }finally{await handle.close();}
         if(seen!==size||hash.digest('hex')!==checksum)throw new Error('Source object checksum mismatch.');
         await assertStorageFile(to,source.mime_type,file,size);
+        await scanStorageContent(size,()=>createReadStream(file));
         return await this.publishObject(client,ctx,bucket(b),to,source.mime_type,size,checksum,{metadata:source.metadata||{},cacheControl:source.cache_control||undefined,contentDisposition:source.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),source.mime_type,size,checksum));
       }finally{await rm(dir,{recursive:true,force:true});}
     });
@@ -510,6 +516,7 @@ export class RealStorageEngine {
         const checksum=hash.digest('hex');
         if(expectedChecksum&&expectedChecksum.toLowerCase()!==checksum)throw new Error('Multipart checksum mismatch.');
         await assertStorageFile(row.path,row.mime_type,file,total);
+        await scanStorageContent(total,()=>createReadStream(file));
         const def=bucket({...row,id:row.bucket_id,name:row.bucket_name});
         const value=await this.publishObject(client,ctx,def,row.path,row.mime_type,total,checksum,{authorizeWrite,metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),row.mime_type,total,checksum),uploadId);
         await client.query("UPDATE storage_multipart_uploads SET status='completed',completed_object=$2,updated_at=now() WHERE id=$1",[uploadId,JSON.stringify(value)]);

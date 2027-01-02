@@ -219,6 +219,13 @@ jobs:
             trap - EXIT
             echo "Realtime distributed rate qualification: $image PASS"
           done
+      - name: Qualify local ClamAV scanner with deterministic harmless signature
+        env:
+          BRISABASE_DISPOSABLE_SCAN_TEST: 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav-daemon
+          bash scripts/qualify-e02-storage-scanner.sh
       - name: Qualify real S3 operations and scoped IAM
         run: bash scripts/qualify-rustfs-s3.sh
       - name: Qualify alternative MinIO from official source in disposable loopback
