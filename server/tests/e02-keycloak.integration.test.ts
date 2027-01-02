@@ -98,7 +98,7 @@ async function main(){
   const callback=origin+'/enterprise/v1/sso/'+connection+'/callback';
   const samlCallback=origin+'/enterprise/v1/sso/'+connection+'/saml/callback',spEntityId=origin+'/enterprise/saml';
   const kcUser=(id:string,address:string)=>({id,username:address,email:address,emailVerified:true,enabled:true,firstName:'Disposable',lastName:'Viewer',requiredActions:[],attributes:{bb_subject:[id],bb_email:[address]},credentials:[{type:'password',value:loginPassword,temporary:false}]});
-  writeFileSync(realmFile,JSON.stringify({realm,enabled:true,sslRequired:'all',registrationAllowed:false,resetPasswordAllowed:false,loginWithEmailAllowed:true,duplicateEmailsAllowed:false,users:[kcUser(subject,email),kcUser(otherSubject,otherEmail),kcUser(jitSubject,jitEmail),kcUser(collisionSubject,collisionEmail),kcUser(privilegedSubject,privilegedEmail)],clients:[{clientId,enabled:true,protocol:'openid-connect',publicClient:false,secret,standardFlowEnabled:true,directAccessGrantsEnabled:false,implicitFlowEnabled:false,serviceAccountsEnabled:false,redirectUris:[callback],webOrigins:[origin],defaultClientScopes:['profile','email'],attributes:{'pkce.code.challenge.method':'S256','id.token.signed.response.alg':'RS256'}},{clientId:spEntityId,enabled:true,protocol:'saml',publicClient:false,redirectUris:[samlCallback],attributes:{'saml.server.signature':'true','saml.assertion.signature':'true','saml.client.signature':'false','saml.signature.algorithm':'RSA_SHA256','saml.force.post.binding':'true','saml_name_id_format':'username','saml_force_name_id_format':'true','saml_assertion_consumer_url_post':samlCallback,'saml.authnstatement':'true','saml.encrypt':'false'},protocolMappers:[{name:'Stable subject',protocol:'saml',protocolMapper:'saml-user-attribute-mapper',consentRequired:false,config:{'user.attribute':'bb_subject','attribute.name':'bb_subject','attribute.nameformat':'Basic'}},{name:'Email',protocol:'saml',protocolMapper:'saml-user-attribute-mapper',consentRequired:false,config:{'user.attribute':'bb_email','attribute.name':'email','attribute.nameformat':'Basic'}}]}]}),{mode:0o644,flag:'wx'});
+  writeFileSync(realmFile,JSON.stringify({realm,enabled:true,sslRequired:'all',browserSecurityHeaders:{referrerPolicy:'strict-origin'},registrationAllowed:false,resetPasswordAllowed:false,loginWithEmailAllowed:true,duplicateEmailsAllowed:false,users:[kcUser(subject,email),kcUser(otherSubject,otherEmail),kcUser(jitSubject,jitEmail),kcUser(collisionSubject,collisionEmail),kcUser(privilegedSubject,privilegedEmail)],clients:[{clientId,enabled:true,protocol:'openid-connect',publicClient:false,secret,standardFlowEnabled:true,directAccessGrantsEnabled:false,implicitFlowEnabled:false,serviceAccountsEnabled:false,redirectUris:[callback],webOrigins:[origin],defaultClientScopes:['profile','email'],attributes:{'pkce.code.challenge.method':'S256','id.token.signed.response.alg':'RS256'}},{clientId:spEntityId,enabled:true,protocol:'saml',publicClient:false,redirectUris:[samlCallback],attributes:{'saml.server.signature':'true','saml.assertion.signature':'true','saml.client.signature':'false','saml.signature.algorithm':'RSA_SHA256','saml.force.post.binding':'true','saml_name_id_format':'username','saml_force_name_id_format':'true','saml_assertion_consumer_url_post':samlCallback,'saml.authnstatement':'true','saml.encrypt':'false'},protocolMappers:[{name:'Stable subject',protocol:'saml',protocolMapper:'saml-user-attribute-mapper',consentRequired:false,config:{'user.attribute':'bb_subject','attribute.name':'bb_subject','attribute.nameformat':'Basic'}},{name:'Email',protocol:'saml',protocolMapper:'saml-user-attribute-mapper',consentRequired:false,config:{'user.attribute':'bb_email','attribute.name':'email','attribute.nameformat':'Basic'}}]}]}),{mode:0o644,flag:'wx'});
   stage='Keycloak container startup';
   docker(['pull',image],240000);
   const imageId=docker(['image','inspect','--format','{{.Id}}',image]).trim();assert.match(imageId,/^sha256:[a-f0-9]{64}$/);
@@ -261,6 +261,7 @@ async function main(){
   await engine.setPolicy(recoveryCtx,'enforce_sso',false);
   assert.equal((await passwordLogin()).status,200);
   await recoveryPage.context().close();await active.page.context().close();
+  console.log('E02-Y privileged MFA and mandatory SSO assertions completed before native SAML.');
   stage='native SAML trust and signed assertions';
   await engine.saveSso(ctx,{...input,id:connection,enabled:true,jitProvisioning:true});
   const certResponse=await requestLocalOidc(pinned,trust.jwksUri);assert.equal(certResponse.status,200);
@@ -274,14 +275,18 @@ async function main(){
    const context=await browser!.newContext({ignoreHTTPSErrors:false});
    const page=await context.newPage();
    await page.route(samlCallback,async route=>{
-    const data=new URLSearchParams(route.request().postData()||''),encoded=data.get('SAMLResponse')||'';
+    const req=route.request();
+    const headers=await req.allHeaders();
+    const originStatus=headers.origin===kcOrigin?'expected':headers.origin==='null'?'null':headers.origin?'other':'absent';
+    const data=new URLSearchParams(req.postData()||''),encoded=data.get('SAMLResponse')||'';
+    console.log('E02-Y4 SAML browser callback: mode='+mode+' origin='+originStatus+' cookie='+(Boolean(headers.cookie?.includes('brisabase_local_saml=')))+' assertion='+Boolean(encoded));
     if(mode==='tampered'){
      const xml=Buffer.from(encoded,'base64').toString('utf8');
      assert.ok(xml.includes(subject),'signed subject fixture');
      data.set('SAMLResponse',Buffer.from(xml.replace(subject,otherSubject)).toString('base64'));
     }else if(mode==='replay'){assert.ok(previousAssertion);data.set('SAMLResponse',previousAssertion);}
     else if(address===email)previousAssertion=encoded;
-    await route.continue({postData:data.toString()});
+    if(mode==='valid')await route.continue();else await route.continue({postData:data.toString()});
    });
    await page.goto(origin+'/enterprise/v1/sso/'+connection+'/saml/start');
    assert.equal(new URL(page.url()).origin,kcOrigin);
@@ -289,16 +294,17 @@ async function main(){
    await Promise.all([page.waitForURL(url=>url.origin===origin,{timeout:30000}),page.locator('#kc-login').click()]);
    return{page,ticket:new URL(page.url()).searchParams.get('sso_ticket')};
   }
-  const badSaml=await samlLogin(email,'tampered');assert.equal(badSaml.ticket,null);await badSaml.page.context().close();
-  const unknownSaml=await samlLogin(otherEmail);assert.equal(unknownSaml.ticket,null);await unknownSaml.page.context().close();
-  const validSaml=await samlLogin(email);assert.match(validSaml.ticket||'',/^[a-f0-9]{64}$/);
+  stage='native SAML tampered signature denial';const badSaml=await samlLogin(email,'tampered');assert.equal(badSaml.ticket,null);await badSaml.page.context().close();
+  stage='native SAML unauthorized identity denial';const unknownSaml=await samlLogin(otherEmail);assert.equal(unknownSaml.ticket,null);await unknownSaml.page.context().close();
+  stage='native SAML valid browser callback';const validSaml=await samlLogin(email);
+  assert.match(validSaml.ticket||'',/^[a-f0-9]{64}$/,'Expected signed SAML callback to issue ticket; consult stage-only diagnostic.');
   const samlSession=await validSaml.page.evaluate(async ticket=>{
    const r=await fetch('/api/admin/auth/sso/exchange',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ticket})});return{status:r.status,body:await r.json()};
   },validSaml.ticket);
   assert.equal(samlSession.status,200);assert.equal(samlSession.body.user.id,userId);
   const samlMethod=(await pg.query<{auth_method:string}>('SELECT auth_method FROM admin_sessions WHERE id=$1',[samlSession.body.session_id]))[0]?.auth_method;
   assert.match(samlMethod||'',/^sso:local_saml:/);
-  const replaySaml=await samlLogin(email,'replay');assert.equal(replaySaml.ticket,null);await replaySaml.page.context().close();
+  stage='native SAML replay denial';const replaySaml=await samlLogin(email,'replay');assert.equal(replaySaml.ticket,null);await replaySaml.page.context().close();
   await engine.saveSso(ctx,{...input,id:connection,enabled:false,jitProvisioning:true});
   assert.equal(await validSaml.page.evaluate(async token=>(await fetch('/api/admin/auth/me',{headers:{authorization:'Bearer '+token}})).status,samlSession.body.access_token),401);
   await validSaml.page.context().close();

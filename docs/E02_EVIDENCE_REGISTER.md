@@ -138,3 +138,5 @@ E02-Y candidato: MFA privilegiado API e escopo. Painel mantém 28 aceites, 56 pa
 E02-Y2 candidato: política SSO obrigatória opt-in e recuperação owner por senha/TOTP, teste de Keycloak real ampliado. MFA privilegiado e política ainda aguardam CI; SAML nativo permanece aberto. Auth 12/13; 28 aceites, 56 parciais, 18 pendentes.
 
 E02-Y3 candidato a concluir o escopo 03-18 após confirmação cumulativa; 28 aceites, 56 parciais, 18 pendentes, Auth 12/13. SAML mesmo hostname, sem SLO, com mapeamento explícito; requisitos amplos 30-12 e demais módulos não promovidos antecipadamente.
+
+E02-Y3: run 53221598283 5/6; MFA e enforcement chegaram ao final de suas asserções, SAML válido falhou. E02-Y4 candidato: compatibilidade da política de referência Keycloak, validação adicional de destino e diagnóstico sanitizado. Auth 12/13, E02 28 aceites, 56 parciais, 18 pendentes.

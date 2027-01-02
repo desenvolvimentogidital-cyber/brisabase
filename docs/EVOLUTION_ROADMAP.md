@@ -68,3 +68,5 @@ Y adiciona MFA privilegiado restrito e testes reais de escopo. SAML nativo, SSO 
 E02-Y2 candidato: MFA privilegiado + SSO obrigatório restrito com recuperação owner. Sem aceite antecipado. SAML nativo ainda exige validador XML com assinatura, audience e replay. Main preservada.
 
 E02-Y3: candidato conjunto MFA privilegiado + enforcement opt-in + SAML nativo assinado com Keycloak. CodeQL de Y encontrou duas rotas auxiliares sem rate limiting, corrigidas no candidato. CI e validação de dependências pendentes; Auth 12/13, E02 28/102. Sem contratação/deploy/merge.
+
+E02-Y3 5/6; E02-Y4 corrige provável incompatibilidade de origem no callback SAML com diagnóstico e validação de destino. Sem aceite antecipado; Auth 12/13, E02 28/102.

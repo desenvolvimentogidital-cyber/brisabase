@@ -6,7 +6,7 @@ import { controlRepository } from '../db/controlRepository';
 import { postgres } from '../db/postgres';
 import { config } from '../config';
 import { matchesOAuthState } from '../auth/cryptoUtils';
-import { startLocalSaml,finishLocalSaml } from '../enterprise/localSaml';
+import { startLocalSaml,finishLocalSaml,LocalSamlRejection } from '../enterprise/localSaml';
 
 export const enterpriseManagementRouter=Router();
 export const scimRouter=Router();
@@ -53,11 +53,16 @@ enterprisePublicRouter.get('/enterprise/v1/sso/:id/saml/start',rateLimit(routeLi
 enterprisePublicRouter.post('/enterprise/v1/sso/:id/saml/callback',rateLimit(routeLimitOptions('enterprise-local-saml-callback',120)),async(req,res)=>{
  try{
   const cookie=String(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('brisabase_local_saml='))?.slice('brisabase_local_saml='.length);
-  if(typeof req.body?.RelayState!=='string'||!matchesOAuthState(req.body.RelayState,cookie))throw new Error('Invalid browser state.');
+  if(typeof req.body?.RelayState!=='string'||!matchesOAuthState(req.body.RelayState,cookie))throw new LocalSamlRejection('state');
   res.clearCookie('brisabase_local_saml',{httpOnly:true,secure:true,sameSite:'strict',path:'/enterprise/v1/sso/'+req.params.id+'/saml/callback'});
   const result=await finishLocalSaml(req.params.id,{state:req.body.RelayState,response:req.body.SAMLResponse,origin:req.get('origin')});
   const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.href);
- }catch{res.status(400).json({error:{code:'SAML_CALLBACK_FAILED',message:'Local SAML response was denied.'}});}
+ }catch(error){
+  // Never log assertion XML, cookies, state, identity, tokens or raw library errors.
+  const stage=error instanceof LocalSamlRejection?error.stage:'internal';
+  console.warn('Local SAML callback denied:',stage);
+  res.status(400).json({error:{code:'SAML_CALLBACK_FAILED',message:'Local SAML response was denied.'}});
+ }
 });
 return enterprisePublicRouter;
 }
