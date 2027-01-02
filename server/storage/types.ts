@@ -159,6 +159,8 @@ export interface StorageListResult {
 }
 
 export interface StorageUploadOptions {
+  /** Internal create-only binding, never taken from client metadata. */
+  signedUploadBucketId?: string;
   metadata?: Record<string, unknown>;
   cacheControl?: string;
   contentDisposition?: 'inline' | 'attachment';

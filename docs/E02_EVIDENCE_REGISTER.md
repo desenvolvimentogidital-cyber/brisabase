@@ -61,8 +61,8 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 30-08 | Pendente | DNS de domínio empresarial: fluxo local controlado e prova de posse, sem ativar domínio real. |
 | 30-09 | Parcial | Roles e custom claims existentes; matriz custom roles em todos recursos pendente. |
 | 30-10 | Pendente | Compliance Center: provas de controles, export e escopo; não alegar certificação legal. |
-| 30-11 | Pendente | OIDC IdP local, assinatura/state/nonce e revogação; sem provedor externo. |
-| 30-12 | Pendente | SAML IdP local, assinatura, audience e replay; sem provedor externo. |
+| 30-11 | Parcial | U/W/Y4: OIDC Keycloak real, assinatura, PKCE/nonce, cookie, refresh/revogação, MFA e JIT restritos homologados. Cobertura multi-host e implantação empresarial ainda não certificadas. |
+| 30-12 | Parcial | Y4: Keycloak SAML nativo SP-initiated, assinatura Response/Assertion, audience, destino, replay, identidade e revogação homologados no mesmo hostname. SLO, multi-host e implantação empresarial pendentes. |
 | 30-13 | Pendente | SCIM local, escopo, tokens, idempotência e desprovisionamento; sem ativar externo. |
 | 30-18 | Pendente | Simulador com tarifa configurável e métricas reais, não cotação ou cobrança. |
 | 30-19 | Pendente | Orçamento por projeto e concorrência; distinguir limite de uso e custo monetário. |
@@ -80,18 +80,18 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 03-16 | Aceite técnico | Claims alteradas e sessão revogada, leitura atual; L homologada: claims no JWT e refresh; N corrige propagação ao Storage e testa REST, GraphQL e Storage com concessão, refresh, header forjado e revogação. N homologada 6/6; P homologada: entrega Realtime por claim e revogação de socket ativo; S homologada: RPC Database/Storage de Functions com execução user, negativa de escrita e revogação. Aceite técnico dos consumidores de RLS REST, GraphQL, Storage, Realtime e Functions, não certificação de toda API futura. |
 | 03-18 | Aceite técnico | U/W/X/Y4: OIDC e SAML 2.0 SP-initiated com Keycloak real, TLS/CA/IP fixados para OIDC, assinatura RSA-SHA256 de resposta e asserção SAML, origem/cookie, subject explícito, ticket único, JIT restrito, MFA TOTP privilegiado, política obrigatória opt-in com owner de recuperação, revogação e negativas. Run 53275664034 6/6. Aceite do backend/API e navegador no escopo local homologado; não certifica toda implantação empresarial, interface do console, SLO, IdP externo ou SAML multi-host. |
 | 03-20 | Aceite técnico | H/M homologados: eventos reais auth.login_failed, agregação/privacidade/escopo, comparação de falhas recentes com baseline de 50 minutos, limiar variável e supressão em amostras incompletas. Não classifica pessoas ou bloqueia automaticamente. |
-| 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. |
+| 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. ST-A candidato: alternância público/privado e escopo. |
 | 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
 | 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
 | 04-04 | Aceite técnico | Gate Docker: SDK retomou 112 MiB após recriação do runtime, SHA-256 e limites físicos. |
-| 04-05 | Parcial | I: URL expirada negada, reemissão válida aprovada; upload assinado completo pendente. |
+| 04-05 | Parcial | I: URL expirada negada, reemissão válida aprovada; upload assinado completo pendente. ST-A candidato: upload assinado uso único, criação sem overwrite e expiração. |
 | 04-06 | Parcial | Versões reais listadas e testes de rollback em suíte; falta prova integral de restauração/versionamento sob concorrência. |
-| 04-07 | Parcial | Storage RLS, credencial e escopo negativos; falta matriz completa de operações. |
-| 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. |
-| 04-09 | Parcial | CORS/gateway existente, testes fetch metadata; política específica de Storage por bucket pendente. |
+| 04-07 | Parcial | Storage RLS, credencial e escopo negativos; falta matriz completa de operações. ST-A candidato: canonicalização e vínculo da versão na leitura; matriz restante. |
+| 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. ST-A candidato: limite de bucket/MIME/base64 e ranges. |
+| 04-09 | Parcial | CORS/gateway existente, testes fetch metadata; política específica de Storage por bucket pendente. ST-A candidato: origem, método, headers e preflight reais. |
 | 04-10 | Parcial | Lifecycle literal prefix e cleanup no gate 112 MiB; agendamento e retenção real completos pendentes. |
-| 04-11 | Parcial | Transformações em suíte de Storage; prova real de limites e tamanho pendente. |
-| 04-12 | Parcial | Transformação existente, falta prova real de todos quatro formatos. |
+| 04-11 | Parcial | Transformações em suíte de Storage; prova real de limites e tamanho pendente. ST-A candidato: limites de entrada, saída, pixels e concorrência local. |
+| 04-12 | Parcial | Transformação existente, falta prova real de todos quatro formatos. ST-A candidato: quatro formatos HTTP reais e metadados decodificados. |
 | 04-13 | Parcial | Multipart real concorrente, streaming assembly, checksum, replay e resume 112 MiB; memória por transferência e limites globais pendentes. |
 | 04-15 | Pendente | Scanner local/quarentena, negativos e limites de recurso; hashes não são antivírus. |
 | 04-16 | Pendente | Deduplicação tenant-scoped, referência, concorrência, cobrança e exclusão; não deduplicar entre tenants. |
@@ -146,3 +146,11 @@ E02-Y4 homologada em 02/01/2027, run 53275664034, SHA 9cfdbed54c7ceacee275bc2f2e
 Fechamento técnico do módulo 1: 13/13 aceites no escopo backend/API e navegador homologado, zero IDs parciais ou pendentes no módulo. Limites formais: um domínio/organização de confiança, JIT viewer pré-autorizado, MFA de administrador pré-inscrito, owner de recuperação, SAML SP-initiated no mesmo hostname HTTPS, sem SLO, sem prova da interface de console coletando TOTP/SSO ou de implantação empresarial de produção. A cobertura ampliada de SAML, OIDC, DNS e políticas mantém os estados dos IDs 30-12, 30-11, 30-08 e 29-03; Kotlin/atestação permanecem E04/E10. Não constitui aceite funcional irrestrito da interface ou autorização de deploy. Próximo módulo E02: Storage. E02 permanece aberta.
 
 Registro corrente E02: 29 aceites técnicos, 55 parciais, 18 pendentes (102 IDs), 73 sem aceite integral. Escopo ativo E02–E10: 340 IDs, 29 aceites, 311 sem aceite integral; 71 futuros fora do escopo ativo. Nenhum outro ID promovido.
+
+## E02-ST-A — início Storage e reconciliação transversal
+
+E02-Y4 run 53275664034 confirma os testes locais OIDC/SAML reais; no registro transversal 30-11/30-12 passam de pendente para parcial (há prova real restrita, não aceite integral multi-host).
+
+E02-ST-A candidato: Storage sobre API HTTP real/Postgres/S3. Corrige ranges (sufixo, limites, 416), prefixos literais, validação de MIME/tamanho de bucket e base64, canonicalização de RLS, vínculo de versão na leitura/transformação, limite de entrada/saída/pixels/concorrrência por processo e formatos JPEG/PNG/WebP/AVIF; upload assinado cria somente novo caminho, token uso único Redis de até 300 s, vínculo ao ID do bucket e verificação sob lock; CORS público valida origem/método/headers e preflight, ambiente e projeto. Teste produção amplia positivos/negativos. Sem aceite antecipado; CI precisa provar. Não representa scanner antivírus, deduplicação, rollback concorrente de versões, retenção completa, matriz RLS integral, quota global de memória ou topologia S3 multi-host. O signed upload exige política INSERT no emissor e reavaliação de RLS na redenção como serviço sem bypass; tentativas falhas consomem token.
+
+Painel: 29 aceites técnicos, 57 parciais, 16 pendentes (102), 73 sem aceite integral. Auth 13/13 no escopo técnico; Storage 2/15, Realtime 4/13, Segurança 3/17, Backup 4/12, Infra 3/16, Planos 0/16. Nenhuma contratação, promoção de main ou deploy.

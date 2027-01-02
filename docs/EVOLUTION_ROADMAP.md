@@ -78,3 +78,11 @@ E02-Y4 homologada em 02/01/2027, run 53275664034, SHA 9cfdbed54c7ceacee275bc2f2e
 Fechamento técnico do módulo 1: 13/13 aceites no escopo backend/API e navegador homologado, zero IDs parciais ou pendentes no módulo. Limites formais: um domínio/organização de confiança, JIT viewer pré-autorizado, MFA de administrador pré-inscrito, owner de recuperação, SAML SP-initiated no mesmo hostname HTTPS, sem SLO, sem prova da interface de console coletando TOTP/SSO ou de implantação empresarial de produção. A cobertura ampliada de SAML, OIDC, DNS e políticas mantém os estados dos IDs 30-12, 30-11, 30-08 e 29-03; Kotlin/atestação permanecem E04/E10. Não constitui aceite funcional irrestrito da interface ou autorização de deploy. Próximo módulo E02: Storage. E02 permanece aberta.
 
 E02: 29/102 aceites técnicos, 55 parciais, 18 pendentes. E03–E11 permanecem abertas e os 71 IDs futuros preservados. Main e PR histórica preservadas; sem contratação ou deploy.
+
+## E02-ST-A — início Storage
+
+E02-Y4 run 53275664034 confirma os testes locais OIDC/SAML reais; no registro transversal 30-11/30-12 passam de pendente para parcial (há prova real restrita, não aceite integral multi-host).
+
+E02-ST-A candidato: Storage sobre API HTTP real/Postgres/S3. Corrige ranges (sufixo, limites, 416), prefixos literais, validação de MIME/tamanho de bucket e base64, canonicalização de RLS, vínculo de versão na leitura/transformação, limite de entrada/saída/pixels/concorrrência por processo e formatos JPEG/PNG/WebP/AVIF; upload assinado cria somente novo caminho, token uso único Redis de até 300 s, vínculo ao ID do bucket e verificação sob lock; CORS público valida origem/método/headers e preflight, ambiente e projeto. Teste produção amplia positivos/negativos. Sem aceite antecipado; CI precisa provar. Não representa scanner antivírus, deduplicação, rollback concorrente de versões, retenção completa, matriz RLS integral, quota global de memória ou topologia S3 multi-host. O signed upload exige política INSERT no emissor e reavaliação de RLS na redenção como serviço sem bypass; tentativas falhas consomem token.
+
+Painel E02: 29/102 aceites, 57 parciais, 16 pendentes. Auth 13/13, Storage 2/15, Realtime 4/13, Segurança 3/17, Backup 4/12, Infra 3/16, Planos 0/16. Aguardando CI. Escopo ativo E02–E10: 29/340 aceites. E01 inventário 411/411 não é implementação. Main preservada.

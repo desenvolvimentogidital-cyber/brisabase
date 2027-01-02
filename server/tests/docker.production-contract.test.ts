@@ -6,6 +6,7 @@ import {writeRestartFixture} from './restartFixture';
 import {createClient} from '../../developer/sdk/client';
 import {WebSocket} from 'ws';
 import {chromium} from '@playwright/test';
+import sharp from 'sharp';
 
 if (process.env.BRISABASE_PRODUCTION_CONTRACT !== 'true') {
   console.log('Production contract skipped. Set BRISABASE_PRODUCTION_CONTRACT=true against the homologation compose stack.');
@@ -178,6 +179,71 @@ async function runContract(): Promise<void> {
     await json('/api/database/sql/execute',400,'POST',{query:`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`},scopeA);
     console.log('Separate-role full stack: encrypted project backup, destructive restore, SQL-created table recovery and foreign project preservation: PASS');
   }
+
+  // E02-ST-A: real HTTP, Postgres metadata and S3 bytes; no fixture engine.
+  const storageProof='storage-proof-'+run;
+  const storageApi='/api/storage/buckets/'+storageProof;
+  await json('/api/storage/buckets',400,'POST',{name:storageProof,fileSizeLimit:-1},scopeA);
+  await json('/api/storage/buckets',201,'POST',{name:storageProof,versioningEnabled:true,fileSizeLimit:1024*1024,allowedMimeTypes:['text/plain','image/png'],corsConfig:[{allowedOrigins:['https://allowed.invalid'],allowedMethods:['GET','HEAD'],allowedHeaders:['Range'],maxAgeSeconds:0}]},scopeA);
+  await json('/api/security/policies',201,'POST',{name:'Storage qualification '+run,resourceType:'storage',resource:storageProof+'/*',operation:'*',condition:'true'},scopeA);
+  const put=(path:string,data:string|Buffer,mime='text/plain')=>response(storageApi+'/upload',{method:'POST',headers:{...scopeA,'content-type':mime,'x-storage-path':path},body:data as BodyInit});
+  assert.equal((await put('range.txt','0123456789')).status,201);
+  const getRange=(range:string)=>response(storageApi+'/download/range.txt',{headers:{...scopeA,range}});
+  const suffix=await getRange('bytes=-3');assert.equal(suffix.status,206);assert.equal(suffix.headers.get('content-range'),'bytes 7-9/10');assert.equal(await suffix.text(),'789');
+  const middle=await getRange('bytes=2-4');assert.equal(middle.status,206);assert.equal(await middle.text(),'234');
+  for(const invalid of ['bytes=-0','bytes=10-','bytes=4-2','bytes=0-1,3-4']){const denied=await getRange(invalid);assert.equal(denied.status,416);assert.equal(denied.headers.get('content-range'),'bytes */10');}
+  assert.equal((await put('literal_%/only.txt','one')).status,201);
+  assert.equal((await put('literal_X/other.txt','two')).status,201);
+  const literal=await json(storageApi+'/objects?prefix='+encodeURIComponent('literal_%/'),200,'GET',undefined,scopeA);
+  assert.deepEqual(literal.objects.map((o:any)=>o.path),['literal_%/only.txt']);
+  assert.equal((await put('oversized.txt',Buffer.alloc(1024*1024+1))).status,400);
+  assert.equal((await put('forbidden.bin','bytes','application/octet-stream')).status,400);
+  await json(storageApi+'/upload',400,'POST',{base64:'!!!!',mimeType:'text/plain'},{...scopeA,'x-storage-path':'invalid.txt'});
+  const png=await sharp({create:{width:64,height:48,channels:3,background:'#345678'}}).png().toBuffer();
+  assert.equal((await put('source.png',png,'image/png')).status,201);
+  for(const format of ['png','jpeg','webp','avif']){
+    const transformed=await response(storageApi+'/transform/source.png?width=32&height=24&format='+format,{headers:scopeA});
+    assert.equal(transformed.status,200,'real '+format+' transform');assert.equal(transformed.headers.get('content-type')?.split(';')[0],'image/'+format);
+    const metadata=await sharp(Buffer.from(await transformed.arrayBuffer())).metadata();
+    assert.equal(metadata.width,32);assert.equal(metadata.height,24);
+    assert.equal(metadata.format==='heif'&&metadata.compression==='av1'?'avif':metadata.format,format);
+  }
+  for(const query of ['width=0','width=4097','quality=NaN','format=gif','width=32&width=64'])assert.equal((await response(storageApi+'/transform/source.png?'+query,{headers:scopeA})).status,400);
+  assert.equal((await put('fake.png','not an image','image/png')).status,201);
+  assert.equal((await response(storageApi+'/transform/fake.png?format=png',{headers:scopeA})).status,400);
+  const issueSigned=async(path:string,expiresIn=60)=>{
+    const issued=await json('/api/storage/signed-upload-url',200,'POST',{bucket:storageProof,path,expiresIn},scopeA);
+    const url=new URL(issued.signedUrl);assert.equal(url.pathname.startsWith('/storage/v1/object/upload/'),true);
+    return{route:url.pathname+url.search,expiresAt:issued.expiresAt};
+  };
+  const capability=await issueSigned('signed.txt');
+  const redemption=()=>response(capability.route,{method:'PUT',headers:{'content-type':'text/plain'},body:'signed upload bytes'});
+  const outcomes=await Promise.all([redemption(),redemption()]);assert.deepEqual(outcomes.map(r=>r.status).sort((a,b)=>a-b),[201,403]);
+  for(const outcome of outcomes)await outcome.text();
+  const readSigned=await response(storageApi+'/download/signed.txt',{headers:scopeA});assert.equal(await readSigned.text(),'signed upload bytes');
+  await json('/api/storage/signed-upload-url',409,'POST',{bucket:storageProof,path:'signed.txt'},scopeA);
+  const race=await issueSigned('race.txt');assert.equal((await put('race.txt','protected original')).status,201);
+  assert.equal((await response(race.route,{method:'PUT',headers:{'content-type':'text/plain'},body:'must not replace'})).status,409);
+  assert.equal(await (await response(storageApi+'/download/race.txt',{headers:scopeA})).text(),'protected original');
+  const expired=await issueSigned('expired.txt',1);
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,Date.parse(expired.expiresAt)-Date.now())+150));
+  assert.equal((await response(expired.route,{method:'PUT',headers:{'content-type':'text/plain'},body:'expired'})).status,403);
+  const publicPath='/storage/v1/object/public/'+storageProof+'/range.txt?project='+encodeURIComponent(projectA.id)+'&environment='+encodeURIComponent(environmentA.id);
+  assert.equal((await response(publicPath)).status,404);
+  await json(storageApi,200,'PATCH',{isPublic:true},scopeA);
+  const origin='https://allowed.invalid';
+  const publicRead=await response(publicPath,{headers:{origin}});assert.equal(publicRead.status,200);assert.equal(publicRead.headers.get('access-control-allow-origin'),origin);assert.equal(await publicRead.text(),'0123456789');
+  const preflight=(o:string,method:string,headers='Range')=>response(publicPath,{method:'OPTIONS',headers:{origin:o,'access-control-request-method':method,'access-control-request-headers':headers}});
+  const allowedCors=await preflight(origin,'GET');assert.equal(allowedCors.status,204);assert.equal(allowedCors.headers.get('access-control-max-age'),'0');
+  assert.equal((await preflight('https://other.invalid','GET')).status,403);
+  assert.equal((await preflight(origin,'GET','X-Unapproved')).status,403);
+  assert.equal((await preflight(origin,'PUT')).status,403);
+  assert.equal((await response(publicPath,{headers:{origin:'https://other.invalid'}})).status,403);
+  await json(storageApi,200,'PATCH',{isPublic:false},scopeA);
+  assert.equal((await response(publicPath)).status,404);
+  await json(storageApi,200,'DELETE',undefined,scopeA);
+  await json('/api/storage/reconcile',200,'POST',undefined,scopeA);
+  console.log('E02-ST-A Storage real: size and MIME policy, literal prefix, ranges and 416, four image formats and limits, atomic create-only signed upload and expiry, private/public and bucket CORS: PASS');
 
   // Real concurrent client requests, resumable state, checksums and bounded
   // staging over the production-mode RustFS adapter.

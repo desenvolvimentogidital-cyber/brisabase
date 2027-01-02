@@ -13,7 +13,7 @@ export class StoragePathUtils {
     if (normalized.startsWith('/')) return null;
 
     // Reject empty path
-    if (normalized.length === 0) return null;
+    if (normalized.length === 0 || Buffer.byteLength(normalized,'utf8') > 1024 || /[\x00-\x1f\x7f]/.test(normalized)) return null;
 
     // Check for path traversal
     const segments = normalized.split('/');

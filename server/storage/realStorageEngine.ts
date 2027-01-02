@@ -31,6 +31,8 @@ function requireBucketAccess(ctx: StorageOpContext, name: string): void {
 
 const MAX_MULTIPART_BYTES=512*1024*1024;
 const MAX_PART_BYTES=32*1024*1024;
+const MAX_TRANSFORM_BYTES=24*1024*1024;
+const MAX_TRANSFORM_PIXELS=16_000_000;
 const id = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
 const adapter = new S3StorageAdapter({ endpoint: config.storage.s3Endpoint, region: config.storage.s3Region, bucket: config.storage.s3Bucket, accessKey: config.storage.s3AccessKey, secretKey: config.storage.s3SecretKey });
 
@@ -40,20 +42,33 @@ function version(row: any): StorageObjectVersionDef { return { id: row.id, objec
 function storageKey(ctx: StorageOpContext, bucketId: string, objectId: string, versionNumber: number): string { return `objects/${ctx.projectId}/${ctx.environmentId}/${bucketId}/${objectId}/v${versionNumber}`; }
 
 
+function bucketSizeLimit(value:unknown):number{
+ if(typeof value!=='number'||!Number.isSafeInteger(value)||value<1)throw new Error('Invalid bucket size limit.');
+ return value;
+}
+function bucketMimeTypes(value:unknown):string[]|null{
+ if(value===undefined||value===null)return null;
+ if(!Array.isArray(value)||value.length>100||value.some(v=>typeof v!=='string'||v.length>255||!(/^[a-z0-9!#function normalizeCorsRules(input?: StorageCorsRule[]): StorageCorsRule[] {^_.+-]+\/[a-z0-9!#function normalizeCorsRules(input?: StorageCorsRule[]): StorageCorsRule[] {^_.+-]+$/i).test(v)))throw new Error('Invalid bucket MIME types.');
+ return [...new Set(value.map(v=>v.toLowerCase()))];
+}
 function normalizeCorsRules(input?: StorageCorsRule[]): StorageCorsRule[] {
   if (!input) return [];
   if (!Array.isArray(input) || input.length > 20) throw new Error('A bucket may define at most 20 CORS rules.');
   const allowedMethods = new Set(['GET','HEAD','POST','PUT','DELETE']);
   return input.map((rule) => {
-    const origins = [...new Set((rule.allowedOrigins || []).map(String).map((value) => value.trim()).filter(Boolean))];
+    if(!rule||!Array.isArray(rule.allowedOrigins)||!Array.isArray(rule.allowedMethods)||rule.allowedOrigins.length>50||rule.allowedMethods.length>5)throw new Error('Invalid bucket CORS rule.');
+    const origins = [...new Set(rule.allowedOrigins.map(String).map((value) => value.trim()).filter(Boolean))];
     const methods = [...new Set((rule.allowedMethods || []).map((value) => String(value).toUpperCase()))];
     if (!origins.length || !methods.length || methods.some((method) => !allowedMethods.has(method))) throw new Error('Invalid bucket CORS rule.');
     if (origins.some((origin) => origin !== '*' && (() => { try { const url = new URL(origin); return (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '' || url.pathname !== '/' || url.search !== '' || url.hash !== ''; } catch { return true; } })())) throw new Error('Bucket CORS origins must be HTTP(S) origins without path/query/fragment, or * .');
     const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+    if((rule.allowedHeaders!==undefined&&(!Array.isArray(rule.allowedHeaders)||rule.allowedHeaders.length>50))||(rule.exposedHeaders!==undefined&&(!Array.isArray(rule.exposedHeaders)||rule.exposedHeaders.length>50)))throw new Error('Invalid bucket CORS header list.');
     const allowedHeaders = [...new Set((rule.allowedHeaders || []).map(String))];
     const exposedHeaders = [...new Set((rule.exposedHeaders || []).map(String))];
     if ([...allowedHeaders, ...exposedHeaders].some((header) => header !== '*' && !headerName.test(header))) throw new Error('Invalid bucket CORS header name.');
-    return { allowedOrigins: origins, allowedMethods: methods as StorageCorsRule['allowedMethods'], allowedHeaders, exposedHeaders, maxAgeSeconds: Math.min(Math.max(Number(rule.maxAgeSeconds || 3600), 0), 86400) };
+    const maxAge=rule.maxAgeSeconds??3600;
+    if(!Number.isSafeInteger(maxAge)||maxAge<0||maxAge>86400)throw new Error('Invalid bucket CORS max age.');
+    return { allowedOrigins: origins.map(origin=>origin==='*'?'*':new URL(origin).origin), allowedMethods: methods as StorageCorsRule['allowedMethods'], allowedHeaders, exposedHeaders, maxAgeSeconds: maxAge };
   });
 }
 
@@ -80,8 +95,8 @@ export class RealStorageEngine {
   public async health() { const health = await adapter.getHealth(); return { status: health.status === 'ok' ? 'ok' : 'degraded', provider: 'minio', database: health.status === 'ok', storage: health.status === 'ok' }; }
   private async getBucket(ctx: StorageOpContext, name: string): Promise<StorageBucketDef | null> { if (!bucketAccessible(ctx,name)) return null; const row = (await postgres.query('SELECT b.*,count(o.id) FILTER (WHERE o.deleted_at IS NULL) AS file_count,coalesce(sum(o.size) FILTER (WHERE o.deleted_at IS NULL),0) AS size_bytes FROM storage_buckets b LEFT JOIN storage_objects o ON o.bucket_id=b.id WHERE b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 GROUP BY b.id', [ctx.projectId,ctx.environmentId,name.toLowerCase()]))[0]; return row ? bucket(row) : null; }
   public async listBuckets(ctx: StorageOpContext): Promise<StorageBucketDef[]> { const rows = await postgres.query('SELECT b.*,count(o.id) FILTER (WHERE o.deleted_at IS NULL) AS file_count,coalesce(sum(o.size) FILTER (WHERE o.deleted_at IS NULL),0) AS size_bytes FROM storage_buckets b LEFT JOIN storage_objects o ON o.bucket_id=b.id WHERE b.project_id=$1 AND b.environment_id=$2 GROUP BY b.id ORDER BY b.name', [ctx.projectId,ctx.environmentId]); return rows.map(bucket).filter(value=>bucketAccessible(ctx,value.name)); }
-  public async createBucket(ctx: StorageOpContext, data: { name: string; isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket creation is not allowed.'); if (!StoragePathUtils.isValidBucketName(data.name)) throw new Error('Invalid bucket name.'); requireBucketAccess(ctx,data.name); const corsConfig=normalizeCorsRules(data.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules); const row = (await postgres.query('INSERT INTO storage_buckets(id,project_id,environment_id,name,is_public,file_size_limit,allowed_mime_types,versioning_enabled,created_by,cors_config,lifecycle_rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [id('bkt'),ctx.projectId,ctx.environmentId,data.name.toLowerCase(),Boolean(data.isPublic),data.fileSizeLimit || 100*1024*1024,data.allowedMimeTypes ? JSON.stringify(data.allowedMimeTypes) : null,data.versioningEnabled || false,ctx.userId || null,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
-  public async updateBucket(ctx: StorageOpContext, name: string, data: { isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef | null> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket update is not allowed.'); const current = await this.getBucket(ctx,name); if (!current) return null; const corsConfig=normalizeCorsRules(data.corsConfig ?? current.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules ?? current.lifecycleRules); const row = (await postgres.query('UPDATE storage_buckets SET is_public=$2,file_size_limit=$3,allowed_mime_types=$4,versioning_enabled=$5,cors_config=$6,lifecycle_rules=$7,updated_at=now() WHERE id=$1 RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [current.id,data.isPublic ?? current.isPublic,data.fileSizeLimit ?? current.fileSizeLimit,data.allowedMimeTypes === undefined ? (current.allowedMimeTypes ? JSON.stringify(current.allowedMimeTypes) : null) : JSON.stringify(data.allowedMimeTypes),data.versioningEnabled ?? current.versioningEnabled,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
+  public async createBucket(ctx: StorageOpContext, data: { name: string; isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket creation is not allowed.'); if (!StoragePathUtils.isValidBucketName(data.name)) throw new Error('Invalid bucket name.'); requireBucketAccess(ctx,data.name); const corsConfig=normalizeCorsRules(data.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules); const row = (await postgres.query('INSERT INTO storage_buckets(id,project_id,environment_id,name,is_public,file_size_limit,allowed_mime_types,versioning_enabled,created_by,cors_config,lifecycle_rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [id('bkt'),ctx.projectId,ctx.environmentId,data.name.toLowerCase(),Boolean(data.isPublic),bucketSizeLimit(data.fileSizeLimit??100*1024*1024),JSON.stringify(bucketMimeTypes(data.allowedMimeTypes)),data.versioningEnabled || false,ctx.userId || null,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
+  public async updateBucket(ctx: StorageOpContext, name: string, data: { isPublic?: boolean; fileSizeLimit?: number; allowedMimeTypes?: string[]; versioningEnabled?: boolean; corsConfig?: StorageCorsRule[]; lifecycleRules?: StorageLifecycleRule[] }): Promise<StorageBucketDef | null> { if (!['owner','admin','developer','service'].includes(ctx.role)) throw new Error('Bucket update is not allowed.'); const current = await this.getBucket(ctx,name); if (!current) return null; const corsConfig=normalizeCorsRules(data.corsConfig ?? current.corsConfig); const lifecycleRules=normalizeLifecycleRules(data.lifecycleRules ?? current.lifecycleRules); const row = (await postgres.query('UPDATE storage_buckets SET is_public=$2,file_size_limit=$3,allowed_mime_types=$4,versioning_enabled=$5,cors_config=$6,lifecycle_rules=$7,updated_at=now() WHERE id=$1 RETURNING *,0::bigint AS file_count,0::bigint AS size_bytes', [current.id,data.isPublic ?? current.isPublic,bucketSizeLimit(data.fileSizeLimit??current.fileSizeLimit),JSON.stringify(bucketMimeTypes(data.allowedMimeTypes===undefined?current.allowedMimeTypes:data.allowedMimeTypes)),data.versioningEnabled ?? current.versioningEnabled,JSON.stringify(corsConfig),JSON.stringify(lifecycleRules)]))[0]; return bucket(row); }
   public async deleteBucket(ctx:StorageOpContext,name:string):Promise<boolean>{
     requireBucketAccess(ctx,name);
     if(!['owner','admin','developer','service'].includes(ctx.role))throw new Error('Bucket deletion is not allowed.');
@@ -144,6 +159,7 @@ export class RealStorageEngine {
   private async publishObject(client:PoolClient,ctx:StorageOpContext,bucketDef:StorageBucketDef,normalized:string,mime:string,size:number,checksum:string,options:StorageUploadOptions,writer:(key:string)=>Promise<{etag?:string}>,uploadId?:string):Promise<StorageObjectDef>{
     this.allowed(bucketDef,mime,size);
     const current=(await client.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 FOR UPDATE',[bucketDef.id,normalized])).rows[0];
+    if(options.signedUploadBucketId&&(options.signedUploadBucketId!==bucketDef.id||current))throw Object.assign(new Error('Signed upload may only create a new object in its original bucket.'),{code:'SIGNED_UPLOAD_CONFLICT'});
     const delta=bucketDef.versioningEnabled?size:Math.max(0,size-Number(current?.size||0));
     await localBillingEngine.assertStorageReservation(client,ctx.organizationId,delta,uploadId,ctx.projectId);
     const objectId=current?.id||id('obj'),objectVersion=current?Number(current.version)+1:1;
@@ -211,9 +227,9 @@ export class RealStorageEngine {
       return row.checksum;
     }finally{stream.destroy();}
   }
-  public async listObjects(ctx: StorageOpContext, bucketName: string, options: { prefix?: string; limit?: number; offset?: number } = {}): Promise<{ objects: StorageObjectDef[]; total: number }> { const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); const prefix = options.prefix ? StoragePathUtils.normalizePrefix(options.prefix) : ''; if (options.prefix && prefix === null) throw new Error('Invalid object prefix.'); const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3)',[bucketDef.id,prefix,`${prefix}%`]); const rows = await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND ($2=\'\' OR path LIKE $3) ORDER BY path LIMIT $4 OFFSET $5',[bucketDef.id,prefix,`${prefix}%`,Math.min(Math.max(options.limit || 100,1),1000),Math.max(options.offset || 0,0)]); return { objects: rows.map(object), total: Number(count[0]?.count || 0) }; }
+  public async listObjects(ctx: StorageOpContext, bucketName: string, options: { prefix?: string; limit?: number; offset?: number } = {}): Promise<{ objects: StorageObjectDef[]; total: number }> { const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); const prefix = options.prefix ? StoragePathUtils.normalizePrefix(options.prefix) : ''; if (options.prefix && prefix === null) throw new Error('Invalid object prefix.'); const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2',[bucketDef.id,prefix]); const rows = await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2 ORDER BY path LIMIT $3 OFFSET $4',[bucketDef.id,prefix,Math.min(Math.max(options.limit || 100,1),1000),Math.max(options.offset || 0,0)]); return { objects: rows.map(object), total: Number(count[0]?.count || 0) }; }
   public async object(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectDef | null> { const bucketDef = await this.getBucket(ctx,bucketName); const normalized = StoragePathUtils.normalizePath(rawPath); if (!bucketDef || !normalized) return null; const row = (await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL',[bucketDef.id,normalized]))[0]; return row ? object(row) : null; }
-  public async stream(ctx: StorageOpContext, bucketName: string, rawPath: string, range?: { start: number; end?: number }): Promise<{ object: StorageObjectDef; stream: Readable } | null> { const found = await this.object(ctx,bucketName,rawPath); if (!found) return null; const stream = await adapter.getObjectStream(found.storageKey,range); if (!stream) return null; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,downloaded_bytes,downloads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET downloaded_bytes=storage_usage.downloaded_bytes+EXCLUDED.downloaded_bytes,downloads_count=storage_usage.downloads_count+1',[ctx.projectId,ctx.environmentId,range?.end!==undefined ? range.end-range.start+1 : found.size]); return { object: found, stream }; }
+  public async stream(ctx: StorageOpContext, bucketName: string, rawPath: string, range?: { start: number; end?: number },expected?:{id:string;version:number}): Promise<{ object: StorageObjectDef; stream: Readable } | null> { const found = await this.object(ctx,bucketName,rawPath); if (!found||(expected&&(found.id!==expected.id||found.version!==expected.version))) return null; const stream = await adapter.getObjectStream(found.storageKey,range); if (!stream) return null; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,downloaded_bytes,downloads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET downloaded_bytes=storage_usage.downloaded_bytes+EXCLUDED.downloaded_bytes,downloads_count=storage_usage.downloads_count+1',[ctx.projectId,ctx.environmentId,range?.end!==undefined ? range.end-range.start+1 : found.size]); return { object: found, stream }; }
   public async remove(ctx:StorageOpContext,bucketName:string,rawPath:string,soft=true):Promise<boolean>{
     requireBucketAccess(ctx,bucketName);
     const normalized=StoragePathUtils.normalizePath(rawPath);if(!normalized)return false;
@@ -407,8 +423,38 @@ export class RealStorageEngine {
     if(result)await this.cleanupMultipart(uploadId).catch(()=>undefined);
     return result;
   }
-  public async transformImage(ctx: StorageOpContext,bucketName:string,rawPath:string,options:StorageImageTransformOptions):Promise<{buffer:Buffer;mimeType:string;etag:string}> { const found=await this.object(ctx,bucketName,rawPath); if(!found)throw new Error('Object not found.'); if(!found.mimeType.startsWith('image/'))throw new Error('Only image objects can be transformed.'); const source=await adapter.getObject(found.storageKey); if(!source)throw new Error('Object bytes are unavailable.'); const width=options.width?Math.min(Math.max(Math.floor(options.width),1),4096):undefined; const height=options.height?Math.min(Math.max(Math.floor(options.height),1),4096):undefined; let image=sharp(source,{limitInputPixels:40_000_000,failOn:'warning'}).rotate(); if(width||height)image=image.resize({width,height,fit:options.resize||'cover',position:options.crop||'center',withoutEnlargement:true}); if(options.rotate)image=image.rotate(options.rotate); const quality=Math.min(Math.max(Number(options.quality)||82,1),100); let mime=found.mimeType; switch(options.format){case'webp':image=image.webp({quality});mime='image/webp';break;case'avif':image=image.avif({quality});mime='image/avif';break;case'jpeg':image=image.jpeg({quality});mime='image/jpeg';break;case'png':image=image.png({quality});mime='image/png';break;default: if(found.mimeType==='image/jpeg')image=image.jpeg({quality}); else if(found.mimeType==='image/png')image=image.png({quality}); else if(found.mimeType==='image/webp')image=image.webp({quality});}
-    const buffer=await image.toBuffer(); return {buffer,mimeType:mime,etag:createHash('sha256').update(buffer).digest('hex')}; }
+  private activeTransforms=0;
+  public async transformImage(ctx:StorageOpContext,bucketName:string,rawPath:string,options:StorageImageTransformOptions,expected?:{id:string;version:number}):Promise<{buffer:Buffer;mimeType:string;etag:string}>{
+    const numeric=(value:unknown,min:number,max:number)=>{if(value===undefined)return undefined;if(typeof value!=='number'||!Number.isSafeInteger(value)||value<min||value>max)throw new Error('Invalid image transform parameter.');return value;};
+    const width=numeric(options.width,1,4096),height=numeric(options.height,1,4096),rotate=numeric(options.rotate,-360,360),quality=numeric(options.quality,1,100)??82;
+    if(options.resize!==undefined&&!['cover','contain','fill','inside','outside'].includes(options.resize))throw new Error('Invalid image resize mode.');
+    if(options.crop!==undefined&&!['center','north','south','east','west'].includes(options.crop))throw new Error('Invalid image crop position.');
+    if(options.format!==undefined&&!['original','jpeg','png','webp','avif'].includes(options.format))throw new Error('Invalid image output format.');
+    if(width&&height&&width*height>MAX_TRANSFORM_PIXELS)throw new Error('Image transform exceeds pixel limit.');
+    if(this.activeTransforms>=2)throw Object.assign(new Error('Image transform capacity exceeded; retry later.'),{code:'TRANSFORMS_BUSY'});
+    this.activeTransforms++;
+    try{
+      const found=await this.object(ctx,bucketName,rawPath);
+      if(!found||(expected&&(found.id!==expected.id||found.version!==expected.version)))throw new Error('Object not found or version changed.');
+      const inputFormat=({'image/jpeg':'jpeg','image/png':'png','image/webp':'webp','image/avif':'avif'} as Record<string,string>)[found.mimeType];
+      if(!inputFormat||found.size>MAX_TRANSFORM_BYTES)throw new Error('Unsupported or oversized image object.');
+      const sourceStream=await adapter.getObjectStream(found.storageKey);if(!sourceStream)throw new Error('Object bytes are unavailable.');
+      const source=await readBoundedBackupStream(sourceStream,MAX_TRANSFORM_BYTES);
+      if(source.length!==found.size)throw new Error('Image bytes changed.');
+      let image=sharp(source,{limitInputPixels:MAX_TRANSFORM_PIXELS,failOn:'warning'}).timeout({seconds:15});
+      const meta=await image.metadata();
+      const detected=meta.format==='heif'&&meta.compression==='av1'?'avif':meta.format;
+      if(detected!==inputFormat||!meta.width||!meta.height||meta.width*meta.height>MAX_TRANSFORM_PIXELS||(meta.pages??1)>1)throw new Error('Image MIME type, dimensions or animation are not supported.');
+      image=image.rotate();
+      if(width||height)image=image.resize({width,height,fit:options.resize||'cover',position:options.crop||'center',withoutEnlargement:true});
+      if(rotate)image=image.rotate(rotate);
+      const format=options.format&&options.format!=='original'?options.format:inputFormat;
+      switch(format){case'jpeg':image=image.jpeg({quality});break;case'png':image=image.png({quality});break;case'webp':image=image.webp({quality});break;case'avif':image=image.avif({quality});break;default:throw new Error('Invalid image format.');}
+      const {data,info}=await image.toBuffer({resolveWithObject:true});
+      if(data.length>MAX_TRANSFORM_BYTES||info.width>4096||info.height>4096||info.width*info.height>MAX_TRANSFORM_PIXELS)throw new Error('Image output exceeds transform limits.');
+      return{buffer:data,mimeType:'image/'+format,etag:createHash('sha256').update(data).digest('hex')};
+    }finally{this.activeTransforms--;}
+  }
   public async applyLifecycle(ctx:StorageOpContext,bucketName:string):Promise<{expiredObjects:number;abortedMultipart:number}>{
     if(!['owner','admin','developer','service'].includes(ctx.role)||ctx.apiKeyType)throw new Error('Lifecycle management is not allowed.');
     const bucketDef=await this.getBucket(ctx,bucketName);if(!bucketDef)throw new Error('Bucket not found.');
@@ -434,7 +480,19 @@ export class RealStorageEngine {
     for(const upload of expired)if(await this.abortMultipart(service,upload.id))abortedMultipart++;
     return {expiredObjects,abortedMultipart};
   }
-  public corsHeaders(bucketDef:StorageBucketDef,origin:string,method:string):Record<string,string> { for(const rule of (bucketDef.corsConfig||[])){if(!(rule.allowedOrigins.includes('*')||rule.allowedOrigins.includes(origin)))continue;if(!rule.allowedMethods.includes(method as any))continue;return {'Access-Control-Allow-Origin':rule.allowedOrigins.includes('*')?'*':origin,'Access-Control-Allow-Methods':rule.allowedMethods.join(', '),'Access-Control-Allow-Headers':(rule.allowedHeaders||[]).join(', '),'Access-Control-Expose-Headers':(rule.exposedHeaders||['ETag','Content-Range']).join(', '),'Access-Control-Max-Age':String(Math.min(Math.max(rule.maxAgeSeconds||3600,0),86400)),'Vary':'Origin'};} return {}; }
+  public corsHeaders(bucketDef:StorageBucketDef,origin:string,method:string,requestedHeaders:string[]=[]):Record<string,string>{
+    // Public object delivery is GET/HEAD only. CORS is not an authentication grant.
+    if(!['GET','HEAD'].includes(method)||origin==='null')return {};
+    try{if(new URL(origin).origin!==origin||!/^https?:\/\//.test(origin))return {};}catch{return {};}
+    if(requestedHeaders.length>50||requestedHeaders.some(h=>!(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/).test(h)))return {};
+    for(const rule of (bucketDef.corsConfig||[])){
+      if(!(rule.allowedOrigins.includes('*')||rule.allowedOrigins.includes(origin))||!rule.allowedMethods.includes(method as any))continue;
+      const permitted=(rule.allowedHeaders||[]).map(h=>h.toLowerCase());
+      if(requestedHeaders.some(h=>!permitted.includes('*')&&!permitted.includes(h.toLowerCase())))continue;
+      return {'Access-Control-Allow-Origin':rule.allowedOrigins.includes('*')?'*':origin,'Access-Control-Allow-Methods':rule.allowedMethods.filter(m=>m==='GET'||m==='HEAD').join(', '),'Access-Control-Allow-Headers':(rule.allowedHeaders||[]).join(', '),'Access-Control-Expose-Headers':(rule.exposedHeaders||['ETag','Content-Range']).join(', '),'Access-Control-Max-Age':String(Math.min(Math.max(rule.maxAgeSeconds??3600,0),86400)),'Vary':'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'};
+    }
+    return {};
+  }
   /**
    * Exports the PostgreSQL metadata and the exact MinIO object bytes for one
    * project environment.  This is intentionally kept in the real engine: the
@@ -507,8 +565,25 @@ export class RealStorageEngine {
     });
     // Previous and abandoned restore keys are reclaimed only after metadata commit.
   }
-  public signedToken(ctx: StorageOpContext, bucketName: string, rawPath: string, operation: 'read' | 'upload', expiresIn: number): { token: string; expiresAt: string } { requireBucketAccess(ctx,bucketName); const path = StoragePathUtils.normalizePath(rawPath); if (!path) throw new Error('Invalid object path.'); const expiresAt = new Date(Date.now()+Math.min(Math.max(expiresIn || 60,1),604800)*1000).toISOString(); const payload = Buffer.from(JSON.stringify({ o:ctx.organizationId,p:ctx.projectId,e:ctx.environmentId,b:bucketName,k:path,op:operation,exp:expiresAt })).toString('base64url'); return { token: `${payload}.${createHmac('sha256',config.jwtSecret).update(payload).digest('base64url')}`, expiresAt }; }
-  public resolveToken(token: string, operation: 'read' | 'upload'): { ctx: StorageOpContext; bucket: string; path: string } | null {
+  public signedToken(ctx:StorageOpContext,bucketName:string,rawPath:string,operation:'read'|'upload',expiresIn:number,uploadBucketId?:string):{token:string;expiresAt:string}{
+    requireBucketAccess(ctx,bucketName);
+    const path=StoragePathUtils.normalizePath(rawPath);
+    if(!path||!StoragePathUtils.isValidBucketName(bucketName)||!Number.isSafeInteger(expiresIn)||expiresIn<1)throw new Error('Invalid signed URL input.');
+    if(operation==='upload'&&(!uploadBucketId||!/^bkt_[a-f0-9]{20}$/.test(uploadBucketId)))throw new Error('Signed upload requires a bucket binding.');
+    const expiresAt=new Date(Date.now()+Math.min(expiresIn,operation==='upload'?300:604800)*1000).toISOString();
+    const payload=Buffer.from(JSON.stringify({o:ctx.organizationId,p:ctx.projectId,e:ctx.environmentId,b:bucketName,k:path,op:operation,exp:expiresAt,...(operation==='upload'?{bid:uploadBucketId,jti:randomUUID()}: {})})).toString('base64url');
+    return{token:`${payload}.${createHmac('sha256',config.jwtSecret).update(payload).digest('base64url')}`,expiresAt};
+  }
+  public async signedUploadToken(ctx:StorageOpContext,bucketName:string,rawPath:string,expiresIn:number){
+    const bucketDef=await this.getBucket(ctx,bucketName);
+    if(!bucketDef)throw new Error('Bucket not found.');
+    const normalized=StoragePathUtils.normalizePath(rawPath);
+    if(!normalized)throw new Error('Invalid object path.');
+    const existing=await postgres.query('SELECT id FROM storage_objects WHERE bucket_id=$1 AND path=$2',[bucketDef.id,normalized]);
+    if(existing.length)throw Object.assign(new Error('Signed upload requires a new object path.'),{code:'SIGNED_UPLOAD_CONFLICT'});
+    return this.signedToken(ctx,bucketName,normalized,'upload',expiresIn,bucketDef.id);
+  }
+  public resolveToken(token: string, operation: 'read' | 'upload'): { ctx: StorageOpContext; bucket: string; path: string; uploadBinding?:{bucketId:string;jti:string;expires:number} } | null {
     try {
       if(typeof token!=='string'||token.length>16384)return null;
       const parts=token.split('.');
@@ -527,7 +602,8 @@ export class RealStorageEngine {
       if(!StoragePathUtils.isValidBucketName(parsed.b)||parsed.b.toLowerCase()===HOSTING_BUCKET)return null;
       const path=StoragePathUtils.normalizePath(parsed.k);
       if(!path||path!==parsed.k)return null;
-      return {ctx:{organizationId:parsed.o,projectId:parsed.p,environmentId:parsed.e,role:'service',userId:'signed-url'},bucket:parsed.b,path};
+      if(operation==='upload'&&(!/^bkt_[a-f0-9]{20}$/.test(parsed.bid||'')||typeof parsed.jti!=='string'||!/^[a-f0-9-]{36}$/.test(parsed.jti)||expires-Date.now()>300000))return null;
+      return {ctx:{organizationId:parsed.o,projectId:parsed.p,environmentId:parsed.e,role:'service',userId:'signed-url'},bucket:parsed.b,path,...(operation==='upload'?{uploadBinding:{bucketId:parsed.bid,jti:parsed.jti,expires}}:{})};
     } catch { return null; }
   }
 }
