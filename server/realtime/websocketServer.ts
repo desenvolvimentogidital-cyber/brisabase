@@ -214,6 +214,13 @@ export class RealtimeWebSocketServer {
     const channel = message.channel || '';
     if (!RealtimePermissionEngine.isValidChannel(channel)) return this.sendError(connection.socket, 'INVALID_CHANNEL', 'Invalid channel name.');
     if(!RealtimePermissionEngine.canJoinPrivate(channel,connection))return this.sendError(connection.socket,'FORBIDDEN','Private channel access denied.');
+    // Channel membership is case-insensitive in the shared manager. A single
+    // socket must not register two aliases for the same membership, otherwise
+    // leaving one alias removes the shared membership while retaining the other.
+    const alias = [...connection.channels].find(name => name.toLowerCase() === channel.toLowerCase());
+    if (alias !== undefined && alias !== channel) {
+      return this.sendError(connection.socket, 'CHANNEL_ALIAS_CONFLICT', 'Use the existing channel spelling until you leave it.');
+    }
     if (!connection.channels.has(channel) && connection.channels.size >= MAX_CHANNELS_PER_CONNECTION) {
       return this.sendError(connection.socket, 'CHANNEL_LIMIT_EXCEEDED', `At most ${MAX_CHANNELS_PER_CONNECTION} channels are allowed per connection.`);
     }

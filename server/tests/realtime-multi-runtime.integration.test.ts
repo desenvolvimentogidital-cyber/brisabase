@@ -25,8 +25,36 @@ async function main(){
     const [a,b,isolated]=await Promise.all([connect(base),connect(peer),connect(peer)]);
     await Promise.all([a,b].map(c=>c.request({type:'join',channel},m=>m.type==='joined'&&m.channel===channel)));
     await isolated.request({type:'join',channel:channel+'-isolated'},m=>m.type==='joined');
-    const forbidden=await a.request({type:'join',channel:'private:user:other'},m=>m.type==='error');
-    assert.equal(forbidden.error.code,'FORBIDDEN');
+    for(const client of [a,b]){
+      for(const privateName of ['private:user:other','PRIVATE:USER:OTHER','private:custom:'+channel]){
+        const forbidden=await client.request({type:'join',channel:privateName},m=>m.type==='error');
+        assert.equal(forbidden.error.code,'FORBIDDEN');
+        const subscription=await client.request({type:'subscribe',channel:privateName,schema:'public',table:fixture.table,event:'INSERT'},m=>m.type==='error');
+        assert.equal(subscription.error.code,'FORBIDDEN');
+        const broadcast=await client.request({type:'broadcast',channel:privateName,event:'proof',payload:{}},m=>m.type==='error');
+        assert.equal(broadcast.error.code,'NOT_JOINED');
+        const presence=await client.request({type:'presence',channel:privateName,event:'track',state:{}},m=>m.type==='error');
+        assert.equal(presence.error.code,'NOT_JOINED');
+      }
+    }
+    assert.match(fixture.apiKey,/^bb_srv_/,'Private service channel proof requires a disposable service key.');
+    const serviceChannel='private:service:'+channel;
+    await Promise.all([a,b].map(c=>c.request({type:'join',channel:serviceChannel},m=>m.type==='joined'&&m.channel===serviceChannel)));
+    const serviceDelivery=b.wait(m=>m.type==='broadcast'&&m.channel===serviceChannel&&m.event==='private-proof');
+    a.send({type:'broadcast',channel:serviceChannel,event:'private-proof',payload:{proof:true}});
+    assert.deepEqual((await serviceDelivery).payload,{proof:true});
+    await Promise.all([a,b].map(c=>c.request({type:'leave',channel:serviceChannel},m=>m.type==='left'&&m.channel===serviceChannel)));
+    const aliasChannel=channel+'-alias';
+    await a.request({type:'join',channel:aliasChannel},m=>m.type==='joined');
+    const alias=aliasChannel.toUpperCase();
+    const aliasJoin=await a.request({type:'join',channel:alias},m=>m.type==='error');
+    assert.equal(aliasJoin.error.code,'CHANNEL_ALIAS_CONFLICT');
+    const aliasSubscribe=await a.request({type:'subscribe',channel:alias,schema:'public',table:fixture.table,event:'INSERT'},m=>m.type==='error');
+    assert.equal(aliasSubscribe.error.code,'CHANNEL_ALIAS_CONFLICT');
+    await a.request({type:'leave',channel:aliasChannel},m=>m.type==='left');
+    await a.request({type:'join',channel:alias},m=>m.type==='joined'&&m.channel===alias);
+    await a.request({type:'leave',channel:alias},m=>m.type==='left');
+    console.log('E02-RT private reserved channels and case alias membership: PASS');
     const bad=await a.request({type:'broadcast',channel,event:[],payload:{}},m=>m.type==='error');assert.equal(bad.error.code,'INVALID_BROADCAST_EVENT');
     const received=b.wait(m=>m.type==='broadcast'&&m.event==='proof');
     const leaked:unknown[]=[];

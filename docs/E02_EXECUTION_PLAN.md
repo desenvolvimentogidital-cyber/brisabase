@@ -128,12 +128,12 @@ Status original do dossiê não equivale a homologação. Todos os itens começa
 | 05-01 | WebSockets | Existente | Aceite técnico F/G: WebSocket real Docker, autenticação serializada, escopo e revogação de chave ao vivo. |
 | 05-02 | Eventos de alteração do banco | Existente | Aceite técnico F/G: Docker WebSocket CDC INSERT/UPDATE/DELETE e isolamento; teste V2 real local. |
 | 05-03 | Subscriptions | Existente | Aceite técnico F/G: Subscription lifecycle e conexão real; produção descartável provou join pipeline e rebind negado. |
-| 05-04 | Broadcast | Existente | Parcial: Broadcast Manager testado em suíte; falta distribuição real multi-instância e negativos completos. |
-| 05-05 | Presence | Existente | Parcial: Presence track/untrack/sync testados; falta prova real multi-instância e reconexão. |
+| 05-04 | Broadcast | Existente | Aceite técnico: RT-FINAL-2 run 53328525758, Docker 165153994515: broadcast bidirecional entre runtimes reais, exclusão de eco, isolamento e evento inválido; aceite técnico efêmero, sem garantia de entrega durável. |
+| 05-05 | Presence | Existente | Aceite técnico: RT-FINAL-2 run 53328525758, Docker 165153994515: estado compartilhado, track/untrack, remoção após desconexão e reconexão entre runtimes; aceite técnico. |
 | 05-06 | Canais privados | Existente | Parcial: Negativos de ambiente e canal protegido browser; granularidade de políticas de canais pendente. |
 | 05-07 | Filtros de eventos | Existente | Parcial: Filtro coluna/operação testado em suíte; falta matriz real de autorização e filtros. |
 | 05-08 | Reconexão automática | Existente | Parcial: Replay/restart aprovado; falta prova de reconexão automática SDK em perda de rede Android. |
-| 05-09 | Redis Pub/Sub | Existente | Parcial: Redis/Valkey e replay sem Redis comprovados; multi-instância Pub/Sub pendente. |
+| 05-09 | Redis Pub/Sub | Existente | Aceite técnico: RT-FINAL-2 run 53328525758, RustFS/executor 165153994378: Pub/Sub entre processos em Redis e Valkey, escopo e exclusão de eco; Docker confirmou recuperação durável durante outage. Aceite técnico, não HA de produção. |
 | 05-10 | Controle de conexões | Existente | Parcial: 12 conexões/revogação ao vivo; limites concorrentes e multi-instância pendentes. |
 | 05-11 | Rate limiting distribuído | Existente | Parcial: Rate limiting em suíte e Redis real; prova distribuída sob concorrência e degradação pendente. |
 | 05-12 | Recuperação de eventos perdidos | Parcial | Aceite técnico F/G: Replay durável 12 conexões após restart, repetição antes do ACK e ausência após ACK em dois cenários. |
@@ -159,3 +159,7 @@ E02-H 6/6 confirmado no run 53058714584; extração seletiva e insights locais a
 E02-I 6/6 confirmado; E02-J concentra módulo 1 (03-01/02/03/04/10/11/12/13/14/15/16/18/20). Atualização de evidência 03-03/04, testes Passkey/MFA e revogação; consultar registro individual para estado corrente. Contagem 19/64/19; sem aceite de SSO/Android ou E02 integral.
 
 E02-J aprovada 6/6; MFA servidor aceito, Passkeys software comprovadas. E02-K concentra cadastro/MFA, expiração e política de métodos passwordless, proteção de desvinculação, single-use SSO. 20/63/19; ver E02_AUTH_MODULE.md. Aguardando homologação.
+
+## RT-FINAL-2 homologado / RT-FINAL-3 candidato — canais privados e aliases
+
+[Run 53328525758](https://github.com/desenvolvimentogidital-cyber/brisabase/actions/runs/53328525758), SHA `f57a6b20d07774cb240bfd90b0655fed3162c012`, 6/6 success. Jobs policy 165153420934, RustFS/executor 165153994378, CodeQL 165153994453 (0 resultados/567 artifacts), Redis 165153994466, Valkey 165153994480, Docker/browser 165153994515. Logs confirmam IPC Pub/Sub real em Redis e Valkey, reconexão SDK após interrupção, dois runtimes completos, Presence e outage preservando replay. Aceites técnicos 05-04, 05-05, 05-09. Realtime 9 verdes/3 parciais/1 pendente; E02 45/41/16 (102). 05-06 permanece parcial: políticas arbitrárias não comprovadas; 05-08 permanece parcial: Android físico não comprovado; 05-10 permanece parcial: controle global multi-host não comprovado. RT-FINAL-3 corrige registro duplicado de aliases de caixa no mesmo socket, pois o gerenciador de canais compartilha uma chave case-insensitive; a saída de um alias removia a associação compartilhada deixando outro alias ativo no socket. Teste real acrescenta negativas em join/subscribe/broadcast/presence, serviço positivo entre runtimes e rejeição de alias em join/subscribe até saída. Candidato, ainda não homologado; mantém testes anteriores, limites, escopo de recuperação e 16 vermelhos intactos. Sem produção, merge ou contratação.
