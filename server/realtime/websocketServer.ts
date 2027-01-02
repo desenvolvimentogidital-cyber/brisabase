@@ -324,7 +324,7 @@ export class RealtimeWebSocketServer {
   private async broadcast(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     if (!connection.channels.has(channel)) return this.sendError(connection.socket, 'NOT_JOINED', 'Join a channel before broadcasting.');
-    const permission = RealtimePermissionEngine.canBroadcast(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, role: connection.role }), channel);
+    const permission = RealtimePermissionEngine.canBroadcast(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, apiKeyType: connection.apiKeyType, role: connection.role }), channel);
     if (!permission.allowed) return this.sendError(connection.socket, 'FORBIDDEN', permission.reason || 'Broadcast is not permitted.');
     const rate = await realtimeEngine.rateLimiter.checkBroadcastDistributed(connection.projectId, connection.environmentId);
     if (!rate.allowed) return this.sendError(connection.socket, 'BROADCAST_RATE_LIMITED', 'Broadcast rate limit exceeded.');
@@ -345,20 +345,25 @@ export class RealtimeWebSocketServer {
   private async presence(connection: RealtimeConnection, message: RealtimeClientMessage): Promise<void> {
     const channel = message.channel || '';
     if (!connection.channels.has(channel)) return this.sendError(connection.socket, 'NOT_JOINED', 'Join a channel before using presence.');
-    const permission = RealtimePermissionEngine.canPresence(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, role: connection.role }), channel);
+    const permission = RealtimePermissionEngine.canPresence(RealtimePermissionEngine.buildAuthorizationContext({ valid: true, organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, apiKeyType: connection.apiKeyType, role: connection.role }), channel);
     if (!permission.allowed) return this.sendError(connection.socket, 'FORBIDDEN', permission.reason || 'Presence is not permitted.');
     if (!['track', 'untrack', 'sync'].includes(message.event || 'sync')) return this.sendError(connection.socket, 'INVALID_PRESENCE_EVENT', 'Unsupported presence event.');
     if (message.event === 'track') {
-      await sharedPresence.track(connection,channel,message.state||{});
-      realtimeEngine.presenceManager.track(connection.projectId, connection.environmentId, channel, connection.id, connection.userId || 'anonymous', message.state || {});
+      const state=message.state??{};
+      if(typeof state!=='object'||state===null||Array.isArray(state)||Buffer.byteLength(JSON.stringify(state),'utf8')>2048)return this.sendError(connection.socket,'INVALID_PRESENCE_STATE','Presence state must be an object of at most 2 KiB.');
+      await sharedPresence.track(connection,channel,state);
+      if(connection.socket.readyState!==WebSocket.OPEN||!realtimeEngine.connectionManager.getConnection(connection.id)||(connection.authorizedUntil??0)<=Date.now()){await sharedPresence.remove(connection,channel);return;}
+      realtimeEngine.presenceManager.track(connection.projectId, connection.environmentId, channel, connection.id, connection.userId || 'service', state);
+      this.send(connection.socket,{type:'presence_state',channel,ref:message.ref,state:config.testMode?realtimeEngine.presenceManager.getPresenceState(connection.projectId,connection.environmentId,channel):await sharedPresence.sync(connection,channel)});
       realtimeEngine.logAudit('realtime.presence_join', { organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, metadata: { channel } });
     } else if (message.event === 'untrack') {
       await sharedPresence.remove(connection,channel);
       realtimeEngine.presenceManager.untrack(connection.projectId, connection.environmentId, channel, connection.id);
+      this.send(connection.socket,{type:'presence_state',channel,ref:message.ref,state:config.testMode?realtimeEngine.presenceManager.getPresenceState(connection.projectId,connection.environmentId,channel):await sharedPresence.sync(connection,channel)});
       realtimeEngine.logAudit('realtime.presence_leave', { organizationId: connection.organizationId, projectId: connection.projectId, environmentId: connection.environmentId, userId: connection.userId, metadata: { channel } });
     } else {
       if(config.testMode)realtimeEngine.presenceManager.sync(connection.projectId, connection.environmentId, channel, connection.id);
-      else this.send(connection.socket,{type:'presence_state',channel,state:await sharedPresence.sync(connection,channel)});
+      else this.send(connection.socket,{type:'presence_state',channel,ref:message.ref,state:await sharedPresence.sync(connection,channel)});
     }
   }
 

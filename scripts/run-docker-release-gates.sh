@@ -10,6 +10,7 @@ STORAGE_RESTART_FIXTURE=""
 PRODUCTION_COMPOSE=()
 LOCAL_STARTED=false
 PRODUCTION_STARTED=false
+RT_PEER_CONTAINER=""
 
 cd "$PROJECT_ROOT"
 mkdir -p artifacts test-results
@@ -20,6 +21,7 @@ exec > >(tee "$VALIDATION_LOG") 2>&1
 cleanup() {
   local exit_code=$?
   set +e
+  if [[ -n "$RT_PEER_CONTAINER" ]]; then docker rm -f "$RT_PEER_CONTAINER" >/dev/null 2>&1; fi
   if [[ "$PRODUCTION_STARTED" == "true" && ${#PRODUCTION_COMPOSE[@]} -gt 0 ]]; then
     if [[ $exit_code -ne 0 ]]; then
       # Capture only container state/exit/OOM/restarts, not environment,
@@ -268,6 +270,15 @@ printf 'E02-ST-D multipart process RSS: baseline=%s KiB peak=%s KiB delta=%s KiB
 ((rss_delta<=163840))
 echo 'E02-ST-D multipart bounded memory qualification: PASS'
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
+# A second complete runtime shares only the disposable backend dependencies.
+assert_disposable_project "$PRODUCTION_PROJECT"
+RT_PEER_PORT="$(available_loopback_port)"
+RT_PEER_CONTAINER="brisabase-release-production-realtime-peer"
+"${PRODUCTION_COMPOSE[@]}" run --detach --no-deps --name "$RT_PEER_CONTAINER" --publish "127.0.0.1:$RT_PEER_PORT:3000" brisabase >/dev/null
+if ! wait_for_readiness "http://127.0.0.1:$RT_PEER_PORT/health/required" 120 'Realtime peer runtime'; then exit 1; fi
+BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" BRISABASE_RT_PEER_URL="http://127.0.0.1:$RT_PEER_PORT" node --import tsx server/tests/realtime-multi-runtime.integration.test.ts
+docker rm -f "$RT_PEER_CONTAINER" >/dev/null
+RT_PEER_CONTAINER=""
 # Prove the existing lifecycle timer, not merely its manual HTTP operation.
 # Prepare exact disposable fixtures, age them, then recreate the restricted
 # runtime with the short interval allowed exclusively by the QA overlay.

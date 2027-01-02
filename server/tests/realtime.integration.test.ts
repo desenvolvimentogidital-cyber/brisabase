@@ -119,7 +119,18 @@ async function run(): Promise<void> {
     await sdkChannel!.subscribe();
     projectDbManager.insertRow(organizationId, projectId, environmentId, 'products', { name: 'SDK Realtime product' });
     assert((await sdkEvent).new.name === 'SDK Realtime product', 'SDK must wait for authenticated Realtime connection before subscribing.');
+    const resumed=new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>{off();reject(Error('SDK automatic reconnect timed out.'));},10000);
+      const off=sdkChannel!.onStateChange(state=>{if(state==='connected'){clearTimeout(timer);off();resolve();}});
+    });
+    const sdkConnection=realtimeEngine.connectionManager.getConnections(projectId,environmentId).find(c=>c.channels.has('sdk-products'));
+    assert(sdkConnection,'SDK connection must exist before interruption.');
+    sdkConnection.socket.terminate();
+    await resumed;
+    const newConnection=realtimeEngine.connectionManager.getConnections(projectId,environmentId).find(c=>c.channels.has('sdk-products'));
+    assert(newConnection&&newConnection.id!==sdkConnection.id&&newConnection.subscriptions.size===1,'SDK must authenticate and restore exactly one subscription before reporting connected.');
     await sdkChannel!.unsubscribe();
+    console.log('E02-RT consolidated SDK reconnect and resubscription after socket interruption: PASS');
     console.log('Realtime WebSocket integration test passed.');
   } finally {
     socket.terminate();

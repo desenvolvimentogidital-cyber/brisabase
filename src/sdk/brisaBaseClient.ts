@@ -48,6 +48,9 @@ export class BrisaBaseRealtimeChannel {
   private reconnectDelay = 1000;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private presenceState: Record<string, any> = {};
+  private trackedMetadata: Record<string, any> | undefined;
+  private subscriptionPromise?: Promise<this>;
+  private ready = false;
   private connectionState: RealtimeConnectionState = 'disconnected';
   private stateCallbacks = new Set<(state: RealtimeConnectionState) => void>();
   private subscribeResolve?: (channel: this) => void;
@@ -69,13 +72,14 @@ export class BrisaBaseRealtimeChannel {
 
   public async subscribe(): Promise<this> {
     if (this.connectionState === 'connected' && this.subscribed) return this;
+    if(this.subscriptionPromise)return this.subscriptionPromise;
     this.subscribed = true;
+    this.reconnectAttempts=0;
     this.setConnectionState('connecting');
-    return new Promise<this>((resolve, reject) => {
-      this.subscribeResolve = resolve;
-      this.subscribeReject = reject;
-      this.connect();
-    });
+    this.subscriptionPromise=new Promise<this>((resolve,reject)=>{this.subscribeResolve=resolve;this.subscribeReject=reject;});
+    const pending=this.subscriptionPromise;
+    if(!this.ws&&!this.reconnectTimer)this.connect();
+    return pending;
   }
 
   public async unsubscribe(): Promise<void> {
@@ -85,7 +89,12 @@ export class BrisaBaseRealtimeChannel {
     }
     this.subscribed = false;
     this.joined = false;
+    this.ready=false;
+    this.trackedMetadata=undefined;
+    this.presenceState={};
+    this.failSubscribe(new Error('Realtime subscription cancelled.'));
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer=null;
     if (this.subscribeTimer) clearTimeout(this.subscribeTimer);
     if (this.ws) {
       this.ws.close();
@@ -106,7 +115,8 @@ export class BrisaBaseRealtimeChannel {
   }
 
   public track(metadata: Record<string, any> = {}): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    this.trackedMetadata=JSON.parse(JSON.stringify(metadata));
+    if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({
         type: 'presence',
         channel: this.channelName,
@@ -117,7 +127,8 @@ export class BrisaBaseRealtimeChannel {
   }
 
   public untrack(): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    this.trackedMetadata=undefined;
+    if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({
         type: 'presence',
         channel: this.channelName,
@@ -141,12 +152,14 @@ export class BrisaBaseRealtimeChannel {
 
   private connect(): void {
     const wsUrl = this.buildWebSocketUrl();
-    this.ws = new WebSocket(wsUrl);
+    this.joined=false;this.ready=false;this.acknowledgedSubscriptions=0;
+    const socket = new WebSocket(wsUrl);
+    this.ws=socket;
+    this.subscribeTimer=setTimeout(()=>{if(this.ws===socket&&!this.ready){this.failSubscribe(new Error('Realtime connection timed out.'));socket.close();}},10_000);
 
-    this.ws.onopen = () => {
+    socket.onopen = () => {
+      if(this.ws!==socket||!this.subscribed)return;
       this.setConnectionState('connecting');
-      this.reconnectAttempts = 0;
-      this.reconnectDelay = 1000;
 
       // Authenticate
       this.ws?.send(JSON.stringify({
@@ -157,10 +170,10 @@ export class BrisaBaseRealtimeChannel {
         environmentId: this.client.getEnvironmentId(),
       }));
 
-      this.subscribeTimer = setTimeout(() => this.failSubscribe(new Error('Realtime connection timed out.')), 10_000);
     };
 
-    this.ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if(this.ws!==socket||!this.subscribed)return;
       try {
         const msg = JSON.parse(event.data);
         this.handleServerMessage(msg);
@@ -169,17 +182,15 @@ export class BrisaBaseRealtimeChannel {
       }
     };
 
-    this.ws.onclose = () => {
-      this.setConnectionState('disconnected');
-      this.ws = null;
-      if (this.subscribed) {
-        this.scheduleReconnect();
-      }
+    socket.onclose = () => {
+      if(this.ws!==socket)return;
+      if(this.subscribeTimer)clearTimeout(this.subscribeTimer);
+      this.subscribeTimer=null;this.joined=false;this.ready=false;this.presenceState={};
+      this.ws=null;
+      if(this.subscribed){this.setConnectionState('disconnected');this.scheduleReconnect();}
     };
 
-    this.ws.onerror = () => {
-      this.setConnectionState('error');
-    };
+    socket.onerror = () => { if(this.ws===socket)this.setConnectionState('error'); };
   }
 
   private handleServerMessage(msg: any): void {
@@ -192,7 +203,6 @@ export class BrisaBaseRealtimeChannel {
         // on the transport notification races authentication and is rejected
         // by the server with NOT_AUTHENTICATED.
         if (!msg.payload?.connectionId) break;
-        this.setConnectionState('connected');
         this.ws.send(JSON.stringify({ type: 'join', channel: this.channelName }));
         break;
       }
@@ -250,7 +260,7 @@ export class BrisaBaseRealtimeChannel {
       }
       case 'error': {
         this.dispatchCallbacks('error', { error: msg.error });
-        if (!this.joined) this.failSubscribe(new Error(msg.error?.message || 'Realtime protocol error.'));
+        if (!this.ready) {this.failSubscribe(new Error(msg.error?.message || 'Realtime protocol error.'));void this.unsubscribe();}
         break;
       }
     }
@@ -269,7 +279,10 @@ export class BrisaBaseRealtimeChannel {
   }
 
   private scheduleReconnect(): void {
+    if (!this.subscribed || this.reconnectTimer) return;
     if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      this.subscribed=false;
+      this.failSubscribe(new Error('Realtime reconnect attempts exhausted.'));
       this.setConnectionState('closed');
       return;
     }
@@ -280,7 +293,8 @@ export class BrisaBaseRealtimeChannel {
     this.reconnectDelay = delay + Math.floor(Math.random() * Math.min(1_000, delay / 2));
 
     this.reconnectTimer = setTimeout(() => {
-      this.connect();
+      this.reconnectTimer=null;
+      if(this.subscribed&&!this.ws)this.connect();
     }, this.reconnectDelay);
   }
 
@@ -290,12 +304,16 @@ export class BrisaBaseRealtimeChannel {
   }
 
   private resolveSubscribeIfReady(): void {
-    if (!this.joined || this.acknowledgedSubscriptions < this.expectedSubscriptions) return;
+    if (this.ready || !this.joined || this.acknowledgedSubscriptions < this.expectedSubscriptions) return;
+    this.ready=true;this.reconnectAttempts=0;this.reconnectDelay=1000;
     if (this.subscribeTimer) clearTimeout(this.subscribeTimer);
     this.subscribeTimer = null;
     const resolve = this.subscribeResolve;
     this.subscribeResolve = undefined;
     this.subscribeReject = undefined;
+    this.subscriptionPromise=undefined;
+    if(this.trackedMetadata!==undefined)this.track(this.trackedMetadata);
+    this.setConnectionState('connected');
     resolve?.(this);
   }
 
@@ -305,6 +323,7 @@ export class BrisaBaseRealtimeChannel {
     const reject = this.subscribeReject;
     this.subscribeResolve = undefined;
     this.subscribeReject = undefined;
+    this.subscriptionPromise=undefined;
     reject?.(error);
   }
 

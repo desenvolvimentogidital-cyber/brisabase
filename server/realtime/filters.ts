@@ -1,5 +1,5 @@
 import { RealtimeCdcEvent, RealtimeSubscription } from './types';
-import { RealtimePermissionEngine } from './authorization';
+import { isProtectedField } from './protectedFields';
 
 export class EventFilterEngine {
   private static readonly ALLOWED_OPERATORS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'ilike', 'in']);
@@ -33,7 +33,7 @@ export class EventFilterEngine {
     if (typeof filterStr !== 'string' || Buffer.byteLength(filterStr, 'utf8') > 512) return false;
     const match = /^([A-Za-z_][A-Za-z0-9_]*)=(eq|neq|gt|gte|lt|lte|ilike|in)\.(.+)$/i.exec(filterStr.trim());
     if (!match || !this.ALLOWED_OPERATORS.has(match[2].toLowerCase())) return false;
-    return !RealtimePermissionEngine.isProtectedField(match[1]);
+    return !isProtectedField(match[1]);
   }
 
   private static evaluateFilter(filterStr: string, rowData: Record<string, any> | null): boolean {
@@ -51,7 +51,7 @@ export class EventFilterEngine {
     const rawVal = opParts.slice(1).join('.');
 
     // A filter must not disclose fields that are removed from the event payload.
-    if (RealtimePermissionEngine.isProtectedField(field) || !Object.hasOwn(rowData, field)) return false;
+    if (isProtectedField(field) || !Object.hasOwn(rowData, field)) return false;
     const rowVal: unknown = rowData[field];
     if (typeof rowVal !== 'string' && typeof rowVal !== 'number' && typeof rowVal !== 'boolean') return false;
 

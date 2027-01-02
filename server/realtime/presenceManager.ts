@@ -53,7 +53,7 @@ export class RealtimePresenceManager {
     const states = this.presenceMap.get(key) || [];
     const leaving = states.find((s) => s.connectionId === connectionId);
     const filtered = states.filter((s) => s.connectionId !== connectionId);
-    this.presenceMap.set(key, filtered);
+    if(filtered.length)this.presenceMap.set(key,filtered);else this.presenceMap.delete(key);
 
     if (leaving) {
       this.broadcastPresence(projectId, environmentId, channelName, 'presence_leave', leaving, connectionId);
