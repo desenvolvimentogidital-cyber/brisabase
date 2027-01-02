@@ -63,8 +63,9 @@ async function run(){
       stdio:['ignore','ignore','inherit','ipc']
     }));
     try{
+      const exits=workers.map(w=>once(w,'exit'));
       const ready=workers.map(w=>once(w,'message'));
-      await Promise.all(ready);
+      for(const [message] of await Promise.all(ready))assert.equal(message,'ready');
       const replies=workers.map(w=>once(w,'message'));
       const started=Date.now();
       for(const w of workers)w.send('go');
@@ -76,6 +77,7 @@ async function run(){
         for(let i=0;i<3;i++)totals[i]+=Number(counts[i]);
       }
       assert.deepEqual(totals,[12,12,12],'Two processes share one quota per scoped counter.');
+      for(const [code,signal] of await Promise.all(exits)){assert.equal(code,0,'Rate worker must exit successfully.');assert.equal(signal,null);}
       await delay(1200);
       assert.equal((await limiter.checkMessageDistributed(scope,'a')).allowed,true);
       const orphan=`rate:realtime:message:${scope}:orphan`;
@@ -86,13 +88,21 @@ async function run(){
       const receiver=fork(process.argv[1],['broadcast-worker'],{execArgv:['--import','tsx'],env:{...process.env,BRISABASE_RT_RATE_SCOPE:scope},stdio:['ignore','ignore','inherit','ipc']});
       const transport=new RealtimeTransport();let echo=0;
       try{
-        await once(receiver,'message');
+        const receiverExit=once(receiver,'exit');
+        const [readyMessage]=await once(receiver,'message');
+        assert.equal(readyMessage,'ready');
         await transport.init(async()=>{},()=>{echo++;});
         const result=once(receiver,'message');
         assert.equal(await transport.publishBroadcast({organizationId:scope,projectId:scope,environmentId:'a',channel:'room',event:'proof',payload:{proof:'distributed'},senderConnectionId:'sender'}),true);
         assert.equal(await transport.publishBroadcast({organizationId:scope,projectId:scope,environmentId:'a',channel:'room',event:'x'.repeat(129),payload:{proof:'invalid'},senderConnectionId:'sender'}),false);
         receiver.send('verify');
-        assert.deepEqual(await result,['broadcast-pass']);
+        // Node's IPC message event supplies (message, sendHandle), even when
+        // no handle is transferred. Assert the payload, not the argument tuple.
+        const [reply]=await result;
+        assert.equal(reply,'broadcast-pass');
+        const [code,signal]=await receiverExit;
+        assert.equal(code,0,'Broadcast worker must exit successfully.');
+        assert.equal(signal,null);
         assert.equal(echo,0);
         console.log('E02-RT-C actual cache Pub/Sub between processes, scoped recipient fanout, sender/echo exclusion: PASS');
       }finally{if(receiver.connected)receiver.kill();await transport.close();}
