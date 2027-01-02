@@ -196,6 +196,29 @@ jobs:
         run: node -e 'if(process.versions.node.split(".")[0]!=="22")process.exit(1)' && npm --version
       - run: npm ci
       - run: npm run release:manifest:verify
+      - name: Qualify atomic distributed Realtime rate limits with Redis and Valkey
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in redis:7.4.5-alpine valkey/valkey:8.1.13-alpine; do
+            case "$image" in redis:*) server=redis-server; cli=redis-cli;; valkey/*) server=valkey-server; cli=valkey-cli;; esac
+            name="brisabase-rt-b-cache"
+            password="$(openssl rand -hex 24)"
+            docker run --detach --rm --name "$name" --publish 127.0.0.1::6379 "$image" "$server" --requirepass "$password" >/dev/null
+            trap 'docker rm -f brisabase-rt-b-cache >/dev/null 2>&1 || true' EXIT
+            ready=0
+            for attempt in $(seq 1 40); do
+              if docker exec -e REDISCLI_AUTH="$password" "$name" "$cli" ping 2>/dev/null | grep -q '^PONG'; then ready=1; break; fi
+              sleep 1
+            done
+            test "$ready" = 1
+            port="$(docker port "$name" 6379/tcp | sed -n 's/^127\.0\.0\.1://p')"
+            test -n "$port"
+            BRISABASE_TEST_MODE=true BRISABASE_RT_RATE_PROOF=true REDIS_URL="redis://:$password@127.0.0.1:$port" node --import tsx server/tests/realtime-distributed-rate.integration.test.ts
+            docker rm -f "$name" >/dev/null
+            trap - EXIT
+            echo "Realtime distributed rate qualification: $image PASS"
+          done
       - name: Qualify real S3 operations and scoped IAM
         run: bash scripts/qualify-rustfs-s3.sh
       - name: Qualify alternative MinIO from official source in disposable loopback

@@ -109,7 +109,9 @@ class RedisRuntime {
   /** Atomic fixed-window counter for distributed HTTP middleware. Never fall back in production. */
   public async incrementHttpWindow(key: string, windowMs: number): Promise<{ totalHits: number; resetTime: Date }> {
     if (!Number.isSafeInteger(windowMs) || windowMs <= 0) throw new Error('Invalid rate limit window.');
-    const result: unknown = await this.requireClient().eval(
+    const client = this.requireClient();
+    if (!client.isReady) throw new Error('Redis rate limiter unavailable.');
+    const result: unknown = await client.eval(
       "local count = redis.call('INCR', KEYS[1]); local ttl = redis.call('PTTL', KEYS[1]); if ttl < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); ttl = tonumber(ARGV[1]); end; return {count, ttl}",
       { keys: [this.key(key)], arguments: [String(windowMs)] }
     );

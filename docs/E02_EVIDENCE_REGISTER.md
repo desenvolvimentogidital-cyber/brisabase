@@ -101,7 +101,7 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 05-04 | Parcial | Broadcast Manager testado em suíte; falta distribuição real multi-instância e negativos completos. |
 | 05-05 | Parcial | Presence track/untrack/sync testados; falta prova real multi-instância e reconexão. |
 | 05-06 | Parcial | Negativos de ambiente e canal protegido browser; granularidade de políticas de canais pendente. |
-| 05-07 | Parcial | Filtro coluna/operação testado em suíte; falta matriz real de autorização e filtros. |
+| 05-07 | Aceite técnico | RT-A: filtros de campo/operação reais, escopo, campos protegidos, entradas inválidas e sanitização; não toda expressão RLS. |
 | 05-08 | Parcial | Replay/restart aprovado; falta prova de reconexão automática SDK em perda de rede Android. |
 | 05-09 | Parcial | Redis/Valkey e replay sem Redis comprovados; multi-instância Pub/Sub pendente. |
 | 05-10 | Parcial | 12 conexões/revogação ao vivo; limites concorrentes e multi-instância pendentes. |
@@ -197,3 +197,11 @@ Run 53306063082, SHA da2c32d2b518e9e85c559d0e07728016bca5a774, 6/6. CodeQL 16508
 ## E02-RT-A — Realtime filtros e isolamento (candidato)
 
 Primeiro pacote dos oito parciais Realtime, foco 05-07. Valida tipo e tamanho do filtro antes do parse, rejeita campos protegidos pela mesma regra de sanitização do payload, propriedades herdadas e valores não escalares; protege tipos de schema/table/event na inscrição. Teste real WebSocket e PostgreSQL: filtro de campo e operação, evento positivo, não correspondente, mesmo nome de tabela em outro projeto, assinatura de campos protegidos e entradas inválidas negadas, sanitização de payload. Não homologa antecipadamente 05-07, nem declara prova exaustiva de RLS, Pub/Sub multi-instância, Android ou demais IDs. Realtime 4/8/1; E02 40/46/16. 05-13 e demais vermelhos preservados. Sem contratação, deploy ou merge.
+
+## E02-RT-A homologada — 02/01/2027
+
+Run 53310067004, SHA ec2b487d6dd1ab4d91a014788e648d3186a90d24, 6/6. Docker job 165095508506 confirmou filtro INSERT, campo, isolamento de projeto, negativos de tipo/campo protegido e sanitização; CodeQL job 165095508547 zero resultados (564 artifacts). Aceite técnico 05-07 no escopo testado de filtro de campo/operação e autorização; não implica matriz exaustiva de toda expressão RLS. Realtime 5/13 aceites, 7 parciais, 1 pendente. E02: 41 aceites, 45 parciais, 16 pendentes.
+
+## E02-RT-B — limite distribuído (candidato)
+
+Foco 05-11. Substitui INCR seguido de EXPIRE por Lua atômico existente, corrige TTL ausente, verifica cache pronto e limita espera a 1 segundo com falha fechada; mantém os limites originais e a recuperação local durável. Provas candidatas em Redis e Valkey descartáveis reais, dois processos concorrentes, isolamento de escopo e contadores, recuperação de janela e TTL ausente. Gate Docker adicional nega broadcast durante a parada real de Redis preservando replay PostgreSQL. Não declara aprovação antes dos seis gates; não certifica HA ou perda física. Realtime 5/7/1; E02 41/45/16. Main, serviços pagos, deploy e vermelhos preservados.

@@ -1,5 +1,6 @@
 import { logger } from '../logger';
 import { redisClient } from '../redis';
+import { config } from '../config';
 
 interface RateLimitEntry {
   count: number;
@@ -60,24 +61,33 @@ export class RealtimeRateLimiter {
   }
 
 
-  public async checkMessageDistributed(projectId: string, environmentId: string): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+  private async checkDistributed(key: string, limit: number): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+    if (config.testMode && !config.redisUrl) return this.check(key, limit, 1000);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      const count = await redisClient.increment(`rate:realtime:message:${projectId}:${environmentId}`, 1);
-      return count <= this.maxMessagesPerSecond ? { allowed: true } : { allowed: false, retryAfterSeconds: 1 };
+      // Atomic INCR+PEXPIRE also repairs a counter left without expiry.
+      // A slow cache must not turn an authorization decision into an unbounded wait.
+      const window = await Promise.race([
+        redisClient.incrementHttpWindow(key, 1000),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Realtime rate limit timed out.')), 1000);
+        }),
+      ]);
+      return window.totalHits <= limit ? { allowed: true } : { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((window.resetTime.getTime() - Date.now()) / 1000)) };
     } catch (error) {
-      logger.error('Distributed realtime message rate limit unavailable:', error);
+      logger.error('Distributed realtime rate limit unavailable:', error);
       return { allowed: false, retryAfterSeconds: 1 };
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
     }
   }
 
+  public async checkMessageDistributed(projectId: string, environmentId: string): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+    return this.checkDistributed(`rate:realtime:message:${projectId}:${environmentId}`, this.maxMessagesPerSecond);
+  }
+
   public async checkBroadcastDistributed(projectId: string, environmentId: string): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
-    try {
-      const count = await redisClient.increment(`rate:realtime:broadcast:${projectId}:${environmentId}`, 1);
-      return count <= this.maxBroadcastsPerSecond ? { allowed: true } : { allowed: false, retryAfterSeconds: 1 };
-    } catch (error) {
-      logger.error('Distributed realtime broadcast rate limit unavailable:', error);
-      return { allowed: false, retryAfterSeconds: 1 };
-    }
+    return this.checkDistributed(`rate:realtime:broadcast:${projectId}:${environmentId}`, this.maxBroadcastsPerSecond);
   }
 
   public checkMessageSize(payload: any): { allowed: boolean; reason?: string } {

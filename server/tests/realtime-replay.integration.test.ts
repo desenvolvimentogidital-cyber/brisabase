@@ -20,6 +20,19 @@ async function main(){
     const clients=await Promise.all(Array.from({length:12},()=>connect()));
     for(const {request} of clients)await request({type:'join',channel:'private:service:recovery'},m=>m.type==='joined');
     const {request}=clients[0],channel='private:service:recovery';
+    if(process.env.BRISABASE_REALTIME_REDIS_OUTAGE==='true'){
+      // During the disposable Redis outage, a normal broadcast must fail closed,
+      // but the bounded durable recovery path below must remain available.
+      const ws=clients[0].ws;
+      const denied=new Promise<void>((resolve,reject)=>{
+        const timer=setTimeout(()=>{ws.off('message',on);reject(Error('Redis outage broadcast was not rejected promptly'));},5000);
+        const on=(raw:WebSocket.RawData)=>{const m=JSON.parse(raw.toString());if(m.type==='error'){clearTimeout(timer);ws.off('message',on);if(m.error?.code==='MESSAGE_RATE_LIMITED')resolve();else reject(Error('Unexpected outage response '+m.error?.code));}};
+        ws.on('message',on);
+      });
+      ws.send(JSON.stringify({type:'broadcast',channel,event:'outage-proof',payload:{test:true}}));
+      await denied;
+      console.log('E02-RT-B Redis outage: normal broadcast denied, durable recovery remains available: PASS');
+    }
     await request({type:'subscribe',channel,schema:'public',table:f.table,event:'*',durable:true,cursor:'0'},m=>m.type==='subscribed');
     // A journal page can contain unrelated events in the same environment.
     // Walk pages to exhaustion without assuming a particular fixture order.

@@ -283,7 +283,7 @@ if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'runtime com s
 # Replay path uses PostgreSQL and its own bounded recovery budget. Simulate
 # loss of Redis after the runtime is ready, then restore the disposable service.
 "${PRODUCTION_COMPOSE[@]}" stop redis
-BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
+BRISABASE_REALTIME_REDIS_OUTAGE=true BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
 "${PRODUCTION_COMPOSE[@]}" up --detach redis
 if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'stack após recuperação Redis'; then exit 1; fi
 # Final gate runs only in GitHub's disposable release project; no real deployment.
