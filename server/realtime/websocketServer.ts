@@ -239,7 +239,7 @@ export class RealtimeWebSocketServer {
     const schema = message.schema || 'public';
     const table = message.table || '';
     const event = message.event || '*';
-    if (!RealtimePermissionEngine.isValidChannel(channel) || !table || !['INSERT', 'UPDATE', 'DELETE', '*'].includes(event)) {
+    if (!RealtimePermissionEngine.isValidChannel(channel) || typeof schema !== 'string' || typeof table !== 'string' || typeof event !== 'string' || !table || !['INSERT', 'UPDATE', 'DELETE', '*'].includes(event)) {
       return this.sendError(connection.socket, 'INVALID_SUBSCRIPTION', 'Channel, table, and a valid event are required.');
     }
     if (!EventFilterEngine.isValidFilter(message.filter)) return this.sendError(connection.socket, 'INVALID_FILTER', 'Invalid realtime row filter.');

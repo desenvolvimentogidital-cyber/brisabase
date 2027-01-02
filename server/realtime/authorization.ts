@@ -263,6 +263,11 @@ export class RealtimePermissionEngine {
     return typeof channel === 'string' && channel.length > 0 && channel.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(channel);
   }
 
+  public static isProtectedField(key: string): boolean {
+    const normalized = key.toLowerCase();
+    return ['__proto__','constructor','prototype'].includes(normalized) || this.PROTECTED_FIELDS.has(normalized) || /(?:^|_)(?:password|secret|token|recovery_code)(?:_|$)/.test(normalized);
+  }
+
   public static sanitizeRecord(record: Record<string, any> | null): Record<string, any> | null {
     if (!record) return null;
     const entries: [string, any][] = [];
@@ -270,8 +275,7 @@ export class RealtimePermissionEngine {
       ? value.map(cleanValue)
       : value && typeof value === 'object' ? this.sanitizeRecord(value) : value;
     for (const [key, value] of Object.entries(record)) {
-      const normalized = key.toLowerCase();
-      if (['__proto__','constructor','prototype'].includes(normalized) || this.PROTECTED_FIELDS.has(normalized) || /(?:^|_)(?:password|secret|token|recovery_code)(?:_|$)/.test(normalized)) continue;
+      if (this.isProtectedField(key)) continue;
       entries.push([key,cleanValue(value)]);
     }
     // fromEntries creates own data properties, never invokes a prototype setter.

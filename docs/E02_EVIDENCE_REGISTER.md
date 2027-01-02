@@ -81,18 +81,18 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 03-18 | Aceite técnico | U/W/X/Y4: OIDC e SAML 2.0 SP-initiated com Keycloak real, TLS/CA/IP fixados para OIDC, assinatura RSA-SHA256 de resposta e asserção SAML, origem/cookie, subject explícito, ticket único, JIT restrito, MFA TOTP privilegiado, política obrigatória opt-in com owner de recuperação, revogação e negativas. Run 53275664034 6/6. Aceite do backend/API e navegador no escopo local homologado; não certifica toda implantação empresarial, interface do console, SLO, IdP externo ou SAML multi-host. |
 | 03-20 | Aceite técnico | H/M homologados: eventos reais auth.login_failed, agregação/privacidade/escopo, comparação de falhas recentes com baseline de 50 minutos, limiar variável e supressão em amostras incompletas. Não classifica pessoas ou bloqueia automaticamente. |
 | 04-01 | Aceite técnico | ST-A2: alternância privado/público, leitura pública sem credencial, retorno a privado, método de escrita negado e limpeza do bucket; isolamento de credenciais anterior. Escopo backend local. |
-| 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
+| 04-02 | Aceite técnico | ST-D3: MinIO alternativo e RustFS reais, isolamento IAM, streaming, paginação, falha fechada e restart. |
 | 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
 | 04-04 | Aceite técnico | Gate Docker: SDK retomou 112 MiB após recriação do runtime, SHA-256 e limites físicos. |
 | 04-05 | Aceite técnico | I/ST-A2: signed read/expiry, upload uso único, concorrência, criação sem sobrescrita, expiração, ID original de bucket e stale capability negados. |
 | 04-06 | Aceite técnico | ST-A2: versões imutáveis, rollback por API com checksum e compare-and-swap, duas chamadas concorrentes (200/409), preservação de históricos e negativo de outro tenant. UI/SDK de rollback não certificados. |
 | 04-07 | Aceite técnico | ST-B2/ST-C cumulativo: credenciais, isolamento, claims, RLS sob lock para publicação direta/multipart, copy/move, colisão, delete/restore e tombstone. Escopo API real homologado, não toda expressão de política. |
-| 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. ST-A candidato: limite de bucket/MIME/base64 e ranges. |
+| 04-08 | Aceite técnico | ST-D3: MIME e assinatura limitada nas rotas raw/JSON/signed/multipart; limites de tamanho e negativos, não antivírus. |
 | 04-09 | Aceite técnico | ST-A2: CORS de entrega pública GET/HEAD, preflight, origem/método/header aprovados e negados, max-age zero. CORS não é autenticação, não prova CORS de escrita. |
 | 04-10 | Aceite técnico | ST-C: scheduler real após recriação, expiração lógica com prefixo literal, abort de multipart e preservação de controles; cleanup posterior e regras inválidas negadas. Purge permanente e retenção ampliada de históricos não certificados. |
-| 04-11 | Parcial | Transformações em suíte de Storage; prova real de limites e tamanho pendente. ST-A candidato: limites de entrada, saída, pixels e concorrência local. |
+| 04-11 | Aceite técnico | ST-D3: formatos, dimensões/pixels, entrada/saída limitadas e guardas locais; sem prova de stress multi-host. |
 | 04-12 | Aceite técnico | ST-A2: JPEG, PNG, WebP e AVIF reais por HTTP, MIME e dimensões verificados com decodificação. |
-| 04-13 | Parcial | Multipart real concorrente, streaming assembly, checksum, replay e resume 112 MiB; memória por transferência e limites globais pendentes. |
+| 04-13 | Aceite técnico | ST-D3: admissão 4 receptores, quinto negado, retomada 112 MiB e RSS incremental amostrado 52116 KiB. |
 | 04-15 | Pendente | Scanner local/quarentena, negativos e limites de recurso; hashes não são antivírus. |
 | 04-16 | Pendente | Deduplicação tenant-scoped, referência, concorrência, cobrança e exclusão; não deduplicar entre tenants. |
 | 05-01 | Aceite técnico | WebSocket real Docker, autenticação serializada, escopo e revogação de chave ao vivo. |
@@ -189,3 +189,11 @@ ST-D run 53300213918: 5/6; CodeQL job 165064587203 detectou js/type-confusion-th
 ## ST-D3 — correção da recorrência CodeQL (candidato)
 
 ST-D2 run 53303376553: 5/6, CodeQL job 165074436763 permaneceu com js/type-confusion-through-parameter-tampering em contentValidation.ts:29:33 (acesso a content.length). Os demais cinco gates passaram. A regra upstream identifica acesso à propriedade length em entradas HTTP de tipo ambíguo e reconhece guardas typeof object/string. ST-D3 mantém Buffer.isBuffer e validação de primitivos, acrescenta guarda explícita typeof object e calcula tamanhos de Buffer pela API nativa Buffer.byteLength, também na leitura de assinatura do cabeçalho. Testes preservam rejeições anteriores e acrescentam getter length hostil, janela de Buffer e Buffer vazio no validador (API de upload continua a rejeitar vazio). Não suprime alertas nem altera limites ou critérios. Aguardar seis gates no novo SHA. Painel 36/50/16; Storage 9/4/2; main e vermelhos preservados.
+
+## ST-D3 homologada / Storage — 02/01/2027
+
+Run 53306063082, SHA da2c32d2b518e9e85c559d0e07728016bca5a774, 6/6. CodeQL 165082859046: zero resultados (564 artifacts). S3 165082859036: MinIO real, IAM, stream SHA-256, paginação, indisponibilidade fail-closed e persistência após restart. Docker 165082859070: guardas de tipos, MIME raw/JSON/signed/multipart, assinatura truncada e pixels excessivos negados; quatro receptores admitidos e quinto negado; retomada e RSS incremental 52116 KiB (orçamento 163840 KiB). Aceite técnico 04-02, 04-08, 04-11 e 04-13 no escopo local comprovado: validações limitadas de assinatura, processamento e limites por processo; não implica antivírus, parser integral, teto absoluto de memória multi-host, stress exaustivo de concorrência de transformação ou produção. Storage 13/15 aceites, zero parciais, dois pendentes 04-15/04-16 reservados. E02: 40 aceites, 46 parciais, 16 pendentes. Main e vermelhos preservados.
+
+## E02-RT-A — Realtime filtros e isolamento (candidato)
+
+Primeiro pacote dos oito parciais Realtime, foco 05-07. Valida tipo e tamanho do filtro antes do parse, rejeita campos protegidos pela mesma regra de sanitização do payload, propriedades herdadas e valores não escalares; protege tipos de schema/table/event na inscrição. Teste real WebSocket e PostgreSQL: filtro de campo e operação, evento positivo, não correspondente, mesmo nome de tabela em outro projeto, assinatura de campos protegidos e entradas inválidas negadas, sanitização de payload. Não homologa antecipadamente 05-07, nem declara prova exaustiva de RLS, Pub/Sub multi-instância, Android ou demais IDs. Realtime 4/8/1; E02 40/46/16. 05-13 e demais vermelhos preservados. Sem contratação, deploy ou merge.

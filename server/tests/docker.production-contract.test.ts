@@ -681,6 +681,43 @@ async function runContract(): Promise<void> {
     const joined=wait(m=>m.type==='joined'&&m.channel==='phase-five');
     rt.send(JSON.stringify({type:'join',channel:'phase-five'}));
     await Promise.all([connected,joined]);
+    // Real protocol matrix: scoped table, event and field filters, including protected fields.
+    const filterTable = `realtime_filter_${run}`;
+    const filterColumns = [...columns, {name:'private_token',type:'text',isPrimaryKey:false,isNullable:true}];
+    for (const scope of [scopeA,scopeB]) {
+      await json('/api/database/tables',201,'POST',{name:filterTable,columns:filterColumns},scope);
+      await json('/api/security/policies',201,'POST',{name:'Realtime filter fixture '+run,resourceType:'table',resource:filterTable,operation:'*',condition:'true'},scope);
+    }
+    for (const filter of ['private_token=eq.hidden','__proto__=eq.x','constructor=eq.x',['tenant=eq.A'],{field:'tenant'},'tenant=eq.'+'x'.repeat(513)]) {
+      const rejected = wait(m=>m.error?.code==='INVALID_FILTER');
+      rt.send(JSON.stringify({type:'subscribe',channel:'invalid-filter',schema:'public',table:filterTable,event:'INSERT',filter}));
+      await rejected;
+    }
+    const subscribeFilter=async(channel:string,event:string,filter:string)=>{
+      const ready=wait(m=>m.type==='subscribed'&&m.channel===channel);
+      rt.send(JSON.stringify({type:'subscribe',channel,schema:'public',table:filterTable,event,filter}));
+      await ready;
+    };
+    await subscribeFilter('rt-filter-match','INSERT','tenant=eq.A');
+    await subscribeFilter('rt-filter-miss','INSERT','tenant=eq.B');
+    await subscribeFilter('rt-filter-op','DELETE','tenant=eq.A');
+    const seen: any[]=[];
+    const capture=(raw:WebSocket.RawData)=>{const m=JSON.parse(raw.toString());if(m.type==='event'&&m.table===filterTable)seen.push(m);};
+    rt.on('message',capture);
+    try {
+      await json(`/api/database/tables/${filterTable}/rows`,201,'POST',{id:'foreign',tenant:'A',private_token:'hidden'},scopeB);
+      await json(`/api/database/tables/${filterTable}/rows`,201,'POST',{id:'nonmatch',tenant:'C',private_token:'hidden'},scopeA);
+      const matched=wait(m=>m.type==='event'&&m.channel==='rt-filter-match'&&m.payload?.new?.id==='match');
+      await json(`/api/database/tables/${filterTable}/rows`,201,'POST',{id:'match',tenant:'A',private_token:'hidden'},scopeA);
+      const event=await matched;
+      assert.equal(event.payload.new.tenant,'A');
+      assert.equal(Object.hasOwn(event.payload.new,'private_token'),false);
+      assert.equal(event.payload.projectId,projectA.id);
+      assert.equal(event.payload.environmentId,environmentA.id);
+      await new Promise(resolve=>setTimeout(resolve,750));
+      assert.deepEqual(seen.map(m=>[m.channel,m.payload?.new?.id]),[['rt-filter-match','match']]);
+    } finally {rt.off('message',capture);}
+    console.log('E02-RT-A real Realtime filters: matching INSERT only, foreign scope denied, protected and malformed filters rejected: PASS');
     const denied=wait(m=>m.error?.code==='AUTH_ALREADY_BOUND');
     rt.send(JSON.stringify({type:'connect',apiKey:keyB.fullSecretKey,projectId:projectB.id,environmentId:environmentB.id}));await denied;
     const closed=new Promise<number>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Revoked socket remained open')),15000);rt.once('close',code=>{clearTimeout(timer);resolve(code);});});
