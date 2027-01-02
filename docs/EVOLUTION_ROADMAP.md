@@ -70,3 +70,11 @@ E02-Y2 candidato: MFA privilegiado + SSO obrigatório restrito com recuperação
 E02-Y3: candidato conjunto MFA privilegiado + enforcement opt-in + SAML nativo assinado com Keycloak. CodeQL de Y encontrou duas rotas auxiliares sem rate limiting, corrigidas no candidato. CI e validação de dependências pendentes; Auth 12/13, E02 28/102. Sem contratação/deploy/merge.
 
 E02-Y3 5/6; E02-Y4 corrige provável incompatibilidade de origem no callback SAML com diagnóstico e validação de destino. Sem aceite antecipado; Auth 12/13, E02 28/102.
+
+## E02-Y4 homologada — Auth 13/13 (aceite técnico)
+
+E02-Y4 homologada em 02/01/2027, run 53275664034, SHA 9cfdbed54c7ceacee275bc2f2e7c97afc1db2691. Jobs: policy 164986375057, cumulative-docker-browser 164986765225, rustfs-and-executor 164986765228, codeql-local 164986765244, Redis 164986765274 e Valkey 164986765347; todos success. Log cumulativo confirma E02-Y native SAML, mandatory local SSO e privileged local OIDC: PASS; assinatura adulterada negada, identidade não autorizada negada, replay negado; callback válido emitiu ticket; revogação aprovada. E02-X/W e gates cumulativos preservados. O registro Y3 5/6 é histórico, não omitido. A origem esperada e o cookie foram observados em Y4; a causa isolada da falha de Y3 não foi demonstrada retrospectivamente.
+
+Fechamento técnico do módulo 1: 13/13 aceites no escopo backend/API e navegador homologado, zero IDs parciais ou pendentes no módulo. Limites formais: um domínio/organização de confiança, JIT viewer pré-autorizado, MFA de administrador pré-inscrito, owner de recuperação, SAML SP-initiated no mesmo hostname HTTPS, sem SLO, sem prova da interface de console coletando TOTP/SSO ou de implantação empresarial de produção. A cobertura ampliada de SAML, OIDC, DNS e políticas mantém os estados dos IDs 30-12, 30-11, 30-08 e 29-03; Kotlin/atestação permanecem E04/E10. Não constitui aceite funcional irrestrito da interface ou autorização de deploy. Próximo módulo E02: Storage. E02 permanece aberta.
+
+E02: 29/102 aceites técnicos, 55 parciais, 18 pendentes. E03–E11 permanecem abertas e os 71 IDs futuros preservados. Main e PR histórica preservadas; sem contratação ou deploy.
