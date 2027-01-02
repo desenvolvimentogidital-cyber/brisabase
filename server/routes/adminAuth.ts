@@ -165,7 +165,7 @@ adminAuthRouter.post('/api/admin/auth/login', rateLimit(routeLimitOptions('admin
 });
 
 // POST /api/admin/auth/sso/exchange — one-time enterprise SSO ticket exchange.
-adminAuthRouter.post('/api/admin/auth/sso/exchange', async (req, res) => {
+adminAuthRouter.post('/api/admin/auth/sso/exchange',rateLimit(routeLimitOptions('adminAuth-sso-exchange',120)), async (req, res) => {
   try {
     const ticket = req.body?.ticket;
     if (typeof ticket!=='string'||!/^[a-f0-9]{64}$/.test(ticket)) return send(res, 400, 'INVALID_INPUT', 'A valid SSO ticket is required.');

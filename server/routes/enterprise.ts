@@ -6,6 +6,7 @@ import { controlRepository } from '../db/controlRepository';
 import { postgres } from '../db/postgres';
 import { config } from '../config';
 import { matchesOAuthState } from '../auth/cryptoUtils';
+import { startLocalSaml,finishLocalSaml } from '../enterprise/localSaml';
 
 export const enterpriseManagementRouter=Router();
 export const scimRouter=Router();
@@ -45,6 +46,19 @@ enterprisePublicRouter.use('/enterprise/v1/sso',(_req,res,next)=>{res.setHeader(
 enterprisePublicRouter.get('/enterprise/v1/sso/:id/start',async(req,res)=>{try{const url=await engine.startSso(req.params.id,typeof req.query.redirect==='string'?req.query.redirect:undefined);if(config.externalProviderProfile==='independent'){const state=new URL(url).searchParams.get('state');if(!state)throw new Error('Invalid SSO state.');res.cookie('brisabase_local_sso',state,{httpOnly:true,secure:true,sameSite:'lax',path:'/enterprise/v1/sso/'+req.params.id+'/callback',maxAge:600000});}res.redirect(302,url);}catch(e){fail(res,e,'SSO_START_FAILED');}});
 enterprisePublicRouter.all('/enterprise/v1/sso/:id/callback',async(req,res)=>{try{const data={...req.query,...req.body};if(config.externalProviderProfile==='independent'){const cookie=String(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('brisabase_local_sso='))?.slice('brisabase_local_sso='.length);if(req.method!=='GET'||!matchesOAuthState(data.state,cookie))throw new Error('Invalid SSO browser state.');res.clearCookie('brisabase_local_sso',{httpOnly:true,secure:true,sameSite:'lax',path:'/enterprise/v1/sso/'+req.params.id+'/callback'});}const result=await engine.finishSso(req.params.id,data);const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.toString());}catch(e){fail(res,e,'SSO_CALLBACK_FAILED');}});
 
+enterprisePublicRouter.get('/enterprise/v1/sso/:id/saml/start',rateLimit(routeLimitOptions('enterprise-local-saml-start',120)),async(req,res)=>{
+ try{const result=await startLocalSaml(req.params.id);res.cookie('brisabase_local_saml',result.state,{httpOnly:true,secure:true,sameSite:'strict',path:'/enterprise/v1/sso/'+req.params.id+'/saml/callback',maxAge:300000});res.redirect(302,result.url);}
+ catch{res.status(400).json({error:{code:'SAML_START_FAILED',message:'Local SAML is unavailable.'}});}
+});
+enterprisePublicRouter.post('/enterprise/v1/sso/:id/saml/callback',rateLimit(routeLimitOptions('enterprise-local-saml-callback',120)),async(req,res)=>{
+ try{
+  const cookie=String(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('brisabase_local_saml='))?.slice('brisabase_local_saml='.length);
+  if(typeof req.body?.RelayState!=='string'||!matchesOAuthState(req.body.RelayState,cookie))throw new Error('Invalid browser state.');
+  res.clearCookie('brisabase_local_saml',{httpOnly:true,secure:true,sameSite:'strict',path:'/enterprise/v1/sso/'+req.params.id+'/saml/callback'});
+  const result=await finishLocalSaml(req.params.id,{state:req.body.RelayState,response:req.body.SAMLResponse,origin:req.get('origin')});
+  const url=new URL(result.redirect);url.searchParams.set('sso_ticket',result.ticket);res.redirect(302,url.href);
+ }catch{res.status(400).json({error:{code:'SAML_CALLBACK_FAILED',message:'Local SAML response was denied.'}});}
+});
 return enterprisePublicRouter;
 }
 export const enterprisePublicRouter=createEnterprisePublicRouter();

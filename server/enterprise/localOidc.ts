@@ -6,8 +6,9 @@ import { config } from '../config';
 import { postgres } from '../db/postgres';
 import { assertExternalProviderAllowed } from '../security/externalProviderPolicy';
 
-type Binding={subject:string;userId:string;email:string;provision?:boolean;privileged?:boolean};
-type Trust={organizationId:string;domain:string;issuer:string;authorizationEndpoint:string;tokenEndpoint:string;userinfoEndpoint:string;jwksUri:string;clientId:string;ip:string;caPem:string;identities:Binding[];recoveryUserId?:string;version:string};
+type Binding={subject:string;userId:string;email:string;provision?:boolean;privileged?:boolean;samlSubject?:string};
+export type LocalTrust={organizationId:string;domain:string;issuer:string;authorizationEndpoint:string;tokenEndpoint:string;userinfoEndpoint:string;jwksUri:string;clientId:string;ip:string;caPem:string;identities:Binding[];recoveryUserId?:string;saml?:{entryPoint:string;idpIssuer:string;spEntityId:string;idpCert:string};version:string};
+type Trust=LocalTrust;
 function invalid():never{throw new Error('Invalid operator local OIDC trust configuration.');}
 function bounded(value:unknown,max=1000):string{if(typeof value!=='string'||!value||value.length>max)return invalid();return value;}
 function endpoint(value:unknown):URL{
@@ -39,12 +40,24 @@ export function parseLocalOidcTrust(raw:string):Trust{
   if(row.provision!==undefined&&typeof row.provision!=='boolean')return invalid();
   if(row.privileged!==undefined&&typeof row.privileged!=='boolean')return invalid();
   if(row.privileged===true&&row.provision===true)return invalid();
-  return{subject,userId,email,...(row.provision===true?{provision:true}:{}),...(row.privileged===true?{privileged:true}:{})};
+  const samlSubject=row.samlSubject===undefined?undefined:bounded(row.samlSubject,255);
+  return{subject,userId,email,...(row.provision===true?{provision:true}:{}),...(row.privileged===true?{privileged:true}:{}),...(samlSubject?{samlSubject}:{})};
  });
  for(const field of ['subject','userId','email'] as const)if(new Set(identities.map(i=>i[field])).size!==identities.length)return invalid();
  const recoveryUserId=data.recoveryUserId===undefined?undefined:bounded(data.recoveryUserId,64);
  if(recoveryUserId&&(!/^[A-Za-z0-9_-]+$/.test(recoveryUserId)||identities.some(i=>i.userId===recoveryUserId)))return invalid();
- const trust={organizationId,domain,...(recoveryUserId?{recoveryUserId}:{}),issuer:bounded(data.issuer),authorizationEndpoint:urls[0].href,tokenEndpoint:urls[1].href,userinfoEndpoint:urls[2].href,jwksUri:urls[3].href,clientId,ip,caPem,identities};
+ const mapped=identities.filter(i=>i.samlSubject!==undefined).map(i=>i.samlSubject);
+ if(new Set(mapped).size!==mapped.length)return invalid();
+ let saml:Trust['saml'];
+ if(data.saml!==undefined){
+  if(!data.saml||typeof data.saml!=='object'||Array.isArray(data.saml)||!mapped.length)return invalid();
+  const entryPoint=endpoint(data.saml.entryPoint),idpIssuer=bounded(data.saml.idpIssuer),spEntityId=endpoint(data.saml.spEntityId),idpCert=bounded(data.saml.idpCert,32768);
+  if(entryPoint.origin!==issuer.origin||idpIssuer!==data.issuer)return invalid();
+  const cert=new crypto.X509Certificate(idpCert);
+  if(cert.publicKey.asymmetricKeyType!=='rsa'||(cert.publicKey.asymmetricKeyDetails?.modulusLength||0)<2048)return invalid();
+  saml={entryPoint:entryPoint.href,idpIssuer,spEntityId:spEntityId.href,idpCert};
+ }else if(mapped.length)return invalid();
+ const trust={organizationId,domain,...(recoveryUserId?{recoveryUserId}:{}),...(saml?{saml}:{}),issuer:bounded(data.issuer),authorizationEndpoint:urls[0].href,tokenEndpoint:urls[1].href,userinfoEndpoint:urls[2].href,jwksUri:urls[3].href,clientId,ip,caPem,identities};
  return{...trust,version:crypto.createHash('sha256').update(JSON.stringify(trust)).digest('hex')};
 }
 export function localOidcTrust():Trust|null{
@@ -59,12 +72,12 @@ export function assertLocalConnection(trust:Trust,row:any):void{
  if(row.protocol!=='oidc'||row.organization_id!==trust.organizationId||row.domain!==trust.domain||row.issuer!==trust.issuer||row.client_id!==trust.clientId||
  row.authorization_endpoint!==trust.authorizationEndpoint||row.token_endpoint!==trust.tokenEndpoint||row.userinfo_endpoint!==trust.userinfoEndpoint||row.enforced||(row.jit_provisioning&&(!trust.identities.some(i=>i.provision===true)||row.default_role!=='viewer')))throw new Error('Local OIDC connection does not match operator trust.');
 }
-export function localMethod(trust:Trust,row:{id:string;updated_at:string},factor?:string):string{
+export function localMethod(trust:Trust,row:{id:string;updated_at:string},factor?:string,protocol:'oidc'|'saml'='oidc'):string{
  if(!/^sso_[a-z0-9]{1,32}$/.test(row.id))throw new Error('Invalid local SSO connection ID.');
  const version=crypto.createHash('sha256').update(trust.version+':'+new Date(row.updated_at).toISOString()+(factor?':mfa:'+factor:'')).digest('hex').slice(0,12);
- return 'sso:local_oidc:'+row.id+':'+version+(factor?':mfa':'');
+ return 'sso:local_'+protocol+':'+row.id+':'+version+(factor?':mfa':'');
 }
-export function isLocalSso(method:unknown):boolean{return typeof method==='string'&&method.startsWith('sso:local_oidc:');}
+export function isLocalSso(method:unknown):boolean{return typeof method==='string'&&(method.startsWith('sso:local_oidc:')||method.startsWith('sso:local_saml:'));}
 export function isPrivilegedLocalSso(method:unknown):boolean{return isLocalSso(method)&&String(method).endsWith(':mfa');}
 export async function localActor(trust:Trust,subject:string,email:string):Promise<string|null>{
  const binding=trust.identities.find(i=>i.subject===subject&&i.email===email);
@@ -79,13 +92,13 @@ export async function localActor(trust:Trust,subject:string,email:string):Promis
 }
 /** Bind privileged session version to the enrolled factor ciphertext.
  * A replaced or removed factor invalidates already-issued credentials. */
-export async function localProofMethod(trust:Trust,row:{id:string;updated_at:string},userId:string):Promise<string>{
+export async function localProofMethod(trust:Trust,row:{id:string;updated_at:string},userId:string,protocol:'oidc'|'saml'='oidc'):Promise<string>{
  const binding=trust.identities.find(i=>i.userId===userId);
- if(!binding)throw new Error('Local OIDC identity is denied.');
- if(!binding.privileged)return localMethod(trust,row);
+ if(!binding||(protocol==='saml'&&(!trust.saml||!binding.samlSubject)))throw new Error('Local SSO identity is denied.');
+ if(!binding.privileged)return localMethod(trust,row,undefined,protocol);
  const factor=(await postgres.query<{mfa_secret_encrypted:string}>(`SELECT mfa_secret_encrypted FROM users WHERE id=$1 AND mfa_enabled=true AND status='active'`,[userId]))[0]?.mfa_secret_encrypted;
  if(!factor)throw new Error('Local OIDC MFA enrollment is required.');
- return localMethod(trust,row,factor);
+ return localMethod(trust,row,factor,protocol);
 }
 /** JIT is explicitly authorized per stable subject and never attaches a
  * pre-existing account or changes a role. Connection/domain locks serialize
@@ -111,15 +124,15 @@ export async function provisionLocalViewer(trust:Trust,connection:{id:string;upd
 /** Local credentials remain bound to current trust, live connection and nonprivileged account. */
 export async function localSessionValid(userId:string,organizationId:string|undefined,method:string):Promise<boolean>{
  const trust=localOidcTrust();if(!trust||organizationId!==trust.organizationId)return false;
- const match=/^sso:local_oidc:(sso_[a-z0-9]{1,32}):[a-f0-9]{12}(?::mfa)?$/.exec(method);if(!match)return false;
+ const match=/^sso:local_(oidc|saml):(sso_[a-z0-9]{1,32}):[a-f0-9]{12}(?::mfa)?$/.exec(method);if(!match)return false;
  const row=(await postgres.query<any>(`SELECT s.*,d.domain FROM enterprise_sso_connections s
  JOIN enterprise_domains d ON d.id=s.domain_id AND d.organization_id=s.organization_id AND d.status='verified'
- WHERE s.id=$1 AND s.organization_id=$2 AND s.enabled=true`,[match[1],organizationId]))[0];
+ WHERE s.id=$1 AND s.organization_id=$2 AND s.enabled=true`,[match[2],organizationId]))[0];
  if(!row)return false;
  try{assertLocalConnection(trust,row);}catch{return false;}
  const identity=trust.identities.find(i=>i.userId===userId);
  if(!identity||await localActor(trust,identity.subject,identity.email)!==userId)return false;
- try{return await localProofMethod(trust,row,userId)===method;}catch{return false;}
+ try{return await localProofMethod(trust,row,userId,match[1] as 'oidc'|'saml')===method;}catch{return false;}
 }
 type RecoveryActor={id:string;status:string;role:string;password_hash?:string;mfa_enabled:boolean;mfa_secret_encrypted?:string};
 const RECOVERY_PREFIX='password:local_recovery:';

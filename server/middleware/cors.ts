@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import { config } from '../config';
+import { localSamlOriginAllowed } from '../enterprise/localSaml';
 
 function allowedOrigins(): string[] { return config.corsAllowedOrigins; }
 export function applyCors(req: Request, res: Response): boolean {
@@ -49,6 +50,9 @@ export function corsAndSecurityMiddleware(req: Request, res: Response, next: Nex
     if(req.method==='OPTIONS'){res.status(204).end();return;}
     next();return;
   }
+  // Permit only the pinned IdP's same-site form POST to the native SAML ACS;
+  // no CORS permission is added to the general API.
+  if(req.method==='POST'&&/^\/enterprise\/v1\/sso\/sso_[a-z0-9]{1,32}\/saml\/callback$/.test(req.path)&&localSamlOriginAllowed(req.headers.origin)){next();return;}
   if (!bucketCorsRoute && !applyCors(req, res)) { res.status(403).json({ error: { code: 'CORS_ORIGIN_DENIED', message: 'Origin is not allowed.' } }); return; }
   if (req.method === 'OPTIONS' && !bucketCorsRoute) { res.status(204).end(); return; }
   next();

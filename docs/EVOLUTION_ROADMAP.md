@@ -66,3 +66,5 @@ E02-X homologada 6/6: run 53216144554, SHA 35805354d472cebf2774c6c3180f04fbd7ff9
 Y adiciona MFA privilegiado restrito e testes reais de escopo. SAML nativo, SSO obrigatório e integração de interface ainda abertos. Auth 12/13; E02 28/102 aceites, 56 parciais, 18 pendentes. Sem contratação, deploy ou promoção de main.
 
 E02-Y2 candidato: MFA privilegiado + SSO obrigatório restrito com recuperação owner. Sem aceite antecipado. SAML nativo ainda exige validador XML com assinatura, audience e replay. Main preservada.
+
+E02-Y3: candidato conjunto MFA privilegiado + enforcement opt-in + SAML nativo assinado com Keycloak. CodeQL de Y encontrou duas rotas auxiliares sem rate limiting, corrigidas no candidato. CI e validação de dependências pendentes; Auth 12/13, E02 28/102. Sem contratação/deploy/merge.
