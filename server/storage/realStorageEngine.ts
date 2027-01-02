@@ -516,7 +516,14 @@ export class RealStorageEngine {
         const checksum=hash.digest('hex');
         if(expectedChecksum&&expectedChecksum.toLowerCase()!==checksum)throw new Error('Multipart checksum mismatch.');
         await assertStorageFile(row.path,row.mime_type,file,total);
-        await scanStorageContent(total,()=>createReadStream(file));
+        try{await scanStorageContent(total,()=>createReadStream(file));}
+        catch(error){
+          if(!(error instanceof Error)||(error as Error&{code?:string}).code!=='STORAGE_MALWARE_DETECTED')throw error;
+          // Reject this upload atomically while its scope and row are locked.
+          // Terminal state is committed before staged bytes are removed.
+          await client.query("UPDATE storage_multipart_uploads SET status='aborted',updated_at=now() WHERE id=$1",[uploadId]);
+          return null;
+        }
         const def=bucket({...row,id:row.bucket_id,name:row.bucket_name});
         const value=await this.publishObject(client,ctx,def,row.path,row.mime_type,total,checksum,{authorizeWrite,metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),row.mime_type,total,checksum),uploadId);
         await client.query("UPDATE storage_multipart_uploads SET status='completed',completed_object=$2,updated_at=now() WHERE id=$1",[uploadId,JSON.stringify(value)]);
@@ -525,6 +532,7 @@ export class RealStorageEngine {
     });
     // Terminal state is committed before cleanup. Retry cleanup on later sweeps.
     await this.cleanupMultipart(uploadId).catch(()=>undefined);
+    if(result===null)throw Object.assign(new Error('File rejected by malware scanner.'),{code:'STORAGE_MALWARE_DETECTED'});
     return result;
   }
   public async abortMultipart(ctx:StorageOpContext,uploadId:string):Promise<boolean>{

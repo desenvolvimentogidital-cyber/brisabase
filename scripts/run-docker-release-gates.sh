@@ -11,6 +11,8 @@ PRODUCTION_COMPOSE=()
 LOCAL_STARTED=false
 PRODUCTION_STARTED=false
 RT_PEER_CONTAINER=""
+SCAN_PROOF_CONTAINER=""
+SCAN_PROOF_DIR=""
 
 cd "$PROJECT_ROOT"
 mkdir -p artifacts test-results
@@ -22,6 +24,8 @@ cleanup() {
   local exit_code=$?
   set +e
   if [[ -n "$RT_PEER_CONTAINER" ]]; then docker rm -f "$RT_PEER_CONTAINER" >/dev/null 2>&1; fi
+  if [[ -n "$SCAN_PROOF_CONTAINER" ]]; then docker rm -f "$SCAN_PROOF_CONTAINER" >/dev/null 2>&1; fi
+  if [[ -n "$SCAN_PROOF_DIR" ]]; then rm -rf -- "$SCAN_PROOF_DIR"; fi
   if [[ "$PRODUCTION_STARTED" == "true" && ${#PRODUCTION_COMPOSE[@]} -gt 0 ]]; then
     if [[ $exit_code -ne 0 ]]; then
       # Capture only container state/exit/OOM/restarts, not environment,
@@ -306,6 +310,65 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     "$("${PRODUCTION_COMPOSE[@]}" ps --quiet redis)" \
     "$("${PRODUCTION_COMPOSE[@]}" ps --quiet functions-executor)"
 fi
+# Integrated malware gate runs only against the fixed disposable stack.
+# Existing cumulative gates above are preserved unchanged.
+assert_disposable_project "$PRODUCTION_PROJECT"
+printf '\nE02-ST-15: allow existing Storage rate window to expire.\n'
+sleep 61
+BRISABASE_DISPOSABLE_SCAN_HTTP=true BRISABASE_SCAN_HTTP_STAGE=prepare BRISABASE_API_URL="$PRODUCTION_API_URL" BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" node --import tsx server/tests/storage-malware-http.integration.test.ts
+SCAN_PROOF_DIR="$(mktemp -d)"
+chmod 755 "$SCAN_PROOF_DIR"
+mkdir "$SCAN_PROOF_DIR/db"
+chmod 755 "$SCAN_PROOF_DIR/db"
+scan_fixture='BrisaBase harmless scanner signature fixture 04-15'
+scan_hash="$(printf '%s' "$scan_fixture" | md5sum | cut -d' ' -f1)"
+printf '%s:%s:BrisaBase.Disposable.Test.Signature\n' "$scan_hash" "${#scan_fixture}" > "$SCAN_PROOF_DIR/db/fixture.hdb"
+chmod 644 "$SCAN_PROOF_DIR/db/fixture.hdb"
+cat > "$SCAN_PROOF_DIR/clamd.conf" <<'CLAMD'
+Foreground yes
+DatabaseDirectory /proof/db
+TemporaryDirectory /tmp
+TCPSocket 3310
+TCPAddr 0.0.0.0
+StreamMaxLength 512M
+MaxFileSize 512M
+MaxScanSize 1024M
+AlertExceedsMax yes
+MaxThreads 2
+MaxQueue 4
+ReadTimeout 120
+CommandReadTimeout 10
+CLAMD
+chmod 644 "$SCAN_PROOF_DIR/clamd.conf"
+scan_base="$(sed -n 's/^NODE_IMAGE=//p' "$PRODUCTION_ENV" | tail -1)"
+[[ "$scan_base" =~ @sha256:[0-9a-f]{64}$ ]]
+docker build --build-arg "BASE_IMAGE=$scan_base" -t brisabase-storage-scan-proof:local - <<'DOCKERFILE'
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends clamav-daemon && rm -rf /var/lib/apt/lists/*
+USER node
+ENTRYPOINT ["/usr/sbin/clamd","--config-file=/proof/clamd.conf"]
+DOCKERFILE
+SCAN_PROOF_CONTAINER="brisabase-release-production-storage-scan"
+docker run --detach --name "$SCAN_PROOF_CONTAINER" --network "${PRODUCTION_PROJECT}_backend" --network-alias storage-scan-proof --memory=768m --cpus=1 --pids-limit=64 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m --mount "type=bind,src=$SCAN_PROOF_DIR,dst=/proof,readonly" brisabase-storage-scan-proof:local >/dev/null
+scan_ready=0
+for _ in $(seq 1 60); do
+  if "${PRODUCTION_COMPOSE[@]}" exec -T brisabase node -e 'const s=require("node:net").connect(3310,"storage-scan-proof",()=>s.write("zPING\0"));s.setTimeout(1000,()=>s.destroy());s.on("data",d=>process.exit(d.toString()==="PONG\0"?0:1));s.on("error",()=>process.exit(1));s.on("close",()=>process.exit(1));'; then scan_ready=1; break; fi
+  sleep 1
+done
+if [[ "$scan_ready" != 1 ]]; then docker logs "$SCAN_PROOF_CONTAINER"; exit 1; fi
+export BRISABASE_STORAGE_SCAN_REQUIRED=true BRISABASE_STORAGE_SCAN_HOST=storage-scan-proof BRISABASE_STORAGE_SCAN_PORT=3310
+"${PRODUCTION_COMPOSE[@]}" up --detach --no-deps --force-recreate brisabase
+if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'runtime com scanner obrigatório'; then exit 1; fi
+BRISABASE_DISPOSABLE_SCAN_HTTP=true BRISABASE_SCAN_HTTP_STAGE=active BRISABASE_API_URL="$PRODUCTION_API_URL" BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" node --import tsx server/tests/storage-malware-http.integration.test.ts
+docker stop "$SCAN_PROOF_CONTAINER" >/dev/null
+BRISABASE_DISPOSABLE_SCAN_HTTP=true BRISABASE_SCAN_HTTP_STAGE=outage BRISABASE_API_URL="$PRODUCTION_API_URL" BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" node --import tsx server/tests/storage-malware-http.integration.test.ts
+docker rm "$SCAN_PROOF_CONTAINER" >/dev/null
+SCAN_PROOF_CONTAINER=""
+rm -rf -- "$SCAN_PROOF_DIR"
+SCAN_PROOF_DIR=""
+unset BRISABASE_STORAGE_SCAN_REQUIRED BRISABASE_STORAGE_SCAN_HOST BRISABASE_STORAGE_SCAN_PORT
 rm -f -- "$STORAGE_RESTART_FIXTURE"
 STORAGE_RESTART_FIXTURE=""
 

@@ -102,8 +102,8 @@ function authorizeLockedWrite(context:StorageOpContext,bucket:string,objectPath:
 }
 function mutationFailure(res:Response,error:any):void{
  const code=error?.code;
- const status=code==='RLS_DENIED'?403:code==='STORAGE_VERSION_CONFLICT'?409:code==='OBJECT_NOT_FOUND'?404:code==='PLAN_LIMIT_EXCEEDED'?429:400;
- failure(res,status,['RLS_DENIED','STORAGE_VERSION_CONFLICT','OBJECT_NOT_FOUND','PLAN_LIMIT_EXCEEDED'].includes(code)?code:'STORAGE_ERROR',error instanceof Error?error.message:'Storage operation failed.');
+ const status=code==='RLS_DENIED'?403:code==='STORAGE_VERSION_CONFLICT'?409:code==='OBJECT_NOT_FOUND'?404:code==='PLAN_LIMIT_EXCEEDED'?429:code==='STORAGE_MALWARE_DETECTED'?422:code==='STORAGE_SCAN_UNAVAILABLE'?503:400;
+ failure(res,status,['RLS_DENIED','STORAGE_VERSION_CONFLICT','OBJECT_NOT_FOUND','PLAN_LIMIT_EXCEEDED','STORAGE_MALWARE_DETECTED','STORAGE_SCAN_UNAVAILABLE'].includes(code)?code:'STORAGE_ERROR',error instanceof Error?error.message:'Storage operation failed.');
 }
 function authorizeTransfer(context:StorageOpContext,bucket:string,move:boolean){
  return(source:StorageObjectDef,to:string)=>{
@@ -163,8 +163,8 @@ realStorageRouter.post(['/api/storage/buckets/:bucket/versions/restore','/storag
   void webhookEngine.emit(ctx(req),'storage.object.updated',{bucket:req.params.bucket,path:restored.path,version:restored.version,restoredFromVersion:target},ctx(req).requestId);
   res.json(publicObject(restored));
  }catch(error:any){
-  const code=error?.code,status=code==='STORAGE_VERSION_CONFLICT'?409:code==='STORAGE_VERSION_NOT_FOUND'?404:code==='PLAN_LIMIT_EXCEEDED'?429:400;
-  failure(res,status,typeof code==='string'&&['STORAGE_VERSION_CONFLICT','STORAGE_VERSION_NOT_FOUND','PLAN_LIMIT_EXCEEDED'].includes(code)?code:'STORAGE_ERROR',error instanceof Error?error.message:'Version restore failed.');
+  const code=error?.code,status=code==='STORAGE_VERSION_CONFLICT'?409:code==='STORAGE_VERSION_NOT_FOUND'?404:code==='PLAN_LIMIT_EXCEEDED'?429:code==='STORAGE_MALWARE_DETECTED'?422:code==='STORAGE_SCAN_UNAVAILABLE'?503:400;
+  failure(res,status,typeof code==='string'&&['STORAGE_VERSION_CONFLICT','STORAGE_VERSION_NOT_FOUND','PLAN_LIMIT_EXCEEDED','STORAGE_MALWARE_DETECTED','STORAGE_SCAN_UNAVAILABLE'].includes(code)?code:'STORAGE_ERROR',error instanceof Error?error.message:'Version restore failed.');
  }
 });
 realStorageRouter.post('/api/storage/signed-upload-url',async(req:StorageRequest,res)=>{
