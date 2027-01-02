@@ -160,6 +160,7 @@ export class RealStorageEngine {
     this.allowed(bucketDef,mime,size);
     const current=(await client.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 FOR UPDATE',[bucketDef.id,normalized])).rows[0];
     if(options.signedUploadBucketId&&(options.signedUploadBucketId!==bucketDef.id||current))throw Object.assign(new Error('Signed upload may only create a new object in its original bucket.'),{code:'SIGNED_UPLOAD_CONFLICT'});
+    options.authorizeWrite?.(current?object(current):null);
     const delta=bucketDef.versioningEnabled?size:Math.max(0,size-Number(current?.size||0));
     await localBillingEngine.assertStorageReservation(client,ctx.organizationId,delta,uploadId,ctx.projectId);
     const objectId=current?.id||id('obj'),objectVersion=current?Number(current.version)+1:1;
@@ -399,7 +400,7 @@ export class RealStorageEngine {
       return {partNumber,size:size,etag:result.etag,checksum};
     });
   }
-  public async completeMultipart(ctx:StorageOpContext,uploadId:string,expectedChecksum?:string):Promise<StorageObjectDef>{
+  public async completeMultipart(ctx:StorageOpContext,uploadId:string,expectedChecksum?:string,authorizeWrite?:StorageUploadOptions['authorizeWrite']):Promise<StorageObjectDef>{
     if(expectedChecksum!==undefined&&!/^[a-f0-9]{64}$/i.test(expectedChecksum))throw new Error('Invalid multipart checksum.');
     const result=await postgres.transaction(async client=>{
       await this.lockOrganization(client,ctx);
@@ -436,7 +437,7 @@ export class RealStorageEngine {
         const checksum=hash.digest('hex');
         if(expectedChecksum&&expectedChecksum.toLowerCase()!==checksum)throw new Error('Multipart checksum mismatch.');
         const def=bucket({...row,id:row.bucket_id,name:row.bucket_name});
-        const value=await this.publishObject(client,ctx,def,row.path,row.mime_type,total,checksum,{metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),row.mime_type,total,checksum),uploadId);
+        const value=await this.publishObject(client,ctx,def,row.path,row.mime_type,total,checksum,{authorizeWrite,metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),row.mime_type,total,checksum),uploadId);
         await client.query("UPDATE storage_multipart_uploads SET status='completed',completed_object=$2,updated_at=now() WHERE id=$1",[uploadId,JSON.stringify(value)]);
         return value;
       }finally{await rm(dir,{recursive:true,force:true});}

@@ -161,6 +161,8 @@ export interface StorageListResult {
 export interface StorageUploadOptions {
   /** Internal create-only binding, never taken from client metadata. */
   signedUploadBucketId?: string;
+  /** Server-only policy recheck on the locked row, immediately before publication. */
+  authorizeWrite?: (current:StorageObjectDef|null)=>void;
   metadata?: Record<string, unknown>;
   cacheControl?: string;
   contentDisposition?: 'inline' | 'attachment';

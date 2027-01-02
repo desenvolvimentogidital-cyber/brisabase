@@ -7,3 +7,11 @@ Prova anterior: 04-03 e 04-04 aceitos (upload/download e 112 MiB retomados após
 ## ST-A2 — revisão antes da homologação
 
 A execução 53289773925 falhou no TypeScript por expressão regular MIME corrompida durante a edição; corrigida sem reduzir validação. Rotas públicas específicas devem preceder a rota genérica e rejeitar métodos não previstos. O teste agora esvazia o bucket, prova vínculo do token ao ID original inclusive após recriação e acrescenta restauração de uma revisão histórica como nova versão, com checksum, staging limitado e compare-and-swap transacional. Prova inclui dois rollbacks simultâneos (um único vence), preservação dos históricos e negação em organização distinta. API POST /api/storage/buckets/:bucket/versions/restore recebe path, version e expectedVersion; ainda não há UI/SDK específico de rollback. CI pendente. Não promover 04-06 antes da prova.
+
+## ST-A2 homologado / ST-B candidato
+
+ST-A2 homologado 02/01/2027: SHA 25fe42cb6b1318a794ef156c397507c426f0002e, run 53290126490 6/6. Job cumulativo 165032942772: tamanho/MIME, prefixo literal, ranges/416, quatro formatos, upload assinado atômico/expiração, bucket público/privado/CORS, rollback concorrente e token de bucket recriado: PASS. CodeQL 165032942760; demais gates verdes. Aceite técnico de 04-01, 04-05, 04-06, 04-09 (CORS público GET/HEAD), 04-12. Limites: não prova todas as políticas RLS, todos limites físicos por instância, CORS de escrita ou UI de rollback.
+
+ST-B candidato: reavaliação INSERT/UPDATE sob lock na publicação direta/multipart, inclusive tombstone. Move exige SELECT além de DELETE e INSERT. Testes reais de concorrência e negação INSERT-only, sem elevar 04-07 antes de matriz completa. Não implementa scanner ou dedup. Prioridade autorizada: concluir TODOS os IDs parciais dos sete módulos E02 antes de iniciar os IDs pendentes (vermelhos); manter dependências de fase explicitamente registradas.
+
+Storage: 7/15 aceites técnicos; amarelos 04-02 S3 alternativo, 04-07 RLS, 04-08 limites e MIME, 04-10 lifecycle, 04-11 transformações limitadas, 04-13 multipart. Vermelhos 04-15 e 04-16 ficam por último na E02. ST-B depende da nova CI. RLS ainda precisa cobertura de copy/move/restore e concorrência de outras operações; sem declarar aceite antecipado.

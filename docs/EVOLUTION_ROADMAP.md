@@ -88,3 +88,11 @@ E02-ST-A candidato: Storage sobre API HTTP real/Postgres/S3. Corrige ranges (suf
 Painel E02: 29/102 aceites, 57 parciais, 16 pendentes. Auth 13/13, Storage 2/15, Realtime 4/13, Segurança 3/17, Backup 4/12, Infra 3/16, Planos 0/16. Aguardando CI. Escopo ativo E02–E10: 29/340 aceites. E01 inventário 411/411 não é implementação. Main preservada.
 
 E02-ST-A2 candidato: correção de sintaxe do ST-A, roteamento público, rollback com compare-and-swap e prova de preservação das versões. CI pendente; Auth 13/13 técnico preservado.
+
+## ST-A2 aprovado — prioridade dos parciais
+
+ST-A2 homologado 02/01/2027: SHA 25fe42cb6b1318a794ef156c397507c426f0002e, run 53290126490 6/6. Job cumulativo 165032942772: tamanho/MIME, prefixo literal, ranges/416, quatro formatos, upload assinado atômico/expiração, bucket público/privado/CORS, rollback concorrente e token de bucket recriado: PASS. CodeQL 165032942760; demais gates verdes. Aceite técnico de 04-01, 04-05, 04-06, 04-09 (CORS público GET/HEAD), 04-12. Limites: não prova todas as políticas RLS, todos limites físicos por instância, CORS de escrita ou UI de rollback.
+
+ST-B candidato: reavaliação INSERT/UPDATE sob lock na publicação direta/multipart, inclusive tombstone. Move exige SELECT além de DELETE e INSERT. Testes reais de concorrência e negação INSERT-only, sem elevar 04-07 antes de matriz completa. Não implementa scanner ou dedup. Prioridade autorizada: concluir TODOS os IDs parciais dos sete módulos E02 antes de iniciar os IDs pendentes (vermelhos); manter dependências de fase explicitamente registradas.
+
+E02 34/102 aceites, 52 parciais, 16 pendentes. Storage 7/15; Auth 13/13. Escopo ativo 34/340 aceites. Main preservada, sem contratação ou deploy.

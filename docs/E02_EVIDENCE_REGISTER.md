@@ -80,18 +80,18 @@ Jobs: [policy 164288851963](https://github.com/desenvolvimentogidital-cyber/bris
 | 03-16 | Aceite técnico | Claims alteradas e sessão revogada, leitura atual; L homologada: claims no JWT e refresh; N corrige propagação ao Storage e testa REST, GraphQL e Storage com concessão, refresh, header forjado e revogação. N homologada 6/6; P homologada: entrega Realtime por claim e revogação de socket ativo; S homologada: RPC Database/Storage de Functions com execução user, negativa de escrita e revogação. Aceite técnico dos consumidores de RLS REST, GraphQL, Storage, Realtime e Functions, não certificação de toda API futura. |
 | 03-18 | Aceite técnico | U/W/X/Y4: OIDC e SAML 2.0 SP-initiated com Keycloak real, TLS/CA/IP fixados para OIDC, assinatura RSA-SHA256 de resposta e asserção SAML, origem/cookie, subject explícito, ticket único, JIT restrito, MFA TOTP privilegiado, política obrigatória opt-in com owner de recuperação, revogação e negativas. Run 53275664034 6/6. Aceite do backend/API e navegador no escopo local homologado; não certifica toda implantação empresarial, interface do console, SLO, IdP externo ou SAML multi-host. |
 | 03-20 | Aceite técnico | H/M homologados: eventos reais auth.login_failed, agregação/privacidade/escopo, comparação de falhas recentes com baseline de 50 minutos, limiar variável e supressão em amostras incompletas. Não classifica pessoas ou bloqueia automaticamente. |
-| 04-01 | Parcial | Buckets/privado e RLS testados; falta matriz pública/privada completa. ST-A candidato: alternância público/privado e escopo. |
+| 04-01 | Aceite técnico | ST-A2: alternância privado/público, leitura pública sem credencial, retorno a privado, método de escrita negado e limpeza do bucket; isolamento de credenciais anterior. Escopo backend local. |
 | 04-02 | Parcial | RustFS S3 PUT/GET, IAM, paginação e fail-closed aprovados; MinIO alternativo não requalificado no SHA. |
 | 04-03 | Aceite técnico | Docker real: upload, download, bytes e metadados; recuperação de objeto nos três stacks. |
 | 04-04 | Aceite técnico | Gate Docker: SDK retomou 112 MiB após recriação do runtime, SHA-256 e limites físicos. |
-| 04-05 | Parcial | I: URL expirada negada, reemissão válida aprovada; upload assinado completo pendente. ST-A candidato: upload assinado uso único, criação sem overwrite e expiração. |
-| 04-06 | Parcial | Versões reais listadas e testes de rollback em suíte; falta prova integral de restauração/versionamento sob concorrência. |
+| 04-05 | Aceite técnico | I/ST-A2: signed read/expiry, upload uso único, concorrência, criação sem sobrescrita, expiração, ID original de bucket e stale capability negados. |
+| 04-06 | Aceite técnico | ST-A2: versões imutáveis, rollback por API com checksum e compare-and-swap, duas chamadas concorrentes (200/409), preservação de históricos e negativo de outro tenant. UI/SDK de rollback não certificados. |
 | 04-07 | Parcial | Storage RLS, credencial e escopo negativos; falta matriz completa de operações. ST-A candidato: canonicalização e vínculo da versão na leitura; matriz restante. |
 | 04-08 | Parcial | MIME/magic bytes/tamanho testados; falta matriz real de limites de cada rota. ST-A candidato: limite de bucket/MIME/base64 e ranges. |
-| 04-09 | Parcial | CORS/gateway existente, testes fetch metadata; política específica de Storage por bucket pendente. ST-A candidato: origem, método, headers e preflight reais. |
+| 04-09 | Aceite técnico | ST-A2: CORS de entrega pública GET/HEAD, preflight, origem/método/header aprovados e negados, max-age zero. CORS não é autenticação, não prova CORS de escrita. |
 | 04-10 | Parcial | Lifecycle literal prefix e cleanup no gate 112 MiB; agendamento e retenção real completos pendentes. |
 | 04-11 | Parcial | Transformações em suíte de Storage; prova real de limites e tamanho pendente. ST-A candidato: limites de entrada, saída, pixels e concorrência local. |
-| 04-12 | Parcial | Transformação existente, falta prova real de todos quatro formatos. ST-A candidato: quatro formatos HTTP reais e metadados decodificados. |
+| 04-12 | Aceite técnico | ST-A2: JPEG, PNG, WebP e AVIF reais por HTTP, MIME e dimensões verificados com decodificação. |
 | 04-13 | Parcial | Multipart real concorrente, streaming assembly, checksum, replay e resume 112 MiB; memória por transferência e limites globais pendentes. |
 | 04-15 | Pendente | Scanner local/quarentena, negativos e limites de recurso; hashes não são antivírus. |
 | 04-16 | Pendente | Deduplicação tenant-scoped, referência, concorrência, cobrança e exclusão; não deduplicar entre tenants. |
@@ -156,3 +156,11 @@ E02-ST-A candidato: Storage sobre API HTTP real/Postgres/S3. Corrige ranges (suf
 Painel: 29 aceites técnicos, 57 parciais, 16 pendentes (102), 73 sem aceite integral. Auth 13/13 no escopo técnico; Storage 2/15, Realtime 4/13, Segurança 3/17, Backup 4/12, Infra 3/16, Planos 0/16. Nenhuma contratação, promoção de main ou deploy.
 
 E02-ST-A2: TypeScript corrigido (run ST-A 53289773925 falhou antes dos gates). Ordenação de rotas públicas, métodos explícitos, cleanup do teste e rollback concorrente de versão real; 04-06 candidato, sem aceite antes de CI. Contagem preservada 29/57/16.
+
+## ST-A2 aprovado / ST-B candidato
+
+ST-A2 homologado 02/01/2027: SHA 25fe42cb6b1318a794ef156c397507c426f0002e, run 53290126490 6/6. Job cumulativo 165032942772: tamanho/MIME, prefixo literal, ranges/416, quatro formatos, upload assinado atômico/expiração, bucket público/privado/CORS, rollback concorrente e token de bucket recriado: PASS. CodeQL 165032942760; demais gates verdes. Aceite técnico de 04-01, 04-05, 04-06, 04-09 (CORS público GET/HEAD), 04-12. Limites: não prova todas as políticas RLS, todos limites físicos por instância, CORS de escrita ou UI de rollback.
+
+ST-B candidato: reavaliação INSERT/UPDATE sob lock na publicação direta/multipart, inclusive tombstone. Move exige SELECT além de DELETE e INSERT. Testes reais de concorrência e negação INSERT-only, sem elevar 04-07 antes de matriz completa. Não implementa scanner ou dedup. Prioridade autorizada: concluir TODOS os IDs parciais dos sete módulos E02 antes de iniciar os IDs pendentes (vermelhos); manter dependências de fase explicitamente registradas.
+
+Painel corrente: 34 aceites, 52 parciais, 16 pendentes (102). Storage 7 aceites/6 parciais/2 pendentes. Auth 13/13. Realtime 4/8/1, Segurança 3/11/3, Backup 4/8/0, Infra 3/9/4, Planos 0/10/6. Nenhum ID vermelho antecipado.
