@@ -242,6 +242,11 @@ if ! wait_for_readiness "$PRODUCTION_API_URL/health/required" 120 'runtime restr
   exit 1
 fi
 
+# The production contract and restart exercise share persistent Redis rate counters.
+# Give the independent exercise a full fixed-window boundary, rather than
+# clearing Redis, bypassing authentication, or raising the real 120/min limit.
+printf '\nStorage restart: allowing the prior 60-second ingress window to expire.\n'
+sleep 61
 # Age only the disposable fixtures, then exercise lifecycle and resume by SDK.
 "${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "UPDATE storage_multipart_uploads SET created_at=now()-interval '2 days' WHERE path LIKE 'old%/pending'; UPDATE storage_objects SET updated_at=now()-interval '2 days' WHERE path IN ('old_%/expire.txt','old_X/keep.txt')"
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts

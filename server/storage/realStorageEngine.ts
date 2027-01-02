@@ -231,25 +231,29 @@ export class RealStorageEngine {
   public async listObjects(ctx: StorageOpContext, bucketName: string, options: { prefix?: string; limit?: number; offset?: number } = {}): Promise<{ objects: StorageObjectDef[]; total: number }> { const bucketDef = await this.getBucket(ctx,bucketName); if (!bucketDef) throw new Error('Bucket not found.'); const prefix = options.prefix ? StoragePathUtils.normalizePrefix(options.prefix) : ''; if (options.prefix && prefix === null) throw new Error('Invalid object prefix.'); const count = await postgres.query<{ count: string }>('SELECT count(*)::text AS count FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2',[bucketDef.id,prefix]); const rows = await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND deleted_at IS NULL AND left(path,length($2))=$2 ORDER BY path LIMIT $3 OFFSET $4',[bucketDef.id,prefix,Math.min(Math.max(options.limit || 100,1),1000),Math.max(options.offset || 0,0)]); return { objects: rows.map(object), total: Number(count[0]?.count || 0) }; }
   public async object(ctx: StorageOpContext, bucketName: string, rawPath: string): Promise<StorageObjectDef | null> { const bucketDef = await this.getBucket(ctx,bucketName); const normalized = StoragePathUtils.normalizePath(rawPath); if (!bucketDef || !normalized) return null; const row = (await postgres.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL',[bucketDef.id,normalized]))[0]; return row ? object(row) : null; }
   public async stream(ctx: StorageOpContext, bucketName: string, rawPath: string, range?: { start: number; end?: number },expected?:{id:string;version:number}): Promise<{ object: StorageObjectDef; stream: Readable } | null> { const found = await this.object(ctx,bucketName,rawPath); if (!found||(expected&&(found.id!==expected.id||found.version!==expected.version))) return null; const stream = await adapter.getObjectStream(found.storageKey,range); if (!stream) return null; await postgres.execute('INSERT INTO storage_usage(project_id,environment_id,downloaded_bytes,downloads_count) VALUES($1,$2,$3,1) ON CONFLICT(project_id,environment_id) DO UPDATE SET downloaded_bytes=storage_usage.downloaded_bytes+EXCLUDED.downloaded_bytes,downloads_count=storage_usage.downloads_count+1',[ctx.projectId,ctx.environmentId,range?.end!==undefined ? range.end-range.start+1 : found.size]); return { object: found, stream }; }
-  public async remove(ctx:StorageOpContext,bucketName:string,rawPath:string,soft=true):Promise<boolean>{
+  public async remove(ctx:StorageOpContext,bucketName:string,rawPath:string,soft=true,expected?:{id:string;version:number}):Promise<boolean>{
     requireBucketAccess(ctx,bucketName);
     const normalized=StoragePathUtils.normalizePath(rawPath);if(!normalized)return false;
     return postgres.transaction(async client=>{
       await this.lockOrganization(client,ctx);
-      const row=(await client.query('SELECT o.id FROM storage_objects o JOIN storage_buckets b ON b.id=o.bucket_id WHERE b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NULL FOR UPDATE OF o',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
+      const row=(await client.query('SELECT o.id,o.version FROM storage_objects o JOIN storage_buckets b ON b.id=o.bucket_id WHERE b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NULL FOR UPDATE OF o',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
       if(!row)return false;
+      if(expected&&(row.id!==expected.id||Number(row.version)!==expected.version))throw Object.assign(new Error('Object version changed; reload before deleting.'),{code:'STORAGE_VERSION_CONFLICT'});
       if(soft)await client.query('UPDATE storage_objects SET deleted_at=now(),deleted_by=$2 WHERE id=$1',[row.id,ctx.userId||null]);
       else await client.query('DELETE FROM storage_objects WHERE id=$1',[row.id]);
       // Physical deletion is deferred to inventory reconciliation after commit.
       return true;
     });
   }
-  public async restore(ctx:StorageOpContext,bucketName:string,rawPath:string):Promise<StorageObjectDef|null>{
+  public async restore(ctx:StorageOpContext,bucketName:string,rawPath:string,authorizeWrite?:StorageUploadOptions['authorizeWrite']):Promise<StorageObjectDef|null>{
     requireBucketAccess(ctx,bucketName);
     const normalized=StoragePathUtils.normalizePath(rawPath);if(!normalized)return null;
     return postgres.transaction(async client=>{
       await this.lockOrganization(client,ctx);
-      const row=(await client.query('UPDATE storage_objects o SET deleted_at=NULL,deleted_by=NULL,updated_at=now() FROM storage_buckets b WHERE o.bucket_id=b.id AND b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NOT NULL RETURNING o.*',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
+      const deleted=(await client.query('SELECT o.* FROM storage_objects o JOIN storage_buckets b ON b.id=o.bucket_id WHERE b.project_id=$1 AND b.environment_id=$2 AND b.name=$3 AND o.path=$4 AND o.deleted_at IS NOT NULL FOR UPDATE OF o',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase(),normalized])).rows[0];
+      if(!deleted)return null;
+      authorizeWrite?.(object(deleted));
+      const row=(await client.query('UPDATE storage_objects SET deleted_at=NULL,deleted_by=NULL,updated_at=now() WHERE id=$1 RETURNING *',[deleted.id])).rows[0];
       return row?object(row):null;
     });
   }
@@ -288,8 +292,49 @@ export class RealStorageEngine {
     });
   }
   public async usage(ctx: StorageOpContext): Promise<StorageUsageDef> { const buckets = await this.listBuckets(hostingStorageContext(ctx)); const usage = (await postgres.query<any>('SELECT * FROM storage_usage WHERE project_id=$1 AND environment_id=$2',[ctx.projectId,ctx.environmentId]))[0] || {}; return { projectId: ctx.projectId, environmentId: ctx.environmentId, totalFiles: buckets.reduce((total,item) => total+item.fileCount,0), totalBytes: buckets.reduce((total,item) => total+item.sizeBytes,0), bucketCount: buckets.length, uploadedBytes: Number(usage.uploaded_bytes || 0), downloadedBytes: Number(usage.downloaded_bytes || 0), uploadsCount: Number(usage.uploads_count || 0), downloadsCount: Number(usage.downloads_count || 0) }; }
-  public async copyObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string):Promise<StorageObjectDef>{const source=await this.object(ctx,bucketName,fromRaw);const to=StoragePathUtils.normalizePath(toRaw);if(!source||!to)throw new Error('Source object or destination path is invalid.');if(await this.object(ctx,bucketName,to))throw new Error('Destination object already exists.');const bytes=await adapter.getObject(source.storageKey);if(!bytes)throw new Error('Source object bytes are unavailable.');return this.upload(ctx,bucketName,to,bytes,source.mimeType,{metadata:source.metadata,cacheControl:source.cacheControl,contentDisposition:source.contentDisposition});}
-  public async moveObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string):Promise<StorageObjectDef>{const copied=await this.copyObject(ctx,bucketName,fromRaw,toRaw);const removed=await this.remove(ctx,bucketName,fromRaw,false);if(!removed)throw new Error('Source object could not be removed after copy.');return copied;}
+  /** Copy/move only the authorized immutable source revision. Destination
+   * conflicts, including tombstones, are decided within the same lock. */
+  private async transferObject(ctx:StorageOpContext,bucketName:string,fromRaw:string,toRaw:string,move:boolean,expected?:{id:string;version:number},authorize?:(source:StorageObjectDef,destination:string)=>void):Promise<StorageObjectDef>{
+    requireBucketAccess(ctx,bucketName);
+    const from=StoragePathUtils.normalizePath(fromRaw),to=StoragePathUtils.normalizePath(toRaw);
+    if(!from||!to||from===to)throw new Error('Source object or destination path is invalid.');
+    return postgres.transaction(async client=>{
+      await this.lockOrganization(client,ctx);
+      const b=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
+      if(!b)throw Object.assign(new Error('Bucket not found.'),{code:'OBJECT_NOT_FOUND'});
+      const source=(await client.query('SELECT * FROM storage_objects WHERE bucket_id=$1 AND path=$2 AND deleted_at IS NULL FOR UPDATE',[b.id,from])).rows[0];
+      if(!source)throw Object.assign(new Error('Source object not found.'),{code:'OBJECT_NOT_FOUND'});
+      if(expected&&(source.id!==expected.id||Number(source.version)!==expected.version))throw Object.assign(new Error('Source version changed; reload before transferring.'),{code:'STORAGE_VERSION_CONFLICT'});
+      authorize?.(object(source),to);
+      const destination=(await client.query('SELECT id FROM storage_objects WHERE bucket_id=$1 AND path=$2 FOR UPDATE',[b.id,to])).rows[0];
+      if(destination)throw Object.assign(new Error('Destination object already exists.'),{code:'STORAGE_VERSION_CONFLICT'});
+      if(move){
+        // A rename preserves the object ID, physical key, owner and all
+        // historical revisions. No duplicate bytes or intermediate state.
+        const filename=path.posix.basename(to),extension=path.posix.extname(filename).replace(/^\./,'').toLowerCase();
+        await client.query('UPDATE storage_object_versions SET path=$2 WHERE object_id=$1',[source.id,to]);
+        const renamed=(await client.query('UPDATE storage_objects SET path=$2,name=$3,extension=$4,updated_by=$5,updated_at=now() WHERE id=$1 RETURNING *',[source.id,to,filename,extension,ctx.userId||null])).rows[0];
+        return object(renamed);
+      }
+      const size=Number(source.size),checksum=String(source.checksum||'');
+      if(!Number.isSafeInteger(size)||size<0||size>MAX_MULTIPART_BYTES||!(/^[a-f0-9]{64}$/).test(checksum))throw new Error('Source object cannot be verified.');
+      this.allowed(bucket(b),source.mime_type,size);
+      const disk=await statfs(tmpdir());
+      if(disk.bavail*disk.bsize<size+64*1024*1024)throw new Error('Insufficient staging disk capacity.');
+      const dir=await mkdtemp(path.join(tmpdir(),'brisabase-copy-')),file=path.join(dir,'object');
+      try{
+        const handle=await open(file,'wx',0o600),hash=createHash('sha256');let seen=0;
+        try{
+          const stream=await adapter.getObjectStream(source.storage_key);if(!stream)throw new Error('Source object bytes are unavailable.');
+          try{for await(const chunk of stream){const bytes=Buffer.from(chunk);seen+=bytes.length;if(seen>size)throw new Error('Source object size mismatch.');hash.update(bytes);await handle.writeFile(bytes);}}finally{stream.destroy();}
+        }finally{await handle.close();}
+        if(seen!==size||hash.digest('hex')!==checksum)throw new Error('Source object checksum mismatch.');
+        return await this.publishObject(client,ctx,bucket(b),to,source.mime_type,size,checksum,{metadata:source.metadata||{},cacheControl:source.cache_control||undefined,contentDisposition:source.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),source.mime_type,size,checksum));
+      }finally{await rm(dir,{recursive:true,force:true});}
+    });
+  }
+  public async copyObject(ctx:StorageOpContext,bucketName:string,from:string,to:string,expected?:{id:string;version:number},authorize?:(source:StorageObjectDef,destination:string)=>void):Promise<StorageObjectDef>{return this.transferObject(ctx,bucketName,from,to,false,expected,authorize);}
+  public async moveObject(ctx:StorageOpContext,bucketName:string,from:string,to:string,expected?:{id:string;version:number},authorize?:(source:StorageObjectDef,destination:string)=>void):Promise<StorageObjectDef>{return this.transferObject(ctx,bucketName,from,to,true,expected,authorize);}
   private lifecycleTimer:NodeJS.Timeout|null=null;
   private reconciliationCursor='';
   public startLifecycleScheduler():void{if(this.lifecycleTimer)return;this.lifecycleTimer=setInterval(()=>void this.sweepLifecycle().catch(()=>undefined),60*60*1000);this.lifecycleTimer.unref?.();}

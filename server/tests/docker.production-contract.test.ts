@@ -264,6 +264,9 @@ async function runContract(): Promise<void> {
   await json('/api/storage/reconcile',200,'POST',undefined,scopeA);
   console.log('E02-ST-A Storage real: size and MIME policy, literal prefix, ranges and 416, four image formats and limits, atomic create-only signed upload and expiry, private/public and bucket CORS, concurrent version rollback and stale bucket capability: PASS');
 
+  // Give the independent policy matrix its own natural ingress window.
+  // Do not reset Redis or weaken the production limiter.
+  await new Promise(resolve=>setTimeout(resolve,61000));
   // ST-B: an INSERT-only policy must never authorize an UPDATE after
   // competing publications; the tombstone is also an existing row.
   const rlsBucket='rls-write-'+run,rlsApi='/api/storage/buckets/'+rlsBucket;
@@ -281,17 +284,34 @@ async function runContract(): Promise<void> {
   const mpResults=await Promise.all(mpSessions.map(m=>response('/api/storage/multipart/'+m.id+'/complete',{method:'POST',headers:{...scopeA,'content-type':'application/json'},body:'{}'})));
   assert.deepEqual(mpResults.map(r=>r.status).sort((a,b)=>a-b),[200,403]);
   for(const result of mpResults)await result.text();
+  // INSERT alone cannot read or transfer an existing source.
+  await json(rlsApi+'/copy',403,'POST',{from:'race.txt',to:'copy.txt'},scopeA);
+  await json(rlsApi+'/move',403,'POST',{from:'race.txt',to:'moved.txt'},scopeA);
   // Authorize DELETE and SELECT only for the cleanup and tombstone probe.
   for(const operation of ['SELECT','DELETE'])await json('/api/security/policies',201,'POST',{name:'RLS '+operation+' '+run,resourceType:'storage',resource:rlsBucket+'/*',operation,condition:'true'},scopeA);
+  const copy=()=>response(rlsApi+'/copy',{method:'POST',headers:{...scopeA,'content-type':'application/json'},body:JSON.stringify({from:'race.txt',to:'copy.txt'})});
+  const copyResults=await Promise.all([copy(),copy()]);
+  assert.deepEqual(copyResults.map(r=>r.status).sort((a,b)=>a-b),[201,409]);
+  const copied=await copyResults.find(r=>r.status===201)!.json();assert.notEqual(copied.id,created.id);assert.equal(copied.checksum,created.checksum);
+  await copyResults.find(r=>r.status===409)!.text();
+  const moved=await json(rlsApi+'/move',200,'POST',{from:'copy.txt',to:'moved.txt'},scopeA);
+  assert.equal(moved.id,copied.id);assert.equal(moved.checksum,copied.checksum);assert.equal(moved.version,copied.version);
+  await expect(rlsApi+'/download/copy.txt',404,{headers:scopeA});
+  const movedBytes=await response(rlsApi+'/download/moved.txt',{headers:scopeA});assert.equal(movedBytes.status,200);assert.equal(createHash('sha256').update(Buffer.from(await movedBytes.arrayBuffer())).digest('hex'),created.checksum);
+  await json(rlsApi+'/move',409,'POST',{from:'moved.txt',to:'race.txt'},scopeA);
+  await json(rlsApi+'/objects/moved.txt',200,'DELETE',undefined,scopeA);
+  await json(rlsApi+'/restore',403,'POST',{path:'moved.txt'},scopeA);
   await json(rlsApi+'/objects/race.txt',200,'DELETE',undefined,scopeA);
   assert.equal((await rlsPut('race.txt','must not resurrect')).status,403);
   await json(rlsApi+'/objects/mp-race.txt',200,'DELETE',undefined,scopeA);
   // UPDATE enables explicitly authorized restore and multipart cleanup.
   await json('/api/security/policies',201,'POST',{name:'RLS UPDATE cleanup '+run,resourceType:'storage',resource:rlsBucket+'/*',operation:'UPDATE',condition:'true'},scopeA);
+  const restoredRls=await json(rlsApi+'/restore',200,'POST',{path:'moved.txt'},scopeA);assert.equal(restoredRls.id,moved.id);assert.equal(restoredRls.checksum,moved.checksum);
+  await json(rlsApi+'/objects/moved.txt',200,'DELETE',undefined,scopeA);
   for(let i=0;i<mpSessions.length;i++)if(mpResults[i].status===403)await json('/api/storage/multipart/'+mpSessions[i].id,200,'DELETE',undefined,scopeA);
   await json(rlsApi,200,'DELETE',undefined,scopeA);
   await json('/api/storage/reconcile',200,'POST',undefined,scopeA);
-  console.log('E02-ST-B RLS: competing direct and multipart INSERT cannot overwrite; soft-deleted path cannot be resurrected with INSERT-only policy: PASS');
+  console.log('E02-ST-B2 RLS: competing direct and multipart INSERT cannot overwrite; soft-deleted path cannot be resurrected with INSERT-only policy; denied read/copy/move, atomic destination collision and rename, restore requires UPDATE: PASS');
 
   // Real concurrent client requests, resumable state, checksums and bounded
   // staging over the production-mode RustFS adapter.
