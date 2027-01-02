@@ -181,6 +181,8 @@ async function runContract(): Promise<void> {
   }
 
   // E02-ST-A: real HTTP, Postgres metadata and S3 bytes; no fixture engine.
+  // Independent ingress window for expanded Storage matrix.
+  await new Promise(resolve=>setTimeout(resolve,61000));
   const storageProof='storage-proof-'+run;
   const storageApi='/api/storage/buckets/'+storageProof;
   await json('/api/storage/buckets',400,'POST',{name:storageProof,fileSizeLimit:-1},scopeA);
@@ -210,13 +212,36 @@ async function runContract(): Promise<void> {
     assert.equal(metadata.format==='heif'&&metadata.compression==='av1'?'avif':metadata.format,format);
   }
   for(const query of ['width=0','width=4097','quality=NaN','format=gif','width=32&width=64'])assert.equal((await response(storageApi+'/transform/source.png?'+query,{headers:scopeA})).status,400);
-  assert.equal((await put('fake.png','not an image','image/png')).status,201);
-  assert.equal((await response(storageApi+'/transform/fake.png?format=png',{headers:scopeA})).status,400);
+  const invalidPng=await put('fake.png','not an image','image/png');assert.equal(invalidPng.status,400);assert.equal((await invalidPng.json()).error.code,'INVALID_FILE_CONTENT');
+  assert.equal((await put('wrong-extension.png','not an image','text/plain')).status,400);
+  assert.equal((await put('truncated.png',png.subarray(0,32),'image/png')).status,400);
+  assert.equal((await response(storageApi+'/transform/fake.png?format=png',{headers:scopeA})).status,404);
+  const pngJson=await json(storageApi+'/upload',201,'POST',{base64:png.toString('base64'),mimeType:'image/png'},{...scopeA,'x-storage-path':'json.png'});assert.equal(pngJson.checksum,createHash('sha256').update(png).digest('hex'));
+  await json(storageApi+'/upload',400,'POST',{base64:Buffer.from('fake').toString('base64'),mimeType:'image/png'},{...scopeA,'x-storage-path':'json-fake.png'});
+  const bigPixels=await sharp({create:{width:4100,height:4100,channels:3,background:'#112233'}}).png().toBuffer();
+  assert.equal((await put('big-pixels.png',bigPixels,'image/png')).status,201);
+  assert.equal((await response(storageApi+'/transform/big-pixels.png?width=16',{headers:scopeA})).status,400);
+  assert.equal((await response(storageApi+'/transform/source.png?width=4096&height=4096',{headers:scopeA})).status,400);
+  const imageMultipart=await json(storageApi+'/multipart',201,'POST',{path:'multipart-fake.png',mimeType:'image/png'},scopeA);
+  await expect('/api/storage/multipart/'+imageMultipart.id+'/parts/1',201,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream'},body:'not a PNG'});
+  const rejectedImage=await json('/api/storage/multipart/'+imageMultipart.id+'/complete',400,'POST',{},scopeA);assert.equal(rejectedImage.error.code,'INVALID_FILE_CONTENT');
+  assert.equal((await json('/api/storage/multipart/'+imageMultipart.id,200,'GET',undefined,scopeA)).status,'pending');
+  await json('/api/storage/multipart/'+imageMultipart.id,200,'DELETE',undefined,scopeA);
+  const validImageMultipart=await json(storageApi+'/multipart',201,'POST',{path:'multipart.png',mimeType:'image/png'},scopeA);
+  await expect('/api/storage/multipart/'+validImageMultipart.id+'/parts/1',201,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream'},body:png.subarray(0,20) as unknown as BodyInit});
+  await expect('/api/storage/multipart/'+validImageMultipart.id+'/parts/2',201,{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream'},body:png.subarray(20) as unknown as BodyInit});
+  assert.equal((await json('/api/storage/multipart/'+validImageMultipart.id+'/complete',200,'POST',{},scopeA)).checksum,createHash('sha256').update(png).digest('hex'));
   const issueSigned=async(path:string,expiresIn=60)=>{
     const issued=await json('/api/storage/signed-upload-url',200,'POST',{bucket:storageProof,path,expiresIn},scopeA);
     const url=new URL(issued.signedUrl);assert.equal(url.pathname.startsWith('/storage/v1/object/upload/'),true);
     return{route:url.pathname+url.search,expiresAt:issued.expiresAt};
   };
+  const badImageCapability=await issueSigned('signed-fake.png');
+  const badImageSigned=await response(badImageCapability.route,{method:'PUT',headers:{'content-type':'image/png'},body:'fake'});
+  assert.equal(badImageSigned.status,400);assert.equal((await badImageSigned.json()).error.code,'INVALID_FILE_CONTENT');
+  const goodImageCapability=await issueSigned('signed.png');
+  assert.equal((await response(goodImageCapability.route,{method:'PUT',headers:{'content-type':'image/png'},body:png as unknown as BodyInit})).status,201);
+  console.log('E02-ST-D content: real raw, JSON, signed and assembled multipart MIME validation, truncated signature and oversized decoded pixels denied: PASS');
   const capability=await issueSigned('signed.txt');
   const redemption=()=>response(capability.route,{method:'PUT',headers:{'content-type':'text/plain'},body:'signed upload bytes'});
   const outcomes=await Promise.all([redemption(),redemption()]);assert.deepEqual(outcomes.map(r=>r.status).sort((a,b)=>a-b),[201,403]);
@@ -325,6 +350,25 @@ async function runContract(): Promise<void> {
   }
   await expect(`/api/storage/buckets/${bucketName}/download/invalid-type.bin`,404,{headers:scopeA});
   const mp=await json(`/api/storage/buckets/${bucketName}/multipart`,201,'POST',{path:'large.bin',mimeType:'application/octet-stream'},scopeA);
+  const held=await json(`/api/storage/buckets/${bucketName}/multipart`,201,'POST',{path:'held.bin'},scopeA);
+  const holds=Array.from({length:4},(_,i)=>{
+    let req:ReturnType<typeof httpRequest>;
+    const result=new Promise<number>((resolve,reject)=>{
+      req=httpRequest(base+'/api/storage/multipart/'+held.id+'/parts/'+(i+1),{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream','content-length':'2'},agent:false},res=>{res.resume();res.once('end',()=>resolve(res.statusCode||0));});
+      req.once('error',reject);req.setTimeout(15000,()=>req.destroy(new Error('Multipart held request timed out.')));req.write('a');
+    });
+    void result.catch(()=>undefined);
+    return{finish:()=>req!.end('b'),abort:()=>req!.destroy(),result};
+  });
+  try{
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    const busy=await response('/api/storage/multipart/'+held.id+'/parts/5',{method:'PUT',headers:{...scopeA,'content-type':'application/octet-stream'},body:'ab'});
+    assert.equal(busy.status,429);assert.equal((await busy.json()).error.code,'PART_RECEIVERS_BUSY');
+    for(const h of holds)h.finish();
+    assert.deepEqual(await Promise.all(holds.map(h=>h.result)),[201,201,201,201]);
+  }finally{for(const h of holds)h.abort();await Promise.allSettled(holds.map(h=>h.result));}
+  await json('/api/storage/multipart/'+held.id,200,'DELETE',undefined,scopeA);
+  console.log('E02-ST-D multipart admission: four streaming receivers, fifth rejected, admitted requests complete: PASS');
   const mpPath=`/api/storage/multipart/${mp.id}`;
   const first=Buffer.alloc(6*1024*1024,17),second=Buffer.alloc(6*1024*1024,29);
   const hash=(v:Buffer)=>createHash('sha256').update(v).digest('hex');

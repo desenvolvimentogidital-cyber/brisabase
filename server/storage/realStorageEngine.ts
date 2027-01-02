@@ -12,6 +12,7 @@ import { config } from '../config';
 import { S3StorageAdapter } from './s3StorageAdapter';
 import { assertBackupSize, readBoundedBackupStream, MAX_BACKUP_CAPTURE_BYTES } from '../backup/backupLimits';
 import { StoragePathUtils } from './pathUtils';
+import {assertStorageBuffer,assertStorageFile} from './contentValidation';
 import { StorageBucketDef, StorageObjectDef, StorageObjectVersionDef, StorageOpContext, StorageUploadOptions, StorageUsageDef, StorageCorsRule, StorageLifecycleRule, StorageImageTransformOptions, StorageMultipartUploadDef } from './types';
 
 // Hosting artifacts are not general-purpose Storage objects. This capability
@@ -31,6 +32,9 @@ function requireBucketAccess(ctx: StorageOpContext, name: string): void {
 
 const MAX_MULTIPART_BYTES=512*1024*1024;
 const MAX_PART_BYTES=32*1024*1024;
+const MAX_PART_RECEIVERS=4;
+const MAX_COMPLETIONS=2;
+const MAX_DIRECT_BYTES=100*1024*1024;
 const MAX_TRANSFORM_BYTES=24*1024*1024;
 const MAX_TRANSFORM_PIXELS=16_000_000;
 const id = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -185,6 +189,8 @@ export class RealStorageEngine {
     if (typeof mime !== 'string' || !mime || /[\r\n\x00]/.test(mime)) throw new Error('Invalid storage MIME type.');
     const normalized=StoragePathUtils.normalizePath(rawPath);
     if(!normalized)throw new Error('Invalid object path.');
+    if(fileSize>MAX_DIRECT_BYTES)throw Object.assign(new Error('Direct upload exceeds 100 MiB; use multipart.'),{code:'UPLOAD_TOO_LARGE'});
+    assertStorageBuffer(normalized,mime,content);
     const write=async (client:PoolClient)=>{
       await this.lockOrganization(client,ctx);
       const row=(await client.query('SELECT * FROM storage_buckets WHERE project_id=$1 AND environment_id=$2 AND name=$3 FOR UPDATE',[ctx.projectId,ctx.environmentId,bucketName.toLowerCase()])).rows[0];
@@ -288,6 +294,7 @@ export class RealStorageEngine {
           try{for await(const chunk of source){const bytes=Buffer.from(chunk);seen+=bytes.length;if(seen>size)throw new Error('Historical object size mismatch.');hash.update(bytes);await handle.writeFile(bytes);}}finally{source.destroy();}
         }finally{await handle.close();}
         if(seen!==size||hash.digest('hex')!==checksum)throw new Error('Historical object checksum mismatch.');
+        await assertStorageFile(normalized,old.mime_type,file,size);
         return await this.publishObject(client,ctx,bucket(b),normalized,old.mime_type,size,checksum,{metadata:old.metadata||{},cacheControl:current.cache_control||undefined,contentDisposition:current.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),old.mime_type,size,checksum));
       }finally{await rm(dir,{recursive:true,force:true});}
     });
@@ -330,6 +337,7 @@ export class RealStorageEngine {
           try{for await(const chunk of stream){const bytes=Buffer.from(chunk);seen+=bytes.length;if(seen>size)throw new Error('Source object size mismatch.');hash.update(bytes);await handle.writeFile(bytes);}}finally{stream.destroy();}
         }finally{await handle.close();}
         if(seen!==size||hash.digest('hex')!==checksum)throw new Error('Source object checksum mismatch.');
+        await assertStorageFile(to,source.mime_type,file,size);
         return await this.publishObject(client,ctx,bucket(b),to,source.mime_type,size,checksum,{metadata:source.metadata||{},cacheControl:source.cache_control||undefined,contentDisposition:source.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),source.mime_type,size,checksum));
       }finally{await rm(dir,{recursive:true,force:true});}
     });
@@ -408,12 +416,12 @@ export class RealStorageEngine {
     if(!Number.isInteger(partNumber)||partNumber<1||partNumber>10000)throw new Error('Invalid multipart part number.');
     if(declaredSize!==undefined&&(!Number.isSafeInteger(declaredSize)||declaredSize<=0||declaredSize>MAX_PART_BYTES))throw Object.assign(new Error('Multipart part size exceeds allowed limit or is empty.'),{code:declaredSize>MAX_PART_BYTES?'PART_TOO_LARGE':'INVALID_PART'});
     if(expectedChecksum!==undefined&&!/^[a-f0-9]{64}$/i.test(expectedChecksum))throw new Error('Invalid multipart checksum.');
-    if(this.activePartReceivers>=4)throw Object.assign(new Error('Too many active multipart part receivers; retry this part.'),{code:'PART_RECEIVERS_BUSY'});
+    if(this.activePartReceivers>=MAX_PART_RECEIVERS)throw Object.assign(new Error('Too many active multipart part receivers; retry this part.'),{code:'PART_RECEIVERS_BUSY'});
     this.activePartReceivers++;
     let dir:string|undefined;
     try{
       const disk=await statfs(tmpdir());
-      if(disk.bavail*disk.bsize<4*MAX_PART_BYTES+64*1024*1024)throw new Error('Insufficient multipart staging disk capacity.');
+      if(disk.bavail*disk.bsize<MAX_PART_RECEIVERS*MAX_PART_BYTES+64*1024*1024)throw new Error('Insufficient multipart staging disk capacity.');
       dir=await mkdtemp(path.join(tmpdir(),'brisabase-part-'));
       const file=path.join(dir,'part');
       const handle=await open(file,'wx',0o600);
@@ -459,7 +467,13 @@ export class RealStorageEngine {
       return {partNumber,size:size,etag:result.etag,checksum};
     });
   }
+  private activeCompletions=0;
   public async completeMultipart(ctx:StorageOpContext,uploadId:string,expectedChecksum?:string,authorizeWrite?:StorageUploadOptions['authorizeWrite']):Promise<StorageObjectDef>{
+    if(this.activeCompletions>=MAX_COMPLETIONS)throw Object.assign(new Error('Too many multipart completions; retry.'),{code:'COMPLETIONS_BUSY'});
+    this.activeCompletions++;
+    try{return await this.assembleMultipart(ctx,uploadId,expectedChecksum,authorizeWrite);}finally{this.activeCompletions--;}
+  }
+  private async assembleMultipart(ctx:StorageOpContext,uploadId:string,expectedChecksum?:string,authorizeWrite?:StorageUploadOptions['authorizeWrite']):Promise<StorageObjectDef>{
     if(expectedChecksum!==undefined&&!/^[a-f0-9]{64}$/i.test(expectedChecksum))throw new Error('Invalid multipart checksum.');
     const result=await postgres.transaction(async client=>{
       await this.lockOrganization(client,ctx);
@@ -485,16 +499,17 @@ export class RealStorageEngine {
             if(!String(part.storageKey).startsWith(row.storage_key+'/'))throw new Error('Invalid part storage key.');
             const stream=await adapter.getObjectStream(part.storageKey);if(!stream)throw new Error('Multipart part missing.');
             const partHash=createHash('sha256');let seen=0;
-            for await(const chunk of stream){
-              const bytes=Buffer.from(chunk);seen+=bytes.length;
+            try{for await(const chunk of stream){
+              const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);seen+=bytes.length;
               if(seen>Number(part.size))throw new Error('Multipart part size mismatch.');
               partHash.update(bytes);hash.update(bytes);await handle.writeFile(bytes);
-            }
+            }}finally{stream.destroy();}
             if(seen!==Number(part.size)||partHash.digest('hex')!==part.checksum)throw new Error('Multipart part checksum mismatch.');
           }
         }finally{await handle.close();}
         const checksum=hash.digest('hex');
         if(expectedChecksum&&expectedChecksum.toLowerCase()!==checksum)throw new Error('Multipart checksum mismatch.');
+        await assertStorageFile(row.path,row.mime_type,file,total);
         const def=bucket({...row,id:row.bucket_id,name:row.bucket_name});
         const value=await this.publishObject(client,ctx,def,row.path,row.mime_type,total,checksum,{authorizeWrite,metadata:row.metadata||{},cacheControl:row.cache_control||undefined,contentDisposition:row.content_disposition||'inline'},key=>adapter.putObjectStream(key,createReadStream(file),row.mime_type,total,checksum),uploadId);
         await client.query("UPDATE storage_multipart_uploads SET status='completed',completed_object=$2,updated_at=now() WHERE id=$1",[uploadId,JSON.stringify(value)]);
@@ -532,7 +547,11 @@ export class RealStorageEngine {
       const inputFormat=({'image/jpeg':'jpeg','image/png':'png','image/webp':'webp','image/avif':'avif'} as Record<string,string>)[found.mimeType];
       if(!inputFormat||found.size>MAX_TRANSFORM_BYTES)throw new Error('Unsupported or oversized image object.');
       const sourceStream=await adapter.getObjectStream(found.storageKey);if(!sourceStream)throw new Error('Object bytes are unavailable.');
-      const source=await readBoundedBackupStream(sourceStream,MAX_TRANSFORM_BYTES);
+      // Exact-sized allocation avoids a second full Buffer.concat copy.
+      const source=Buffer.alloc(found.size);let received=0;
+      try{for await(const chunk of sourceStream){const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);if(received+bytes.length>source.length)throw new Error('Image bytes changed.');bytes.copy(source,received);received+=bytes.length;}}finally{sourceStream.destroy();}
+      if(received!==source.length)throw new Error('Image bytes changed.');
+      assertStorageBuffer(rawPath,found.mimeType,source);
       if(source.length!==found.size)throw new Error('Image bytes changed.');
       let image=sharp(source,{limitInputPixels:MAX_TRANSFORM_PIXELS,failOn:'warning'}).timeout({seconds:15});
       const meta=await image.metadata();
@@ -543,6 +562,15 @@ export class RealStorageEngine {
       if(rotate)image=image.rotate(rotate);
       const format=options.format&&options.format!=='original'?options.format:inputFormat;
       switch(format){case'jpeg':image=image.jpeg({quality});break;case'png':image=image.png({quality});break;case'webp':image=image.webp({quality});break;case'avif':image=image.avif({quality});break;default:throw new Error('Invalid image format.');}
+      // Conservative output bounds before arbitrary-angle rotation.
+      const oriented=meta.orientation&&meta.orientation>=5&&meta.orientation<=8?[meta.height,meta.width]:[meta.width,meta.height];
+      const ow=width??(height?Math.ceil(oriented[0]*height/oriented[1]):oriented[0]);
+      const oh=height??(width?Math.ceil(oriented[1]*width/oriented[0]):oriented[1]);
+      const angle=(rotate||0)*Math.PI/180;
+      const scale=options.resize==='outside'&&width&&height?Math.max(width/oriented[0],height/oriented[1]):0;
+      const bw=scale?Math.max(ow,Math.ceil(oriented[0]*scale)):ow,bh=scale?Math.max(oh,Math.ceil(oriented[1]*scale)):oh;
+      const rw=Math.ceil(Math.abs(Math.cos(angle))*bw+Math.abs(Math.sin(angle))*bh-1e-8),rh=Math.ceil(Math.abs(Math.sin(angle))*bw+Math.abs(Math.cos(angle))*bh-1e-8);
+      if(rw>4096||rh>4096||rw*rh>MAX_TRANSFORM_PIXELS)throw new Error('Image output exceeds transform limits.');
       const {data,info}=await image.toBuffer({resolveWithObject:true});
       if(data.length>MAX_TRANSFORM_BYTES||info.width>4096||info.height>4096||info.width*info.height>MAX_TRANSFORM_PIXELS)throw new Error('Image output exceeds transform limits.');
       return{buffer:data,mimeType:'image/'+format,etag:createHash('sha256').update(data).digest('hex')};

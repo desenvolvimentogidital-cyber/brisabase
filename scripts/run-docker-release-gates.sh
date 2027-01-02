@@ -249,7 +249,24 @@ printf '\nStorage restart: allowing the prior 60-second ingress window to expire
 sleep 61
 # Age only the disposable fixtures, then exercise lifecycle and resume by SDK.
 "${PRODUCTION_COMPOSE[@]}" exec -T postgres psql -U brisabase_admin -d brisabase -v ON_ERROR_STOP=1 -c "UPDATE storage_multipart_uploads SET created_at=now()-interval '2 days' WHERE path LIKE 'old%/pending'; UPDATE storage_objects SET updated_at=now()-interval '2 days' WHERE path IN ('old_%/expire.txt','old_X/keep.txt')"
-BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts
+# Sample actual application process RSS during resumed transfer and pressure.
+storage_rss() { "${PRODUCTION_COMPOSE[@]}" exec -T brisabase sh -ec 'awk "/^VmRSS:/ {print \$2}" /proc/1/status'; }
+rss_baseline="$(storage_rss)"
+[[ "$rss_baseline" =~ ^[0-9]+$ ]] && ((rss_baseline>0))
+rss_peak="$rss_baseline"
+BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/storage-restart.integration.test.ts &
+storage_test_pid=$!
+while kill -0 "$storage_test_pid" 2>/dev/null; do
+  rss_sample="$(storage_rss)"
+  [[ "$rss_sample" =~ ^[0-9]+$ ]] && ((rss_sample>0))
+  if ((rss_sample>rss_peak)); then rss_peak="$rss_sample"; fi
+  sleep 0.2
+done
+wait "$storage_test_pid"
+rss_delta=$((rss_peak-rss_baseline))
+printf 'E02-ST-D multipart process RSS: baseline=%s KiB peak=%s KiB delta=%s KiB budget=163840 KiB\n' "$rss_baseline" "$rss_peak" "$rss_delta"
+((rss_delta<=163840))
+echo 'E02-ST-D multipart bounded memory qualification: PASS'
 BRISABASE_STORAGE_RESTART_FIXTURE="$STORAGE_RESTART_FIXTURE" BRISABASE_API_URL="$PRODUCTION_API_URL" node --import tsx server/tests/realtime-replay.integration.test.ts
 # Prove the existing lifecycle timer, not merely its manual HTTP operation.
 # Prepare exact disposable fixtures, age them, then recreate the restricted

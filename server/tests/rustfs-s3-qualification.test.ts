@@ -14,13 +14,14 @@ const app = adapter('brisabase');
 const backup = adapter('brisabase-backups');
 const outside = adapter('other-project');
 const payload = Buffer.from('BrisaBase disposable S3 qualification');
+const provider=process.env.BRISABASE_S3_TEST_PROVIDER==='MinIO'?'MinIO':'RustFS';
 async function main() {
   if(process.env.BRISABASE_S3_TEST_UNAVAILABLE==='true'){
     // Both operations must reject rather than silently report success or
     // substitute empty data. The caller has stopped only its CI container.
     await assert.rejects(()=>app.getObject('qualification/persistent'));
     await assert.rejects(()=>app.putObject('qualification/unavailable-write',payload,'text/plain'));
-    console.log('RustFS unavailable: read and write failed closed: PASS');
+    console.log(provider+' unavailable: read and write failed closed: PASS');
     return;
   }
   if (process.env.BRISABASE_S3_TEST_AFTER_RESTART === 'true') {
@@ -61,12 +62,12 @@ async function main() {
   const actual=createHash('sha256');for await(const bytes of streamed)actual.update(bytes);
   assert.equal(actual.digest('hex'),checksum);
   await app.deleteObject('qualification/streamed');
-  console.log('RustFS signed fixed-length streaming PUT/GET and SHA-256: PASS');
+  console.log(provider+' signed fixed-length streaming PUT/GET and SHA-256: PASS');
   const listed:string[]=[];
   for await(const entry of app.inventory('qualification/',1))listed.push(entry.key);
   assert.ok(listed.includes('qualification/persistent')&&listed.includes('qualification/copy'));
   assert.equal(new Set(listed).size,listed.length);
-  console.log('RustFS paginated inventory with signed continuation token: PASS');
+  console.log(provider+' paginated inventory with signed continuation token: PASS');
   await app.deleteObject('qualification/copy');
   assert.equal(await app.getObject('qualification/copy'), null);
   await backup.putObject('qualification/persistent', payload, 'text/plain');
